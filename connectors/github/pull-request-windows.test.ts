@@ -36,6 +36,14 @@ const pull = (id: number, created: string, updated = created): Pull => ({
 const noon = (day: number): string =>
 	`${new Date(Date.UTC(LAST, 0, 1 + day, 12)).toISOString().slice(0, 19)}Z`;
 
+/** What GitHub answers to one page of a search, where it differs from `found`. */
+type Answer = (ask: {
+	found: Pull[];
+	page: number;
+	/** 1 for the first read of these dates, 2 for the second. */
+	read: number;
+}) => { found?: Pull[]; incomplete?: boolean; shown?: Pull[] };
+
 /** One sync. After `limit` answers GitHub refuses with its rate limit. */
 async function sync(
 	t: TestContext,
@@ -43,7 +51,10 @@ async function sync(
 	state: Record<string, unknown> = {},
 	limit = Number.POSITIVE_INFINITY,
 	withGists = false,
+	answer: Answer = () => ({}),
+	detail: (id: string) => Response = () => Response.json({ commits: 1 }),
 ) {
+	const details: string[] = [];
 	const failedLists: string[] = [];
 	const windows: string[] = [];
 	const sent: string[] = [];
@@ -71,29 +82,38 @@ async function sync(
 				});
 			}
 			if (url.pathname !== "/search/issues") {
-				return Response.json({ commits: 1 });
+				const id = url.pathname.split("/").at(-1) ?? "";
+				details.push(id);
+				return detail(id);
 			}
-			const window = /created:(\S+)\.\.(\S+)/.exec(
-				url.searchParams.get("q") ?? "",
-			);
-			assert.ok(window?.[1] && window[2], "a full read asks by dates");
-			const [asked, from, to] = window as unknown as [string, string, string];
+			const q = url.searchParams.get("q") ?? "";
+			const changes = /updated:>=(\S+)/.exec(q);
+			const window = changes ?? /created:(\S+)\.\.(\S+)/.exec(q);
+			assert.ok(window?.[1], "a full read asks by dates");
+			const [asked, from, to = "9999"] = window as unknown as [string, string];
 			const page = Number(url.searchParams.get("page") ?? 1);
 			if (page === 1) windows.push(asked);
-			const found = pulls
-				.filter(({ created_at }) => {
-					const day = created_at.slice(0, 10);
+			const all = pulls
+				.filter(({ created_at, updated_at }) => {
+					const day = (changes ? updated_at : created_at).slice(0, 10);
 					return day >= from && day <= to;
 				})
 				.sort(
 					(a, b) => b.updated_at.localeCompare(a.updated_at) || b.id - a.id,
 				);
+			const read = windows.filter((other) => other === asked).length;
+			const { found = all, incomplete, shown = found } = answer({
+				found: all,
+				page,
+				read,
+			});
 			const next = new URL(url);
 			next.searchParams.set("page", String(page + 1));
 			return Response.json(
 				{
 					total_count: found.length,
-					items: found
+					...(incomplete ? { incomplete_results: true } : {}),
+					items: shown
 						.slice(0, 1000)
 						.slice((page - 1) * 100, page * 100)
 						.map((row) => ({
@@ -105,7 +125,7 @@ async function sync(
 				},
 				{
 					headers:
-						page * 100 < Math.min(1000, found.length)
+						page * 100 < Math.min(1000, shown.length)
 							? { link: `<${next.href}>; rel="next"` }
 							: {},
 				},
@@ -171,6 +191,7 @@ async function sync(
 				? [[message.considered, message.covered]]
 				: [],
 		),
+		details,
 		failedLists,
 		position,
 		said,
@@ -306,4 +327,103 @@ test("up to 1,000 of a year make the same requests as before", async (t) => {
 	const all = await sync(t, pulls);
 	assert.deepEqual(all.windows, YEARS);
 	assert.equal(all.sent.length, 1000);
+});
+
+const forty = Array.from({ length: 40 }, (_, i) => pull(i + 1, noon(i)));
+const without = (...ids: number[]) => ({ found }: { found: Pull[] }) => ({
+	shown: found.filter(({ id }) => !ids.includes(id)),
+});
+
+test("a search that shows 38 of 40 pull requests is read once more, and all 40 arrive", async (t) => {
+	const run = await sync(t, forty, {}, undefined, false, (ask) =>
+		ask.read === 1 ? without(3, 4)(ask) : {},
+	);
+	const next = await sync(t, forty, run.state);
+	assert.deepEqual([...run.sent, ...next.sent.filter((id) => id !== "40")].sort(), everyId(forty));
+	assert.deepEqual(run.sent.toSorted(), everyId(forty), "in the same sync");
+	assert.equal(run.details.length, 40, "the details are asked for once");
+	assert.deepEqual(run.windows, [...YEARS, YEARS[1]]);
+	assert.deepEqual(run.coverage, [[40, 40]]);
+	assert.deepEqual(run.skips, []);
+	assert.equal(run.position?.last_updated_at, noon(39));
+});
+
+test("a search that shows 38 of 40 twice is taken as it is", async (t) => {
+	const run = await sync(t, forty, {}, undefined, false, without(3, 4));
+	assert.equal(run.sent.length, 38);
+	assert.deepEqual(run.windows, [...YEARS, YEARS[1]], "one second read");
+	assert.deepEqual(run.coverage, [[38, 38]]);
+	assert.deepEqual(run.skips, []);
+	assert.ok(!run.said.some((line) => /missing|could not/.test(line)));
+	assert.equal(run.position?.last_updated_at, noon(39));
+	const next = await sync(t, forty, run.state, undefined, false, without(3, 4));
+	assert.deepEqual(next.windows, [`updated:>=${noon(39).slice(0, 10)}`]);
+});
+
+test("two short reads that show different pull requests count each one once", async (t) => {
+	const run = await sync(t, forty, {}, undefined, false, (ask) =>
+		without(ask.read)(ask),
+	);
+	assert.deepEqual(run.sent.toSorted(), everyId(forty));
+	assert.deepEqual(run.coverage, [[40, 40]]);
+});
+
+test("a pull request that moves up a page during the read arrives", async (t) => {
+	const pulls = Array.from({ length: 250 }, (_, i) => pull(i + 1, noon(i)));
+	const gone = pulls.length;
+	const run = await sync(t, pulls, {}, undefined, false, ({ found, page, read }) =>
+		page > 1 || read > 1 ? { found: found.filter(({ id }) => id !== gone) } : {},
+	);
+	assert.deepEqual(run.sent.toSorted(), everyId(pulls));
+});
+
+test("a short list of changes is read once more, also when it reaches older ones", async (t) => {
+	const day = noon(39).slice(0, 10);
+	const pulls = [
+		pull(1, `${day}T01:00:00Z`),
+		pull(2, `${day}T13:00:00Z`),
+		pull(3, `${day}T14:00:00Z`),
+	];
+	const state = {
+		pull_requests: { last_updated_at: `${day}T12:00:00Z`, read_since: null },
+	};
+	const run = await sync(t, pulls, state, undefined, false, (ask) =>
+		ask.read === 1 ? without(2)(ask) : {},
+	);
+	assert.deepEqual(run.sent.toSorted(), ["2", "3"]);
+	assert.equal(run.windows.length, 2);
+	assert.equal(run.position?.last_updated_at, `${day}T14:00:00Z`);
+	const whole = await sync(t, pulls, state);
+	assert.equal(whole.windows.length, 1, "a whole list is read once");
+});
+
+test("a second read that gets the details that the first could not is whole", async (t) => {
+	let asked = 0;
+	const run = await sync(
+		t,
+		forty,
+		{},
+		undefined,
+		false,
+		(ask) => (ask.read === 1 ? without(3)(ask) : {}),
+		(id) =>
+			id === "7" && asked++ === 0
+				? new Response("{}", { status: 422 })
+				: Response.json({ commits: 1 }),
+	);
+	assert.deepEqual(run.sent.toSorted(), everyId(forty));
+	assert.deepEqual(run.coverage, [[40, 40]]);
+});
+
+test("a short search that GitHub ends early makes the place wait, in either read", async (t) => {
+	for (const read of [1, 2]) {
+		const run = await sync(t, forty, {}, undefined, false, (ask) => ({
+			...without(3)(ask),
+			incomplete: ask.read === read && ask.found.length > 0,
+		}));
+		assert.equal(run.windows.length, 1 + read);
+		assert.deepEqual(run.skips, ["pr_search_incomplete_results"]);
+		assert.equal(run.position, undefined);
+		assert.equal(run.sent.length, 39);
+	}
 });

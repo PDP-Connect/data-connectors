@@ -1997,16 +1997,8 @@ export function isoYear(iso: string | null | undefined): number | null {
 }
 
 interface PrPageResult {
-	/** PRs left unread because the detail fetch failed. */
-	detailFailed: number;
-	/** PRs GitHub lists but does not let this token open. */
-	refused: number;
 	/** PR records actually emitted after since/until filters. */
 	emitted: number;
-	/** Items this page the loop actually inspected (walked up to and including
-	 *  a `since` stop match). Items after a stop match within the same page are
-	 *  never visited, so they must not count toward `considered`. */
-	evaluated: number;
 	latest: string | null | undefined;
 	stop: boolean;
 }
@@ -2015,16 +2007,20 @@ interface PrWindowResult {
 	/** True when this window's reported total exceeded the search cap (gap). */
 	capTruncated: boolean;
 	incompleteResults: boolean;
+	/** PRs left unread because the detail fetch failed. */
 	detailFailed: number;
+	/** PRs GitHub lists but does not let this token open. */
 	refused: number;
 	emitted: number;
-	/** Items across this window's pages the loop actually evaluated (see
-	 *  `PrPageResult.evaluated`) — excludes any page tail past a `since` stop. */
+	/** PRs of this window the loop actually inspected, each counted once (walked
+	 *  up to and including a `since` stop match). Items after a stop match within
+	 *  the same page are never visited, so they must not count toward
+	 *  `considered`. */
 	evaluated: number;
-	/** Raw search hits seen across this window's pages (before since/until filters). */
+	/** Raw search hits of the last read of this window (before since/until filters). */
 	fetched: number;
 	latest: string | null | undefined;
-	/** Highest reported total_count seen for this window (for gap diagnostics). */
+	/** Highest total_count of the last read of this window (for gap diagnostics). */
 	reportedTotal: number;
 }
 
@@ -2102,22 +2098,20 @@ async function emitPullRequestPage(
 	until: string | null,
 	latestIn: string | null | undefined,
 	read: Map<string, string>,
+	inspected: Map<string, PullDetailResult["missing"]>,
 ): Promise<PrPageResult> {
 	let latest = latestIn;
-	let detailFailed = 0;
-	let refused = 0;
 	let emitted = 0;
-	let evaluated = 0;
 	for (const it of items) {
-		evaluated += 1;
+		const id = listItemId(it.id);
+		if (!inspected.has(id)) inspected.set(id, null);
 		if (isBeforeSince(it.updated_at, sinceParam)) {
-			return { detailFailed, refused, emitted, evaluated, latest, stop: true };
+			return { emitted, latest, stop: true };
 		}
 		if (isAtOrAfterUntil(it.created_at, until)) {
 			continue;
 		}
 		// Sent already from this window, by this sync or the one before it.
-		const id = listItemId(it.id);
 		const version = it.updated_at ?? "";
 		if (id && read.get(id) === version) {
 			latest = cursorBeforeUntil(laterIso(latest, version), until, latest);
@@ -2127,10 +2121,9 @@ async function emitPullRequestPage(
 		latest = cursorBeforeUntil(item.latest, until, latest);
 		if (id && item.missing !== "failed") read.set(id, version);
 		if (item.emitted) emitted += 1;
-		if (item.missing === "failed") detailFailed += 1;
-		if (item.missing === "refused") refused += 1;
+		inspected.set(id, item.missing);
 	}
-	return { detailFailed, refused, emitted, evaluated, latest, stop: false };
+	return { emitted, latest, stop: false };
 }
 
 /**
@@ -2175,6 +2168,8 @@ async function readUnreadPulls(
  * stops it. Detects the search-API cap: if the first page reports a
  * `total_count` above {@link PR_SEARCH_RESULT_CAP}, the window's oldest
  * results are unreachable and the run is honestly incomplete for that window.
+ * Below the cap, a window that shows fewer pull requests than it counts is read
+ * once more, as in {@link readAuthoredIssues}.
  */
 async function drainPrSearchWindow(
 	ctx: StreamCtx,
@@ -2186,21 +2181,24 @@ async function drainPrSearchWindow(
 	pageIndexStart: number,
 	read: Map<string, string>,
 ): Promise<PrWindowResult & { pageIndexEnd: number }> {
-	let path: string | null = buildPrSearchPath(login, {
+	const firstPath = buildPrSearchPath(login, {
 		sinceParam,
 		...(createdRange ? { createdRange } : {}),
 	});
+	let path: string | null = firstPath;
+	let readTwice = false;
 	let stop = false;
 	let pageIndex = pageIndexStart;
 	let fetchedCount = 0;
-	let detailFailed = 0;
-	let refused = 0;
 	let emitted = 0;
-	let evaluated = 0;
 	let reportedTotal = 0;
 	let incompleteResults = false;
 	let latest = latestIn;
 	const visitedPaths = new Set<string>();
+	// Each pull request of this window, with why its details are missing, if so.
+	const inspected = new Map<string, PullDetailResult["missing"]>();
+	const missingFor = (reason: PullDetailResult["missing"]): number =>
+		[...inspected.values()].filter((missing) => missing === reason).length;
 	while (path && !stop) {
 		await guardGithubPagination(
 			ctx,
@@ -2246,10 +2244,10 @@ async function drainPrSearchWindow(
 			return {
 				capTruncated: true,
 				incompleteResults,
-				detailFailed,
-				refused,
+				detailFailed: 0,
+				refused: 0,
 				emitted,
-				evaluated,
+				evaluated: 0,
 				fetched: fetchedCount,
 				reportedTotal,
 				latest,
@@ -2263,13 +2261,11 @@ async function drainPrSearchWindow(
 			until,
 			latest,
 			read,
+			inspected,
 		);
 		({ latest } = result);
 		({ stop } = result);
-		detailFailed += result.detailFailed;
-		refused += result.refused;
 		emitted += result.emitted;
-		evaluated += result.evaluated;
 		fetchedCount += items.length;
 		await ctx.progress("Fetched GitHub pull requests page", {
 			stream: "pull_requests",
@@ -2283,14 +2279,30 @@ async function drainPrSearchWindow(
 		});
 		path = page.nextUrl;
 		pageIndex += 1;
+		// Short again after a second read: the count is taken to be wrong, as it
+		// would be on every later sync.
+		if (
+			!path &&
+			!readTwice &&
+			!incompleteResults &&
+			reportedTotal <= PR_SEARCH_RESULT_CAP &&
+			fetchedCount < reportedTotal
+		) {
+			readTwice = true;
+			path = firstPath;
+			stop = false;
+			visitedPaths.clear();
+			fetchedCount = 0;
+			reportedTotal = 0;
+		}
 	}
 	return {
 		capTruncated: reportedTotal > PR_SEARCH_RESULT_CAP,
 		incompleteResults,
-		detailFailed,
-		refused,
+		detailFailed: missingFor("failed"),
+		refused: missingFor("refused"),
 		emitted,
-		evaluated,
+		evaluated: inspected.size,
 		fetched: fetchedCount,
 		reportedTotal,
 		latest,
