@@ -15,6 +15,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import { gzipSync } from "node:zlib";
 
 import {
@@ -244,6 +245,17 @@ test("only a version published with other content is certain to stay unpublished
   assert.deepEqual(unpublishedChanges([changed, same, next, older, silent]), [changed]);
 });
 
+test("a connector that did not build fails the check on main, and only warns on a pull request", () => {
+  const script = fileURLToPath(new URL("./published-state.mjs", import.meta.url));
+  const run = (...more) => spawnSync(process.execPath, [script, "--not-built", "example", ...more], { encoding: "utf8", env: { PATH: process.env.PATH } });
+  const main = run("--fail-on-differs");
+  assert.equal(main.status, 1);
+  assert.match(main.stdout, /::error::content check: example: not-built/);
+  const pull = run();
+  assert.equal(pull.status, 0);
+  assert.match(pull.stdout, /::warning::content check: example: not-built/);
+});
+
 test("the gate compares the publisher's build, and a difference fails on main only", () => {
   const read = (name) => readFileSync(new URL(`../.github/workflows/${name}`, import.meta.url), "utf8");
   const gate = read("connector-artifact-gate.yml");
@@ -257,6 +269,8 @@ test("the gate compares the publisher's build, and a difference fails on main on
   }
   assert.match(step, /continue-on-error: \$\{\{ github\.event_name == 'pull_request' \}\}/);
   assert.match(step, /"\$GITHUB_EVENT_NAME" != pull_request \]; then args\+=\(--fail-on-differs\)/);
+  // A build that fails must reach the script, not only the log.
+  assert.match(step, /args\+=\(--not-built "\$manifest"\)/);
   // A push that runs before the earlier change is published sees no difference.
   assert.match(gate, /\n  schedule:\n    - cron:/);
 });

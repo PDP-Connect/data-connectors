@@ -252,7 +252,7 @@ test("a file growing during a read is not lost after the next sync", async () =>
 	}
 });
 
-test("a late unrestricted sync includes the lower-bound-withheld message", {todo: "a file read under a start date is not read again when the start date is removed"}, async () => {
+test("a sync without a start date brings what an earlier start date left out", async () => {
 	const missing: string[] = [];
 	for (const host of HOSTS) {
 		const f = fixture();

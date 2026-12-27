@@ -5958,6 +5958,9 @@ async function emitPageEvidence(
 
 // ─── emitRecord factory ─────────────────────────────────────────────────
 
+/** `<message id>:<part>`, the key that an attachment's gap is stored under. */
+const ATTACHMENT_KEY_RE = /^[0-9a-f]{1,32}:\d+(\.\d+)*$/;
+
 export function makeEmitRecord(
 	resFilters: Map<string, Set<string> | null>,
 	emittedAt: string,
@@ -6005,6 +6008,19 @@ export function makeEmitRecord(
 						storedGaps,
 					) as EmittedMessage,
 				);
+			} else if (
+				storedGaps.has("temporary_unavailable") &&
+				((stream === "message_bodies" && GMAIL_MESSAGE_ID_RE.test(canonical)) ||
+					(stream === "attachments" && ATTACHMENT_KEY_RE.test(canonical)))
+			) {
+				// The caller writes the gap of this one body or attachment. A plain
+				// notice beside it would make the server drop the position of the
+				// whole mailbox, and every sync would read it again from the start.
+				await write({
+					type: "PROGRESS",
+					stream,
+					message: `One Gmail ${stream === "attachments" ? "attachment" : "message body"} could not be stored. A later sync asks for it again.`,
+				});
 			} else {
 				await write({
 					type: "SKIP_RESULT",

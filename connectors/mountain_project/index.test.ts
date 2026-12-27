@@ -439,9 +439,29 @@ test("a row cut inside its URL is not saved and deletes nothing", async () => {
 	assert.deepEqual(tickIds(second), []);
 	assert.equal(
 		(typed(second, "SKIP_RESULT", "ticks")[0] as { reason?: string }).reason,
-		"records_unreadable",
+		"mountain_project_rows_deferred",
 	);
-	assert.deepEqual(stateAfter(second), {}, "the old position stays");
+	assert.deepEqual(deletedIds(second), []);
+	assert.deepEqual(
+		fingerprintIds(stateAfter(second), "ticks").sort(),
+		fingerprintIds(stateAfter(first), "ticks").sort(),
+	);
+	// The tick that was really removed goes once the whole list is read.
+	const without = lines.slice(0, -1).join("\n");
+	const third = await run(siteWithTicks(without), stateAfter(second));
+	assert.deepEqual(deletedIds(third), deletedIds(await run(siteWithTicks(without), stateAfter(first))));
+});
+
+test("a sync after one with an unreadable row sends only what changed", async () => {
+	const broken = siteWithTicks(
+		TICK_CSV.replace("https://www.mountainproject.com/route/105700002/sample-corner", "not-a-url"),
+	);
+	const first = await run(broken);
+	assert.equal(tickIds(first).length, 6);
+	const second = await run(broken, stateAfter(first));
+	assert.deepEqual(tickIds(second), []);
+	const mended = await run(fakePage({}), stateAfter(second));
+	assert.equal(tickIds(mended).length, 1);
 });
 
 test("a tick removed while the range was narrower is deleted when the range includes it again", async () => {
@@ -757,7 +777,7 @@ test("an unreadable export row is reported and the list is not claimed complete"
 	assert.equal(of(h, "ticks").length, 6);
 	assert.equal(typed(h, "DETAIL_COVERAGE", "ticks").length, 0);
 	const skip = typed(h, "SKIP_RESULT", "ticks");
-	assert.equal((skip[0] as { reason?: string }).reason, "records_unreadable");
+	assert.equal((skip[0] as { reason?: string }).reason, "mountain_project_rows_deferred");
 });
 
 test("an empty export proves an empty list", async () => {
@@ -994,7 +1014,7 @@ test("a provider-style tick with long values is valid and wrong types are still 
 	);
 });
 
-test("a tick with notes beyond the former cap is saved in full and the cursor advances; an unrepresentable row is a reported gap with no cursor", async () => {
+test("a tick with notes beyond the former cap is saved in full and the cursor advances; an unrepresentable row is a reported gap beside the cursor", async () => {
 	const longNotes = longText(100_001);
 	const page = fakePage({
 		route: (path) =>
@@ -1024,6 +1044,6 @@ test("a tick with notes beyond the former cap is saved in full and the cursor ad
 	const gap = harness(gapPage, ["ticks"]);
 	await collectMountainProject(gap.ctx, { requestDelayMs: 0 });
 	const skip = typed(gap, "SKIP_RESULT", "ticks");
-	assert.equal((skip[0] as { reason?: string }).reason, "records_unreadable");
-	assert.equal(typed(gap, "STATE", "ticks").length, 0);
+	assert.equal((skip[0] as { reason?: string }).reason, "mountain_project_rows_deferred");
+	assert.equal(typed(gap, "STATE", "ticks").length, 1);
 });

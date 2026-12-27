@@ -5209,7 +5209,7 @@ test("OTP verification bound expires honestly without navigation or probing", as
 				VENMO_PASSWORD: "test-password",
 			},
 			page: fake.page,
-			postSubmitSettleTimeoutMs: 20,
+			postSubmitSettleTimeoutMs: 300,
 			sendInteraction: () =>
 				Promise.resolve({ value: "123456" } as InteractionResponse),
 		}),

@@ -128,6 +128,15 @@ function stepsFor(seed: number, posts: number): Step[] {
 	return steps;
 }
 
+/** The state without the place of a limited sync. */
+function wholeOf(state: unknown): object {
+	const { limited: _limited, ...whole } = (state ?? {}) as Record<
+		string,
+		unknown
+	>;
+	return whole;
+}
+
 /** One person's Facebook, and what the series did to it. */
 class Person {
 	readonly backDated = new Set<string>();
@@ -215,7 +224,11 @@ async function series(host: Host, troubled: readonly Step[], set: Setting) {
 		assert.ok(run.notices.length <= 1, `${at}: one message`);
 		assert.doesNotMatch(JSON.stringify(run.notices), /100476|100999/);
 		if (Object.keys(step.scope).length > 0)
-			assert.deepEqual(memory.positions.posts ?? {}, given ?? {}, at);
+			assert.deepEqual(
+				wholeOf(memory.positions.posts),
+				wholeOf(given),
+				`${at}: a limited sync leaves the place of the whole list alone`,
+			);
 		if (run.complete && Object.keys(step.scope).length === 0)
 			for (const id of facebook.readable("posts"))
 				if (!backDated.has(id))

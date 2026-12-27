@@ -510,6 +510,12 @@ export async function collectAllStreams(
 				"order node missing orderUuid",
 				"DoorDash returned an order without an ID, so it could not be saved.",
 			);
+		} else if (ordersCovered < ordersConsidered) {
+			await reportUnread(
+				"orders",
+				"order record could not be read",
+				"Some DoorDash orders could not be saved in full.",
+			);
 		} else {
 			await closeUnread("orders");
 		}
@@ -526,6 +532,12 @@ export async function collectAllStreams(
 				"order_items",
 				"order node without a readable item list",
 				`The items of ${ordersWithUnreadItems} DoorDash order(s) could not be read completely.`,
+			);
+		} else if (itemsCovered < itemsConsidered) {
+			await reportUnread(
+				"order_items",
+				"item record could not be read",
+				"Some DoorDash order items could not be saved in full.",
 			);
 		} else {
 			await closeUnread("order_items");

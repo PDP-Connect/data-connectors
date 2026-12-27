@@ -416,6 +416,56 @@ test("known refused message has a recoverable gap without counting it as sent", 
 	}
 });
 
+test("a refused body or attachment does not hold the mailbox's position when the host keeps its gap", async () => {
+	for (const [stream, id] of [
+		["message_bodies", "a1"],
+		["attachments", "a1:2"],
+		// No gap can name this one, so the position must stay.
+		["attachments", "undefined:2"],
+	] as const) {
+		for (const stored of [new Set<string>(), new Set(["temporary_unavailable"])]) {
+			const messages: EmittedMessage[] = [];
+			const emitRecord = makeGmailEmitRecord(
+				new Map(),
+				FROZEN_NOW,
+				() => assert.fail("nothing was stored"),
+				async (message) => void messages.push(message),
+				stored,
+			);
+			assert.equal(await emitRecord(stream, { id }), false);
+			assert.deepEqual(
+				messages.map((message) => message.type),
+				[
+					stored.size > 0 && id !== "undefined:2" ? "PROGRESS" : "SKIP_RESULT",
+				],
+			);
+		}
+	}
+});
+
+test("a nested label longer than 200 characters is stored", async () => {
+	const messages: EmittedMessage[] = [];
+	const emitRecord = makeGmailEmitRecord(
+		new Map(),
+		FROZEN_NOW,
+		() => undefined,
+		async (message) => void messages.push(message),
+	);
+	const name = `${"Parent/".repeat(30)}Child`;
+	await emitRecord(
+		"labels",
+		{
+			name,
+			canonical_name: name,
+			is_system: false,
+			parent_name: "Parent",
+			message_count: null,
+		},
+		"name",
+	);
+	assert.deepEqual(messages.map((message) => message.type), ["RECORD"]);
+});
+
 // ─── Invariant: parent-before-child (body → envelope → attachments) ──────
 
 test("attachment backfill summary counts non-secret hydration outcomes", () => {

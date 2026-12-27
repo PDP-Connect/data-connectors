@@ -38,6 +38,7 @@ import {
 	makePageFetch,
 	makeReauth,
 	normalizeRedditTerminalError,
+	redditConnector,
 	paginate,
 	REDDIT_RETRYABLE_PATTERN,
 	type RedditListingFetch,
@@ -84,6 +85,18 @@ test("normalizeRedditTerminalError maps auth failures to a sign-in reason and ke
 		/private-account|private-cursor|private-query|private-id/u,
 	);
 	assert.doesNotMatch(log, /\$1/u, "redaction must not leak placeholders");
+});
+
+test("a stopped sync says in words what to do, not the error code", () => {
+	stopDiagnostics(() => {
+		assert.equal(
+			redditConnector.normalizeTerminalError?.({
+				message: "reddit_auth_failed: 401",
+				retryable: false,
+			}).message,
+			"Sign in to Reddit again.",
+		);
+	});
 });
 
 const REDDIT_MANUAL_ACTION_ERROR_CODES = [

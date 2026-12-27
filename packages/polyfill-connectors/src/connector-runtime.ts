@@ -261,6 +261,18 @@ export interface StreamFailureOptions {
 	retryable?: boolean;
 }
 
+/** Both fields go out together: a host that knows only the first keeps its record. */
+function conditionalFields(
+	data: RecordData,
+	{ incomplete, missingFields = [] }: EmitRecordOptions,
+): { missing_fields?: readonly string[]; only_if_absent?: true } {
+	if (missingFields.length === 0)
+		return incomplete ? { only_if_absent: true } : {};
+	return missingFields.every((field) => (data[field] ?? null) === null)
+		? { missing_fields: missingFields, only_if_absent: true }
+		: { only_if_absent: true };
+}
+
 interface EmitRecordOptions {
 	skipResourceFilter?: boolean;
 	/**
@@ -269,6 +281,14 @@ interface EmitRecordOptions {
 	 * has no record with this key. Every other host replaces what it has, as always.
 	 */
 	incomplete?: boolean;
+	/**
+	 * Every top-level field that this copy lacks and a whole one can have. The copy
+	 * is then incomplete too, but a host that can also stores it over a record that
+	 * lacks all of these fields, because nothing gets lost. Name all of them: a
+	 * field left out here is one that the host takes from a stored record unasked.
+	 * A list with a field that this copy has is wrong, and is not sent.
+	 */
+	missingFields?: readonly string[];
 	/** On a delete: the ids that take its place. A host that can checks that it stored them. */
 	replacedBy?: readonly string[];
 	/** Runs after all record gates and immediately before a retained RECORD. */
@@ -321,6 +341,12 @@ interface BaseCollectContext {
 	 * optional so connectors that do not implement recovery-only ignore it.
 	 */
 	recoveryOnly?: boolean;
+	/**
+	 * This run is a full refresh, and the app will replace each list that comes
+	 * without a notice: what the run could not read would go away there. The
+	 * desktop app does so. A host that stores gaps only adds.
+	 */
+	replacesLists?: boolean;
 	/** Report one item that this run did not read. See `itemNotRead`. */
 	itemNotRead?: (item: ItemNotRead) => Promise<void>;
 	/**
@@ -890,6 +916,12 @@ export interface ItemNotRead {
 		reason: string;
 		recovery_hint?: { action: string; retryable?: boolean };
 	};
+	/**
+	 * Set when this run's STATE names the item, and a later run asks for it
+	 * without reading the rest again. Then the position may move on every host.
+	 * The value is the reason of the phone's notice (see `notedMissing`).
+	 */
+	noted?: `${string}_deferred`;
 	parentStream?: string;
 	reason: HostDependentGapParams["reason"];
 	recordKey: string | number;
@@ -899,7 +931,8 @@ export interface ItemNotRead {
 /**
  * The message for "this one item was not read; the rest was". A host that
  * stores the gap remembers the item, so the position can move past it. Any
- * other host gets the plain skip, which holds the position.
+ * other host gets the plain skip, which holds the position, unless the position
+ * itself names the item (`noted`).
  *
  * Use `moreToCome` for a planned stop, `progress` when nothing was lost, and
  * `reportStreamFailure` for a list that could not be read. A stored gap is read
@@ -908,7 +941,19 @@ export interface ItemNotRead {
 export function itemNotRead(
 	item: ItemNotRead,
 	stored: ReadonlySet<string>,
+	host: { collectionMode?: string | undefined; replacesLists?: boolean } = {},
 ): EmittedMessage {
+	if (!stored.has(item.reason) && item.noted && !host.replacesLists) {
+		return host.collectionMode === undefined
+			? {
+					type: "SKIP_RESULT",
+					stream: item.stream,
+					reason: item.noted,
+					message: item.message,
+					recovery_hint: { action: "retry_by_runtime", retryable: true },
+				}
+			: { type: "PROGRESS", stream: item.stream, message: item.message };
+	}
 	if (!stored.has(item.reason)) {
 		return {
 			type: "SKIP_RESULT",
@@ -1500,6 +1545,8 @@ export function runConnector(config: RunConnectorConfig): void {
 
 		const storedGaps = storedGapReasons(startMsg);
 		const conditionalRecords = appliesConditionalRecords(startMsg);
+		const replacesLists =
+			startMsg.collection_mode === "full_refresh" && storedGaps.size === 0;
 		const emitRecord = makeEmitRecord({
 			storedGaps,
 			conditionalRecords,
@@ -1556,7 +1603,14 @@ export function runConnector(config: RunConnectorConfig): void {
 			completeAssistance,
 			progress,
 			reportStreamFailure,
-			itemNotRead: (item) => emit(itemNotRead(item, storedGaps)),
+			itemNotRead: (item) =>
+				emit(
+					itemNotRead(item, storedGaps, {
+						collectionMode: startMsg.collection_mode ?? "incremental",
+						replacesLists,
+					}),
+				),
+			replacesLists,
 			capture,
 			sendInteraction,
 			emittedAt,
@@ -2066,7 +2120,7 @@ export function makeEmitRecord(deps: {
 			key: identity.key,
 			data,
 			emitted_at: emittedAt,
-			...(conditionalRecords && options.incomplete && { only_if_absent: true }),
+			...(conditionalRecords && conditionalFields(data, options)),
 		};
 		// A retained-with-drift record still emits; its diagnostic rides alongside
 		// so the unmodeled value is visible rather than silently tolerated. Reported

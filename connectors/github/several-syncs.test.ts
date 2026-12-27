@@ -33,6 +33,8 @@ interface Account {
 	/** Numbers of pull requests that GitHub lists but does not open. */
 	refuses?: Set<number>;
 	fails?: Set<number>;
+	/** The signed-in person. */
+	user?: { id: number; login: string };
 	/** The X-GitHub-SSO header of every list. */
 	sso?: string;
 	pageSize?: number;
@@ -61,6 +63,12 @@ function answer(account: Account, url: URL): Response {
 		newestFirst(rows).filter(
 			(row) => !since || Date.parse(row.updated_at) > Date.parse(since),
 		);
+	const issue = /\/issues\/(\d+)$/.exec(url.pathname)?.[1];
+	if (issue) {
+		return Response.json(
+			account.pulls?.find(({ number }) => number === Number(issue)),
+		);
+	}
 	const pull = /\/pulls\/(\d+)$/.exec(url.pathname)?.[1];
 	if (pull) {
 		if (account.fails?.has(Number(pull))) {
@@ -76,6 +84,7 @@ function answer(account: Account, url: URL): Response {
 				id: 42,
 				login: "octocat",
 				created_at: "2026-01-01T00:00:00Z",
+				...account.user,
 			});
 		case "/issues":
 			return list(changedSince(account.issues));
@@ -379,15 +388,50 @@ test("a temporary pull request detail failure keeps the earlier complete row", a
 	pulls[1] = row(2, 120, 150);
 	pulls[2] = row(3, 140, 160);
 	const second = await sync(t, account, ["pull_requests"], first.state);
-	assert.ok(!ids(second.records).includes("2"));
-	assert.ok(ids(second.records).includes("3"), "another pull request still arrives");
-	assert.ok(second.skips.includes("pr_detail_fetch_failed"));
-	assert.deepEqual(second.state.pull_requests, first.state.pull_requests);
+	assert.deepEqual(ids(second.records), ["3"], "another one still arrives");
+	assert.deepEqual(second.skips, []);
+	const [counts] = second.coverage;
+	assert.equal(Number(counts?.considered) - Number(counts?.covered), 1);
+
+	const third = await sync(t, account, ["pull_requests"], second.state);
+	assert.ok(!ids(third.records).includes("2"), "a title replaces nothing");
 
 	account.fails?.clear();
+	const fourth = await sync(t, account, ["pull_requests"], third.state);
+	assert.equal(fourth.records.find(({ id }) => id === "2")?.commits_count, 7);
+	const fifth = await sync(t, account, ["pull_requests"], fourth.state);
+	assert.ok(!ids(fifth.records).includes("2"), "it is not asked for any more");
+});
+
+test("a pull request whose details always fail arrives with its title, and the rest is not read again", async (t) => {
+	const account: Account = {
+		pulls: [row(1, 100), row(2, 120), row(3, 140)],
+		fails: new Set([1]),
+	};
+	const first = await sync(t, account, ["pull_requests"]);
+	assert.deepEqual(ids(first.records), ["2", "3"]);
+	const second = await sync(t, account, ["pull_requests"], first.state);
+	const [title] = second.records.filter(({ id }) => id === "1");
+	assert.equal(title?.title, "item 1");
+	assert.ok(!ids(second.records).includes("2"), "the position was saved");
 	const third = await sync(t, account, ["pull_requests"], second.state);
-	assert.equal(third.records.find(({ id }) => id === "2")?.commits_count, 7);
-	assert.ok(!third.skips.includes("pr_detail_fetch_failed"));
+	assert.ok(!ids(third.records).includes("1"), "the title is there already");
+
+	account.fails?.clear();
+	const last = await sync(t, account, ["pull_requests"], third.state);
+	assert.equal(last.records.find(({ id }) => id === "1")?.commits_count, 7);
+});
+
+test("another account does not ask for the first one's unread pull requests", async (t) => {
+	const account: Account = { pulls: [row(1, 100)], fails: new Set([1]) };
+	const first = await sync(t, account, ["pull_requests"]);
+	const other: Account = {
+		pulls: [row(8, 150)],
+		user: { id: 43, login: "hubot" },
+	};
+	const second = await sync(t, other, ["pull_requests"], first.state);
+	assert.deepEqual(ids(second.records), ["8"]);
+	assert.ok(!second.asked.some((path) => path.endsWith("/issues/1")));
 });
 
 test("a pull request that GitHub never opened is saved without its details", async (t) => {
@@ -408,13 +452,11 @@ test("a held earlier run cannot replace a newly saved detailed pull request", as
 	const first = await sync(t, account, ["pull_requests"]);
 	assert.equal(first.records.find(({ id }) => id === "1")?.commits_count, 7);
 	assert.ok(!ids(first.records).includes("2"));
-	assert.ok(first.skips.includes("pr_detail_fetch_failed"));
 	account.fails = new Set([1]);
 	pulls[0] = row(1, 100, 140);
 	const second = await sync(t, account, ["pull_requests"], first.state);
 	assert.ok(!ids(second.records).includes("1"));
 	assert.equal(second.records.find(({ id }) => id === "2")?.commits_count, 7);
-	assert.ok(second.skips.includes("pr_detail_fetch_failed"));
 });
 
 test("a position of an older version does not let a title replace a full pull request", async (t) => {

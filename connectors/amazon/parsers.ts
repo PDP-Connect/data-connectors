@@ -1395,6 +1395,32 @@ export function parseOrdersListDom(
 	return results;
 }
 
+/** "15", "1,204", "1.204" or "1 204". */
+const STATED_ORDERS_RE = /\d{1,3}(?:[.,\s]\d{3})+(?!\d)|\d+/;
+const NOT_A_DIGIT_RE = /\D/g;
+
+/** What a list page says about where its year ends. */
+export interface OrdersListEnd {
+	/** Amazon shows a "Next" control on the page, and it is switched off. */
+	isLastPage: boolean;
+	/** The number Amazon prints above the list ("15 orders placed in 2024"). */
+	statedOrders: number | null;
+}
+
+export function parseOrdersListEnd(html: string): OrdersListEnd {
+	const { document } = parseHTML(html);
+	const stated = STATED_ORDERS_RE.exec(
+		document.querySelector(".num-orders")?.textContent ?? "",
+	)?.[0];
+	return {
+		isLastPage:
+			document.querySelector("ul.a-pagination li.a-last.a-disabled") !== null,
+		statedOrders: stated
+			? Number(stated.replace(NOT_A_DIGIT_RE, "")) || null
+			: null,
+	};
+}
+
 /**
  * Count the order cards `parseOrdersListDom` leaves out because no order
  * number could be read on them, so the caller can keep the year open for

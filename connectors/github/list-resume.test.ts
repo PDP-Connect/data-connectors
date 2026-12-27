@@ -86,7 +86,7 @@ function makeCtx(
 					skips.push({ reason: msg.reason });
 				} else if (msg.type === "DETAIL_COVERAGE") {
 					coverages.push({ covered: msg.covered });
-				} else {
+				} else if (msg.type === "STATE") {
 					states.push({ stream: msg.stream, cursor: msg.cursor });
 				}
 				return Promise.resolve();

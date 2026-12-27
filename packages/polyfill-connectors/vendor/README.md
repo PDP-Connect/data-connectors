@@ -95,7 +95,7 @@ transitively for `@pdpp/collector-runtime` via `overrides`. `@pdpp/collector-run
 
 ## What this vendor tree does NOT cover
 
-Two of the eight tests Gate B finding B2 restored need `reference-implementation` SERVER modules
+`bin/orchestrate.ts` and, until 25 December 2026, `connectors/github/index.test.ts` need `reference-implementation` SERVER modules
 (`server/db.ts`, `server/records.ts`, `server/postgres-storage.ts`,
 `server/stores/connector-instance-store.ts`, and a dynamic import of `runtime/index.ts`), not a
 narrow leaf contract. Those are thousands of lines each with deep transitive dependencies into
@@ -104,7 +104,8 @@ auth, search indexing, and storage backends — not a minimal-stand-in candidate
 cross-repository integration job that used to check out pdpp at a pinned SHA and run
 `connectors/github/index.test.ts`/`bin/orchestrate.ts` against that real server has been retired
 (see `.github/workflows/cross-repo-integrity.yml`'s history) — its premise, a pdpp checkout
-containing a real reference-implementation server, no longer exists. See
+containing a real reference-implementation server, no longer exists. The GitHub test now keeps its records in
+memory and runs with the others. See
 `../src/reference-implementation-stand-in/README.md` for the full reasoning.
 
 ## Removal trigger

@@ -1159,7 +1159,7 @@ export async function collectTransactions(
 		backfillBeforeId,
 		ambiguousCounts,
 		blockedByRejected,
-		considered: totalSeen + (truncated ? 1 : 0),
+		considered: totalSeen,
 		covered: totalAccepted,
 		headAnchorId,
 		headGaps,

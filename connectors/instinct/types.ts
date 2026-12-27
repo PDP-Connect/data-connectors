@@ -109,8 +109,9 @@ export interface ChatCheckpoint {
 	/** Instinct refused the place before this one: a second time is a gap. */
 	readonly refused?: true | undefined;
 	/**
-	 * Instinct's cursor for the events older than `covered_since`, when a run
-	 * stopped at its own limit before it had read them.
+	 * Instinct's cursor for the last window read, when a run stopped at its own
+	 * limit. The next run reads that window again: it must meet the oldest
+	 * event read, else events deleted in between have moved the cursor.
 	 */
 	readonly resume?: string | undefined;
 }

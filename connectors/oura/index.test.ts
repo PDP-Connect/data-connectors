@@ -178,7 +178,7 @@ function truncationSkip(
 
 test("a malformed final page cannot advance the activity checkpoint", async () => {
 	const { ctx, messages, records } = makeContext({
-		state: { activity: { last_day: "2030-01-01" } },
+		state: { activity: { asked_from: "2015-01-01", last_day: "2030-01-01" } },
 	});
 	await withOuraPages(
 		[
@@ -220,7 +220,7 @@ test("a walk that exhausts naturally advances the cursor and discloses no trunca
 	);
 	assert.deepEqual(
 		lastStateCursor(messages, "activity"),
-		{ last_day: "2026-08-02" },
+		{ asked_from: "2015-01-01", last_day: "2026-08-02" },
 		"an exhausted walk advances to the latest day it saw",
 	);
 });
@@ -231,7 +231,7 @@ test("a budget-stopped walk is distinguishable from an exhausted one and saves i
 	// to the newest day seen only because the unread page's token is saved
 	// alongside it for the next sync to resume from.
 	const { ctx, messages, records } = makeContext({
-		state: { activity: { last_day: "2026-07-31" } },
+		state: { activity: { asked_from: "2015-01-01", last_day: "2026-07-31" } },
 	});
 	await withOuraPages(
 		[
@@ -264,6 +264,7 @@ test("a budget-stopped walk is distinguishable from an exhausted one and saves i
 	assert.deepEqual(
 		lastStateCursor(messages, "activity"),
 		{
+			asked_from: "2015-01-01",
 			last_day: "2026-08-02",
 			resume: [
 				{
@@ -300,6 +301,7 @@ test("a budget-stopped first walk saves its tail with its start date", async () 
 	assert.deepEqual(
 		lastStateCursor(messages, "activity"),
 		{
+			asked_from: "2015-01-01",
 			last_day: "2026-08-02",
 			resume: [
 				{
@@ -345,8 +347,8 @@ test("truncation is disclosed and the cursor withheld per stream, not once per r
 	// report and withhold on that stream alone.
 	const { ctx, messages } = makeContext({
 		state: {
-			sleep: { last_day: "2026-07-01" },
-			activity: { last_day: "2026-07-31" },
+			sleep: { asked_from: "2015-01-01", last_day: "2026-07-01" },
+			activity: { asked_from: "2015-01-01", last_day: "2026-07-31" },
 		},
 		streams: [{ name: "sleep" }, { name: "activity" }],
 	});
@@ -375,7 +377,7 @@ test("truncation is disclosed and the cursor withheld per stream, not once per r
 	);
 	assert.deepEqual(
 		lastStateCursor(messages, "sleep"),
-		{ last_day: "2026-08-05" },
+		{ asked_from: "2015-01-01", last_day: "2026-08-05" },
 		"the exhausted stream advances normally",
 	);
 
@@ -386,6 +388,7 @@ test("truncation is disclosed and the cursor withheld per stream, not once per r
 	assert.deepEqual(
 		lastStateCursor(messages, "activity"),
 		{
+			asked_from: "2015-01-01",
 			last_day: "2026-08-06",
 			resume: [
 				{
@@ -465,7 +468,7 @@ test("same-day sleep sessions keep distinct ids and share the daily aggregate", 
 
 test("an exhausted activity response keeps the newest day when the last row is older", async () => {
 	const { ctx, records, messages } = makeContext({
-		state: { activity: { last_day: "2026-08-01" } },
+		state: { activity: { asked_from: "2015-01-01", last_day: "2026-08-01" } },
 	});
 	await withOuraPages(
 		[
@@ -492,6 +495,7 @@ test("an exhausted activity response keeps the newest day when the last row is o
 		["2026-08-06", "2026-08-03"],
 	);
 	assert.deepEqual(lastStateCursor(messages, "activity"), {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-06",
 	});
 	assert.equal(truncationSkip(messages, "activity"), undefined);
@@ -565,7 +569,7 @@ test("sleep tolerates a day with a session but no matching daily_sleep document"
 
 test("sleep holds an unmatched session and saves the tail when its daily_sleep helper walk stops at the budget", async () => {
 	const { ctx, messages, records } = makeContext({
-		state: { sleep: { last_day: "2026-07-01" } },
+		state: { sleep: { asked_from: "2015-01-01", last_day: "2026-07-01" } },
 		streams: [{ name: "sleep" }],
 	});
 	await withOuraEndpointPages(
@@ -608,6 +612,7 @@ test("sleep holds an unmatched session and saves the tail when its daily_sleep h
 	assert.deepEqual(
 		lastStateCursor(messages, "sleep"),
 		{
+			asked_from: "2015-01-01",
 			last_day: "2026-08-06",
 			resume: [
 				{
@@ -626,7 +631,7 @@ test("sleep holds an unmatched session and saves the tail when its daily_sleep h
 
 test("a rejected daily_sleep walk holds sleep and lets readiness and activity finish", async () => {
 	const { ctx, messages, records } = makeContext({
-		state: { sleep: { last_day: "2026-07-01" } },
+		state: { sleep: { asked_from: "2015-01-01", last_day: "2026-07-01" } },
 		streams: [{ name: "sleep" }, { name: "readiness" }, { name: "activity" }],
 	});
 	const failures: Array<{
@@ -662,9 +667,11 @@ test("a rejected daily_sleep walk holds sleep and lets readiness and activity fi
 	);
 	assert.equal(lastStateCursor(messages, "sleep"), undefined);
 	assert.deepEqual(lastStateCursor(messages, "readiness"), {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-06",
 	});
 	assert.deepEqual(lastStateCursor(messages, "activity"), {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-07",
 	});
 });
@@ -672,7 +679,7 @@ test("a rejected daily_sleep walk holds sleep and lets readiness and activity fi
 for (const failed of ["sleep", "readiness"] as const) {
 	test(`an unread ${failed} stream does not block the independent Oura streams`, async () => {
 		const { ctx, messages, records } = makeContext({
-			state: { [failed]: { last_day: "2026-08-01" } },
+			state: { [failed]: { asked_from: "2015-01-01", last_day: "2026-08-01" } },
 			streams: [{ name: "sleep" }, { name: "readiness" }, { name: "activity" }],
 		});
 		await withOuraEndpointPages(
@@ -707,10 +714,12 @@ for (const failed of ["sleep", "readiness"] as const) {
 		assert.equal(hint.retryable, true);
 		assert.doesNotMatch(skip?.message ?? "", /fixture payload/);
 		assert.deepEqual(lastStateCursor(messages, "activity"), {
+			asked_from: "2015-01-01",
 			last_day: "2026-08-07",
 		});
 		const other = failed === "sleep" ? "readiness" : "sleep";
 		assert.deepEqual(lastStateCursor(messages, other), {
+			asked_from: "2015-01-01",
 			last_day: failed === "sleep" ? "2026-08-06" : "2026-08-05",
 		});
 	});
@@ -768,6 +777,7 @@ test("activity resumes from the saved token on the next sync and ends complete",
 	);
 	const cursor = lastStateCursor(first.messages, "activity");
 	assert.deepEqual(cursor, {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-03",
 		resume: [
 			{
@@ -810,6 +820,7 @@ test("activity resumes from the saved token on the next sync and ends complete",
 		"run 2 reaches the end of the history, so nothing is incomplete",
 	);
 	assert.deepEqual(lastStateCursor(second.messages, "activity"), {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-04",
 	});
 });
@@ -842,6 +853,7 @@ test("readiness resumes from the saved token on the next sync and ends complete"
 	assert.ok(truncationSkip(first.messages, "readiness"));
 	const cursor = lastStateCursor(first.messages, "readiness");
 	assert.deepEqual(cursor, {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-03",
 		resume: [
 			{
@@ -881,6 +893,7 @@ test("readiness resumes from the saved token on the next sync and ends complete"
 	);
 	assert.equal(truncationSkip(second.messages, "readiness"), undefined);
 	assert.deepEqual(lastStateCursor(second.messages, "readiness"), {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-04",
 	});
 });
@@ -922,6 +935,7 @@ test("sleep resumes both joined resources from their saved tokens and ends compl
 	assert.ok(truncationSkip(first.messages, "sleep"));
 	const cursor = lastStateCursor(first.messages, "sleep");
 	assert.deepEqual(cursor, {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-03",
 		resume: [
 			{ endpoint: "sleep", next_token: "tok-s1", start_date: "2015-01-01" },
@@ -990,6 +1004,7 @@ test("sleep resumes both joined resources from their saved tokens and ends compl
 	);
 	assert.equal(truncationSkip(second.messages, "sleep"), undefined);
 	assert.deepEqual(lastStateCursor(second.messages, "sleep"), {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-04",
 	});
 });
@@ -1075,6 +1090,7 @@ test("sleep keeps daily scores read before the longer session tail finishes", as
 	);
 	assert.equal(truncationSkip(second.messages, "sleep"), undefined);
 	assert.deepEqual(lastStateCursor(second.messages, "sleep"), {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-04",
 	});
 });
@@ -1165,6 +1181,7 @@ test("sleep holds sessions read before the longer daily_sleep tail finishes", as
 	);
 	assert.equal(truncationSkip(second.messages, "sleep"), undefined);
 	assert.deepEqual(lastStateCursor(second.messages, "sleep"), {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-04",
 	});
 });
@@ -1210,6 +1227,7 @@ test("more than 100 pages are read in total across runs", async () => {
 	assert.equal(new Set(ids).size, 106, "every page's record arrives once");
 	assert.equal(truncationSkip(second.messages, "activity"), undefined);
 	assert.deepEqual(lastStateCursor(second.messages, "activity"), {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-02",
 	});
 });
@@ -1218,6 +1236,7 @@ test("new data is read before the saved tail resumes", async () => {
 	const { ctx, messages, records } = makeContext({
 		state: {
 			activity: {
+				asked_from: "2015-01-01",
 				last_day: "2026-08-03",
 				resume: [
 					{
@@ -1263,6 +1282,7 @@ test("new data is read before the saved tail resumes", async () => {
 	);
 	assert.equal(truncationSkip(messages, "activity"), undefined);
 	assert.deepEqual(lastStateCursor(messages, "activity"), {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-04",
 	});
 });
@@ -1285,6 +1305,7 @@ test("a rejected saved token keeps fresh rows, restarts the tail from its start 
 	);
 	const cursor = lastStateCursor(first.messages, "activity");
 	assert.deepEqual(cursor, {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-03",
 		resume: [
 			{
@@ -1325,6 +1346,7 @@ test("a rejected saved token keeps fresh rows, restarts the tail from its start 
 	);
 	const restartCursor = lastStateCursor(second.messages, "activity");
 	assert.deepEqual(restartCursor, {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-04",
 		resume: [
 			{
@@ -1366,6 +1388,7 @@ test("a rejected saved token keeps fresh rows, restarts the tail from its start 
 		"run 3 reaches the end of the restarted tail",
 	);
 	assert.deepEqual(lastStateCursor(third.messages, "activity"), {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-05",
 	});
 	const allIds = [...first.records, ...second.records, ...third.records].map(
@@ -1384,6 +1407,7 @@ test("an auth failure on resume still fails instead of restarting the tail", asy
 	const tokenRun = makeContext({
 		state: {
 			activity: {
+				asked_from: "2015-01-01",
 				last_day: "2026-08-03",
 				resume: [
 					{
@@ -1420,6 +1444,7 @@ test("an auth failure on resume still fails instead of restarting the tail", asy
 	const restartRun = makeContext({
 		state: {
 			activity: {
+				asked_from: "2015-01-01",
 				last_day: "2026-08-04",
 				resume: [
 					{
@@ -1456,6 +1481,7 @@ test("held daily scores stay bounded across five runs with a long owed session t
 	// Ten daily scores are held while the session tail still owes the
 	// older stretch; each run reads one fresh day and one tail page.
 	let cursor: unknown = {
+		asked_from: "2015-01-01",
 		last_day: day(10),
 		resume: [
 			{ endpoint: "sleep", next_token: "tok-s9", start_date: "2015-01-01" },
@@ -1558,13 +1584,14 @@ test("a first sync without a range asks for the whole history by date", async ()
 });
 
 test("a later sync reads the days a ring can still have held at the last one", async () => {
-	const later = await syncActivity({ activity: { last_day: "2026-08-03" } }, [
-		{ id: "late", day: "2026-07-28" },
-	]);
+	const later = await syncActivity(
+		{ activity: { asked_from: "2015-01-01", last_day: "2026-08-03" } },
+		[{ id: "late", day: "2026-07-28" }],
+	);
 	assert.equal(later.start, "2026-06-21");
 	assert.deepEqual(
 		lastStateCursor(later.messages, "activity"),
-		{ last_day: "2026-08-03" },
+		{ asked_from: "2015-01-01", last_day: "2026-08-03" },
 		"a late day does not move the position back",
 	);
 });
@@ -1574,7 +1601,7 @@ test("reading days again never goes before the requested range", async () => {
 		{ name: "activity", time_range: { since: "2026-07-20T00:00:00Z" } },
 	];
 	const later = await syncActivity(
-		{ activity: { last_day: "2026-08-03" } },
+		{ activity: { asked_from: "2015-01-01", last_day: "2026-08-03" } },
 		[],
 		streams,
 	);
@@ -1635,7 +1662,9 @@ test("a re-read that reaches its page budget is not started over", async () => {
 	assert.equal(stopped.requested[0]?.includes("start_date=2015-01-01"), true);
 	assert.equal(resumed.requested[0]?.includes("start_date=2026-06-21"), true);
 	assert.equal(resumed.requested[1]?.includes("next_token=c"), true);
-	assert.deepEqual(resumed.state, { activity: { last_day: "2026-08-03" } });
+	assert.deepEqual(resumed.state, {
+		activity: { asked_from: "2015-01-01", last_day: "2026-08-03" },
+	});
 });
 
 /** Oura and the app together: rows from the start date on, saved only inside the asked range. */
@@ -1682,7 +1711,7 @@ const YEAR = Array.from({ length: 365 }, (_, i) =>
 );
 
 test("days a narrower range left out are read by the next sync that asks for them", async () => {
-	const upTo = { last_day: "2026-03-31" };
+	const upTo = { asked_from: "2015-01-01", last_day: "2026-03-31" };
 	// All days up to the saved one are there already.
 	const later = YEAR.filter((day) => day > upTo.last_day);
 	const narrow = { since: "2026-10-01" };
@@ -1707,10 +1736,13 @@ test("days a narrower range left out are read by the next sync that asks for the
 	// The same for a first sync, and for a full refresh, that names a start date.
 	assert.deepEqual((await journey(YEAR, [narrow, {}])).missing, []);
 	const full = await journey(YEAR, [{ ...narrow, full: true }, {}], {
-		activity: { last_day: "2026-11-05" },
+		activity: { asked_from: "2015-01-01", last_day: "2026-11-05" },
 	});
 	assert.deepEqual(full.missing, []);
-	assert.deepEqual(full.position, { last_day: "2026-11-05" });
+	assert.deepEqual(full.position, {
+		asked_from: "2015-01-01",
+		last_day: "2026-11-05",
+	});
 });
 
 test("days after the end of a range are read by the next sync that asks for them", async () => {
@@ -1725,7 +1757,11 @@ test("a tail read under a narrower range is read again when its days are asked f
 		start_date: "2015-01-01",
 	};
 	const { missing } = await journey(YEAR, [{ since: "2026-10-01" }, {}], {
-		activity: { last_day: "2026-11-05", resume: [tail] },
+		activity: {
+			asked_from: "2015-01-01",
+			last_day: "2026-11-05",
+			resume: [tail],
+		},
 	});
 	assert.deepEqual(missing, []);
 });
@@ -1752,9 +1788,9 @@ test("a tail that starts over without a saved date asks for the whole history", 
 
 test("a full refresh reads the whole history although a day is saved", async () => {
 	const saved = {
-		activity: { last_day: "2026-08-03" },
-		readiness: { last_day: "2026-08-03" },
-		sleep: { last_day: "2026-08-03" },
+		activity: { asked_from: "2015-01-01", last_day: "2026-08-03" },
+		readiness: { asked_from: "2015-01-01", last_day: "2026-08-03" },
+		sleep: { asked_from: "2015-01-01", last_day: "2026-08-03" },
 	};
 	const { ctx, messages } = makeContext({
 		state: saved,
@@ -1775,19 +1811,209 @@ test("a full refresh reads the whole history although a day is saved", async () 
 		["2015-01-01", "2015-01-01", "2015-01-01", "2015-01-01"],
 	);
 	assert.deepEqual(lastStateCursor(messages, "activity"), {
+		asked_from: "2015-01-01",
 		last_day: "2026-08-04",
 	});
 });
 
-test("a later sync says once that a full refresh reads older history", async () => {
-	const shown = async (
-		state: Record<string, unknown>,
-		collectionMode: "full_refresh" | "incremental",
-	) => {
-		const { ctx } = makeContext({
-			state,
-			streams: [{ name: "readiness" }, { name: "activity" }],
+/** A made-up Oura for one stream, and the app's saved state over several syncs. */
+function earlierVersion(
+	stream: "activity" | "readiness" | "sleep",
+	state: unknown = { last_day: YEAR.at(-31) },
+) {
+	const endpoints =
+		stream === "sleep" ? ["sleep", "daily_sleep"] : [`daily_${stream}`];
+	const saved = new Set<string>();
+	let position = state;
+	return {
+		saved,
+		missing: () => YEAR.filter((day) => !saved.has(day)),
+		position: () => position,
+		/** One sync. `failAt` answers that request with a server error. */
+		sync: async ({
+			failAt,
+			maxPages,
+			...range
+		}: {
+			failAt?: number;
+			maxPages?: number;
+			since?: string;
+			until?: string;
+		} = {}) => {
+			const { ctx, messages, records } = makeContext({
+				state: position === undefined ? {} : { [stream]: position },
+				streams: [
+					{
+						name: stream,
+						...(range.since || range.until ? { time_range: range } : {}),
+					},
+				],
+			});
+			const said: string[] = [];
+			const requests: URL[] = [];
+			const original = globalThis.fetch;
+			globalThis.fetch = (async (input: URL | string) => {
+				const url = new URL(String(input));
+				assert.ok(endpoints.includes(url.pathname.split("/").at(-1) ?? ""));
+				if (requests.push(url) === failAt)
+					return new Response("later", { status: 503 });
+				const start = String(url.searchParams.get("start_date"));
+				const offset = Number(url.searchParams.get("next_token") ?? 0);
+				const days = YEAR.filter((day) => day >= start).reverse();
+				const next = offset + 50;
+				return new Response(
+					JSON.stringify({
+						data: days
+							.slice(offset, next)
+							.map((day) => ({ day, id: day, score: 70 })),
+						next_token: next < days.length ? String(next) : null,
+					}),
+				);
+			}) as typeof globalThis.fetch;
+			try {
+				await collectOura(
+					{
+						...ctx,
+						progress: async (message) => {
+							said.push(message);
+						},
+					},
+					{
+						httpGovernor: unpacedGovernor(),
+						...(maxPages ? { maxPages } : {}),
+					},
+				);
+			} finally {
+				globalThis.fetch = original;
+			}
+			for (const { data } of records) {
+				const day = String(data.day);
+				if (day >= (range.since ?? "") && day < (range.until ?? "9"))
+					saved.add(day);
+			}
+			position = savedPosition(messages, stream, position);
+			return {
+				deleted: messages.some(
+					(message) => message.type === "RECORD" && message.op === "delete",
+				),
+				older: said.filter((message) => /older Oura days/u.test(message)),
+				starts: [
+					...new Set(
+						requests
+							.filter((url) => !url.searchParams.has("next_token"))
+							.map((url) => url.searchParams.get("start_date")),
+					),
+				],
+			};
+		},
+	};
+}
+
+const LAST = YEAR.at(-1) ?? "";
+/** Where an ordinary later sync starts: 43 days before the newest day. */
+const LATER = new Date(Date.parse(LAST) - 43 * 86_400_000)
+	.toISOString()
+	.slice(0, 10);
+
+for (const stream of ["activity", "readiness", "sleep"] as const) {
+	test(`${stream}: a state of the earlier version has its older days read once`, async () => {
+		const account = earlierVersion(stream);
+		const first = await account.sync();
+		assert.deepEqual(first.starts, ["2015-01-01"]);
+		assert.deepEqual(first.older, [
+			"This sync also reads older Oura days that an earlier version may have left out.",
+		]);
+		assert.equal(first.deleted, false);
+		assert.deepEqual(account.missing(), []);
+		assert.deepEqual(account.position(), {
+			asked_from: "2015-01-01",
+			last_day: LAST,
 		});
+		const next = await account.sync();
+		assert.deepEqual(next.starts, [LATER]);
+		assert.deepEqual(next.older, []);
+	});
+
+	test(`${stream}: with a start date the older days come from there, and the rest once it is earlier`, async () => {
+		const account = earlierVersion(stream);
+		const [since, earlier] = [YEAR[200] ?? "", YEAR[100] ?? ""];
+		assert.deepEqual((await account.sync({ since })).starts, [since]);
+		assert.deepEqual(account.missing(), YEAR.slice(0, 200));
+		// Only the newest days, until more is asked for.
+		assert.deepEqual((await account.sync({ since })).starts, [LATER]);
+		assert.deepEqual((await account.sync({ since: earlier })).starts, [
+			earlier,
+		]);
+		assert.deepEqual(account.missing(), YEAR.slice(0, 100));
+		assert.deepEqual((await account.sync()).starts, ["2015-01-01"]);
+		assert.deepEqual(account.missing(), []);
+		assert.deepEqual((await account.sync()).starts, [LATER]);
+	});
+
+	test(`${stream}: with a start date after the saved day the older days stay owed`, async () => {
+		const account = earlierVersion(stream);
+		const since = YEAR.at(-5) ?? "";
+		const narrow = await account.sync({ since });
+		assert.deepEqual(narrow.starts, [since]);
+		assert.deepEqual(narrow.older, []);
+		assert.deepEqual((await account.sync()).starts, ["2015-01-01"]);
+		assert.deepEqual(account.missing(), []);
+	});
+
+	test(`${stream}: older days past the page limit come with the next syncs, without starting over`, async () => {
+		// 365 days are eight pages of 50.
+		const account = earlierVersion(stream);
+		assert.deepEqual((await account.sync({ maxPages: 3 })).starts, [
+			"2015-01-01",
+		]);
+		let syncs = 1;
+		while (account.missing().length > 0) {
+			assert.ok(++syncs <= 6, "it does not end");
+			const run = await account.sync({ maxPages: 3 });
+			assert.deepEqual(run.starts, [LATER], "only the newest days again");
+			assert.deepEqual(run.older, []);
+		}
+		assert.deepEqual(account.position(), {
+			asked_from: "2015-01-01",
+			last_day: LAST,
+		});
+	});
+
+	test(`${stream}: a sync that fails before it saves its state reads the older days again`, async () => {
+		const account = earlierVersion(stream);
+		const before = account.position();
+		await account.sync({ failAt: 1 });
+		assert.deepEqual(account.position(), before);
+		assert.deepEqual((await account.sync()).starts, ["2015-01-01"]);
+		assert.deepEqual(account.missing(), []);
+	});
+
+	test(`${stream}: a state of this version is not read again`, async () => {
+		const account = earlierVersion(stream, {
+			asked_from: "2015-01-01",
+			last_day: LAST,
+		});
+		const run = await account.sync();
+		assert.deepEqual(run.starts, [LATER]);
+		assert.deepEqual(run.older, []);
+	});
+}
+
+test("the older days of an earlier version up to an end date come first, and the rest later", async () => {
+	const account = earlierVersion("activity");
+	const until = YEAR[100] ?? "";
+	assert.deepEqual((await account.sync({ until })).starts, ["2015-01-01"]);
+	assert.deepEqual(account.missing(), YEAR.slice(100));
+	await account.sync();
+	assert.deepEqual(account.missing(), []);
+});
+
+test("a full refresh and a first sync do not speak of an earlier version", async () => {
+	for (const [state, collectionMode] of [
+		[{}, "incremental"],
+		[{ activity: { last_day: "2026-08-03" } }, "full_refresh"],
+	] as const) {
+		const { ctx } = makeContext({ state });
 		const said: string[] = [];
 		await withOuraEndpointPages({}, () =>
 			collectOura(
@@ -1801,17 +2027,8 @@ test("a later sync says once that a full refresh reads older history", async () 
 				{ httpGovernor: unpacedGovernor() },
 			),
 		);
-		return said.filter((message) => /full refresh/u.test(message));
-	};
-	const saved = {
-		activity: { last_day: "2026-08-03" },
-		readiness: { last_day: "2026-08-03" },
-	};
-	assert.deepEqual(await shown(saved, "incremental"), [
-		"Reading your newest Oura days. If older days are missing, run a full refresh once: it reads your Oura history again, from your start date if you set one.",
-	]);
-	assert.deepEqual(await shown({}, "incremental"), []);
-	assert.deepEqual(await shown(saved, "full_refresh"), []);
+		assert.deepEqual(said, ["Fetching activity"]);
+	}
 });
 
 test("a night carries its temperature, time awake and score document", async () => {

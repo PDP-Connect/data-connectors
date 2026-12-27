@@ -9,7 +9,7 @@
 	},
 	"connector_key": "perplexity",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-	"version": "0.1.27",
+	"version": "0.1.28",
 	"display_name": "Perplexity (Browser Sign-In)",
 	"brand": {
 		"icon": "icon.svg",
@@ -242,6 +242,7 @@
 		}
 	],
 	"reason_display_messages": {
+		"perplexity_answers_deferred": "Some Perplexity answers can't be read by this version of the connector. Everything else was saved.",
 		"thread_detail_failed": "One Perplexity thread could not be opened. The next sync tries it again.",
 		"collection_deferred": "Your Perplexity library is very long, so this run saved what it read and the next run will continue where it left off.",
 		"covered_in_full": "All Perplexity threads in the selected time range have already been collected.",

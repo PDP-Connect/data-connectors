@@ -16,6 +16,8 @@ import type {
 import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import { savedPosition } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { HOSTS } from "../_conformance/host-model/hosts.ts";
+import { type SyncPlan, runSyncs } from "../_conformance/host-model/run-syncs.ts";
 import {
 	collectStravaBrowser,
 	ensureStravaSession,
@@ -894,8 +896,9 @@ test("an activity whose gear list could not be read waits for a run that reads i
 	assert.notEqual(third.of("activities")[0]?.average_heartrate, null);
 	assert.equal(
 		(third.skips()[0] as { message?: string }).message,
-		"Some Strava activity details could not be collected.",
+		"Some Strava activity details could not be collected. A later run can retry them after the waiting period if it has room.",
 	);
+	assert.equal(third.skips()[0]?.reason, "strava_browser_details_deferred");
 });
 
 test("one activity without a start time does not hold back the details of the others", async () => {
@@ -2017,3 +2020,44 @@ test("detail backfill updates the keyed inventory in batches of 100", async () =
 		[...stored.values()].every((record) => record.average_heartrate === 81.2),
 	);
 });
+
+for (const host of HOSTS.filter(({ name }) => name !== "desktop")) {
+	test(`an unreadable detail stays owed without losing the place on ${host.name}`, async () => {
+		const unavailable = "91000000001";
+		const source = [unavailable, "91000000002", "91000000003"];
+		let count = 3;
+		const report = await runSyncs({
+			host,
+			manifest: manifest("strava_browser") as SyncPlan["manifest"],
+			streams: BOTH,
+			validateRecord,
+			collect: (ctx) =>
+				withStrava(
+					listFetcher(syntheticActivityPages(count)),
+					() => collectStravaBrowser({ ...ctx, page: fakePage() }, { ...FAST, maxDetails: 3 }),
+					ORIGIN,
+					GEAR_BIKES,
+					(id) => (id === unavailable ? 404 : 200),
+				),
+			rows: () => ({ activities: source }),
+			changes: {
+				5: () => {
+					count += 1;
+					source.push("91000000004");
+				},
+			},
+			maxSyncs: 6,
+		});
+		const last = report.syncs.at(-1)!;
+		assert.equal(last.stored.activities, 4);
+		assert.ok(report.syncs.every((sync) => !sync.complete.includes("activities")));
+		const state = last.positions.activities as {
+			known_ids: string[];
+			unavailable_detail_ids?: string[];
+			unavailable_retried_at?: Array<[string, string]>;
+		};
+		assert.ok(state.known_ids.includes("91000000004"));
+		assert.deepEqual(state.unavailable_detail_ids, [unavailable]);
+		assert.ok(state.unavailable_retried_at?.some(([id, time]) => id === unavailable && Number.isFinite(Date.parse(time))));
+	});
+}

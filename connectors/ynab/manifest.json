@@ -9,7 +9,7 @@
 	},
 	"connector_key": "ynab",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-	"version": "0.3.49",
+	"version": "0.3.50",
 	"display_name": "YNAB",
 	"brand": {
 		"icon": "icon.svg",

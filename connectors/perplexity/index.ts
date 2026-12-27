@@ -72,6 +72,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	conversationRecord,
@@ -123,6 +124,9 @@ interface ThreadResume {
 	entry_count: number | null;
 	selection_key?: string;
 	create_time?: string | null;
+	/** Entries before `offset` that could not be read, and by which parser. */
+	unreadable?: number;
+	parser?: number;
 }
 /** Extra list walks allowed to see the library hold still. */
 const MAX_LIST_WALKS = 3;
@@ -1125,6 +1129,42 @@ function requestedListScope(ctx: BrowserCollectContext): ListScope {
 	return scope;
 }
 
+/** Only reuse a position when the earlier selection covered the new one. */
+function resumeWindowContains(previous: unknown, current: unknown): boolean {
+	if (!isPlainObject(previous) || !isPlainObject(current)) return false;
+	for (const window of [previous, current]) {
+		if (Object.keys(window).some((key) => !["since", "until", "resources"].includes(key))) return false;
+		for (const key of ["since", "until"] as const) {
+			if (window[key] !== undefined && (typeof window[key] !== "string" || normalizeInstant(window[key]) === null)) return false;
+		}
+		if (window.resources !== undefined && typeof window.resources !== "string") return false;
+	}
+	const oldSince = normalizeInstant(previous.since as string | undefined);
+	const oldUntil = normalizeInstant(previous.until as string | undefined);
+	const since = normalizeInstant(current.since as string | undefined);
+	const until = normalizeInstant(current.until as string | undefined);
+	return (oldSince === null || (since !== null && since >= oldSince)) &&
+		(oldUntil === null || (until !== null && until <= oldUntil)) &&
+		(previous.resources === undefined || previous.resources === current.resources);
+}
+
+function listScopeContains(previous: string | undefined, current: string): boolean {
+	if (previous === undefined) return false;
+	try {
+		const old = JSON.parse(previous), next = JSON.parse(current);
+		if (!Array.isArray(old) || !Array.isArray(next) || old.length !== 4 || next.length !== 4 ||
+			old[0] !== next[0]) return false;
+		const window = (value: unknown[]) => ({
+			since: value[1] === null ? undefined : value[1],
+			until: value[2] === null ? undefined : value[2],
+			resources: value[3] === null ? undefined : value[3],
+		});
+		return resumeWindowContains(window(old), window(next));
+	} catch {
+		return false;
+	}
+}
+
 function readListResume(value: unknown): ListResume | undefined {
 	if (!isPlainObject(value)) return undefined;
 	const scope: ListScope = {};
@@ -1166,6 +1206,12 @@ function readThreadResume(value: unknown): Record<string, ThreadResume> {
 				entry_count: typeof v.entry_count === "number" ? v.entry_count : null,
 				...(typeof v.selection_key === "string" ? { selection_key: v.selection_key } : {}),
 				create_time: normalizeInstant(v.create_time),
+				...(typeof v.unreadable === "number" && Number.isSafeInteger(v.unreadable) && v.unreadable > 0
+					? {
+							unreadable: v.unreadable,
+							...(typeof v.parser === "number" ? { parser: v.parser } : {}),
+						}
+					: {}),
 			};
 		}
 	}
@@ -1184,7 +1230,7 @@ function storedState(ctx: BrowserCollectContext): StoredState {
 	const listResume =
 		candidate !== undefined &&
 		Object.entries(requestedScope).every(
-			([stream, scope]) => candidate.scope?.[stream as ListStream] === scope,
+			([stream, scope]) => listScopeContains(candidate.scope?.[stream as ListStream], scope),
 		)
 			? candidate
 			: undefined;
@@ -1266,7 +1312,7 @@ function messagesSelection(ctx: BrowserCollectContext): MessagesSelection {
 	};
 }
 
-/** A partial prefix can only establish progress for this exact selection. */
+/** A partial prefix establishes progress only for covered selections. */
 function selectionWindow(selection: MessagesSelection): SyncWindow {
 	return {
 		...(selection.range?.since === undefined ? {} : { since: selection.range.since }),
@@ -1277,6 +1323,15 @@ function selectionWindow(selection: MessagesSelection): SyncWindow {
 
 function resumeSelectionKey(selection: MessagesSelection): string {
 	return JSON.stringify(selectionWindow(selection));
+}
+
+function threadSelectionContains(previous: string | undefined, selection: MessagesSelection): boolean {
+	if (previous === undefined) return false;
+	try {
+		return resumeWindowContains(JSON.parse(previous), selectionWindow(selection));
+	} catch {
+		return false;
+	}
 }
 
 /**
@@ -1734,13 +1789,18 @@ async function recoverDetailGapsOnly(
 /**
  * One SKIP_RESULT for everything in `messages` this connector version cannot
  * read: entries whose shape it does not know, and threads the list gave no
- * slug to read them by. Retrying cannot help, so the hint is a connector
- * upgrade, and the threads are not gapped (a gap would be retried forever).
+ * slug to read them by. Retrying cannot help, so the threads are not gapped (a
+ * gap would be retried forever).
+ *
+ * With `noted`, this run's STATE names the threads of those entries, and each
+ * run lists the threads without a slug again. Then only the phone, and a host
+ * that would replace the list, get a notice; the others see the short counts.
  */
 async function reportUnreadable(
 	ctx: BrowserCollectContext,
 	entries: number,
 	threads: number,
+	noted = false,
 ): Promise<void> {
 	if (entries === 0 && threads === 0) {
 		return;
@@ -1755,11 +1815,26 @@ async function reportUnreadable(
 				]
 			: []),
 	];
+	const message = `${parts.join(" and ")}, so they were skipped. A newer version of this connector may read them.`;
+	if (noted) {
+		for (const said of notedMissing({
+			ctx,
+			stream: "messages",
+			reason: "perplexity_answers_deferred",
+			message,
+			considered: 1,
+			covered: 0,
+			notedInState: true,
+		}))
+			// The caller counts the whole library itself.
+			if (said.type !== "DETAIL_COVERAGE") await ctx.emit(said);
+		return;
+	}
 	await ctx.emit({
 		type: "SKIP_RESULT",
 		stream: "messages",
 		reason: "records_unreadable",
-		message: `${parts.join(" and ")}, so they were skipped. A newer version of this connector may read them.`,
+		message,
 		recovery_hint: { ...RETRY_ON_CONNECTOR_UPGRADE },
 	});
 }
@@ -1968,7 +2043,10 @@ export async function collectPerplexity(
 			!pending.has(thread.id)
 		) {
 			synced[thread.id] = known;
-			skippedUnchanged.push(thread.id);
+			if (known.unreadable_entries) {
+				unreadableEntries += known.unreadable_entries;
+				unreadableKeys.push(thread.id);
+			} else skippedUnchanged.push(thread.id);
 			if (wantsConversations) {
 				await ctx.emitRecord("conversations", {
 					...conversationRecord(thread, known.create_time),
@@ -1984,10 +2062,11 @@ export async function collectPerplexity(
 			const startOffset =
 				saved !== undefined &&
 				ctx.collectionMode !== "full_refresh" &&
-				saved.selection_key === resumeSelectionKey(selection) &&
+				threadSelectionContains(saved.selection_key, selection) &&
 				saved.boundary_entry_id !== null &&
 				saved.update_time === thread.updateTime &&
-				saved.entry_count === thread.entryCount
+				saved.entry_count === thread.entryCount &&
+				(!saved.unreadable || saved.parser === ENTRY_PARSER_REVISION)
 					? saved.offset
 					: 0;
 			resumed = startOffset > 0 ? saved : undefined;
@@ -2044,8 +2123,9 @@ export async function collectPerplexity(
 				await ctx.emitRecord("messages", { ...message });
 			}
 			messagesRead += read.messages.length;
-			unreadableEntries += read.unreadable;
-			if (read.unreadable > 0) {
+			const unreadable = read.unreadable + (resumed?.unreadable ?? 0);
+			unreadableEntries += unreadable;
+			if (unreadable > 0) {
 				unreadableKeys.push(thread.id);
 			} else {
 				hydrated.push(thread.id);
@@ -2064,9 +2144,9 @@ export async function collectPerplexity(
 					...(resumed !== undefined
 						? { window: selectionWindow(selection) }
 						: delivery.window === undefined ? {} : { window: delivery.window }),
-					...(read.unreadable > 0
+					...(unreadable > 0
 						? {
-								unreadable_entries: read.unreadable,
+								unreadable_entries: unreadable,
 								parser: ENTRY_PARSER_REVISION,
 							}
 						: {}),
@@ -2113,7 +2193,7 @@ export async function collectPerplexity(
 			hasThreadServiceError = true;
 		}
 		const cleanPartial = read.kind === "read" && read.resumeOffset !== undefined
-			&& read.incomplete === 0 && read.unreadable === 0 && delivery?.remember === true;
+			&& read.incomplete === 0 && delivery?.remember === true;
 		if (cleanPartial && read.kind === "read" && read.resumeOffset !== undefined) {
 			threadResume[thread.id] = {
 				offset: read.resumeOffset,
@@ -2122,6 +2202,12 @@ export async function collectPerplexity(
 				entry_count: thread.entryCount,
 				selection_key: resumeSelectionKey(selection),
 				create_time: createTime,
+				...(read.unreadable + (resumed?.unreadable ?? 0) > 0
+					? {
+							unreadable: read.unreadable + (resumed?.unreadable ?? 0),
+							parser: ENTRY_PARSER_REVISION,
+						}
+					: {}),
 			};
 		}
 		const why =
@@ -2147,7 +2233,7 @@ export async function collectPerplexity(
 				kind: "perplexity.thread",
 				slug: thread.slug,
 				entry_count: thread.entryCount,
-				...(cleanPartial && read.kind === "read" && read.resumeOffset !== undefined && selection.range === null && selection.resources === null
+				...(cleanPartial && read.kind === "read" && read.unreadable === 0 && !resumed?.unreadable && read.resumeOffset !== undefined && selection.range === null && selection.resources === null
 					? {
 							entry_offset: read.resumeOffset,
 							boundary_entry_id: read.boundaryEntryId ?? null,
@@ -2159,7 +2245,9 @@ export async function collectPerplexity(
 		connectorDiagnostic("perplexity", why.class, { thread: thread.id });
 	}
 
-	await reportUnreadable(ctx, unreadableEntries, threadsWithoutSlug);
+	const savesPlace =
+		inventoryWhole || walk.resume !== undefined || unreadablePrefix;
+	await reportUnreadable(ctx, unreadableEntries, threadsWithoutSlug, savesPlace);
 	if (incompleteEntries > 0) {
 		await ctx.progress(
 			`${String(incompleteEntries)} Perplexity answer(s) were still being written and will be read next time`,
@@ -2280,20 +2368,32 @@ export async function collectPerplexity(
 			covered: listed.length,
 		});
 	}
-	if (wantsMessages) {
+	// Beside short counts the phone drops the position, and so would a host that
+	// replaces the list. They got the notice of `reportUnreadable` instead.
+	const noticed =
+		unreadableKeys.length + slugless.length > 0 &&
+		gapKeys.length === 0 &&
+		(ctx.collectionMode === undefined || ctx.replacesLists === true);
+	if (wantsMessages && !noticed) {
+		// A thread that no later read can complete is counted, but not required:
+		// the server would drop the position of the whole library for it.
+		const unreadable = new Set([...unreadableKeys, ...slugless]);
 		await emitDetailCoverage(ctx, {
 			stream: "messages",
 			stateStream: "conversations",
-			requiredKeys: listed.map((thread) => thread.id),
+			requiredKeys: listed
+				.map((thread) => thread.id)
+				.filter((id) => !unreadable.has(id)),
 			// The server counts only these as read, and keeps the position only when
 			// every thread is read or has a gap. Nothing is owed for a thread that
 			// did not change or lies outside the range.
 			hydratedKeys: [...hydrated, ...skippedUnchanged, ...outsideRange],
-			optionalSkipKeys: [...unreadableKeys, ...slugless],
 			gapKeys,
 			considered: listed.length,
 			covered: hydrated.length + skippedUnchanged.length + outsideRange.length,
 		});
+	}
+	if (wantsMessages) {
 		if (hasThreadServiceError) {
 			await failStream(
 				ctx,

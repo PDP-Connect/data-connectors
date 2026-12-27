@@ -323,8 +323,11 @@ test("scoped-archive fold across 2+ archives: each (state_stream, stream) DETAIL
 		const parent = partialCoverage.find((m) => m.stream === "messages");
 		assert.equal(parent?.considered, 8);
 		assert.equal(parent?.covered, 7);
-		assert.ok(partialCoverage.every((m) => m.stream !== "reactions" && m.stream !== "message_attachments"),
-			"unknown child count must not be reported as complete");
+		for (const child of ["reactions", "message_attachments"]) {
+			const count = partialCoverage.find((m) => m.stream === child);
+			assert.deepEqual([count?.considered, count?.covered], [1, 0],
+				`${child}: an unknown count is reported, and not as complete`);
+		}
 		const checkpoint = partial.messages.find((m) => m.type === "STATE" && m.stream === "messages") as
 			{ cursor?: { channel_last_ts?: Record<string, string> } } | undefined;
 		// A place without a start date is read again from the beginning; the

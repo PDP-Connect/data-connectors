@@ -61,7 +61,6 @@ import {
 	collectRequested,
 	discoverOrderStubs,
 	lookupNutritionForProduct,
-	NUTRITION_UNREAD_REASON,
 	OrderEnumerationUnprovenError,
 	orderDetailCountsMatch,
 } from "./index.ts";
@@ -2453,7 +2452,7 @@ async function nutritionRunFor(
 				lines.find((line) => line.includes("nutrition_lookup_coverage")) ?? "",
 			rows: harness.emitted.filter((r) => r.stream === "nutrition"),
 			unread: harness.protocolMessages.filter(
-				(m) => m.type === "SKIP_RESULT" && m.reason === NUTRITION_UNREAD_REASON,
+				(m) => m.type === "SKIP_RESULT" && m.reason === "wholefoods_nutrition_deferred",
 			),
 		};
 	} finally {
@@ -2539,10 +2538,10 @@ test("the unread SKIP_RESULT is retryable and counts the products it covers", as
 		[
 			{
 				stream: "nutrition",
-				reason: NUTRITION_UNREAD_REASON,
+				reason: "wholefoods_nutrition_deferred",
 				hint: { action: "retry_by_runtime", retryable: true },
 				message:
-					"The nutrition panel of 1 product(s) could not be read; they have no nutrition row.",
+					"The nutrition of 1 product could not be read. A later sync tries again.",
 			},
 		],
 	);
@@ -3745,7 +3744,7 @@ for (const host of HOSTS) {
 			}
 			assert.equal(stored.size, 39);
 			assert.ok(!stored.has(bad));
-			if (host.name === "server" && i > 0) assert.deepEqual(visits, [bad]);
+			if (i > 0) assert.deepEqual(visits, [bad]);
 		}
 	});
 }
@@ -3790,7 +3789,7 @@ for (const host of HOSTS) {
 				}
 			}
 			assert.deepEqual([...stored].sort(), fortyProducts.slice(30));
-			if (host.name === "server" && i > 0) {
+			if (i > 0) {
 				assert.equal(visits.length, 20);
 				if (i === 2) assert.deepEqual(visits.slice(0, 10), fortyProducts.slice(20, 30));
 			}
@@ -3798,8 +3797,7 @@ for (const host of HOSTS) {
 	});
 }
 
-// The phone keeps no position after a list that was read in part, so it is left out.
-for (const host of HOSTS.filter(({ name }) => name !== "phone")) {
+for (const host of HOSTS) {
 	test(`a robot check at every fourth product still brings all products over the syncs on ${host.name}`, async () => {
 		const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
 		const stored = new Set<string>();
@@ -3827,3 +3825,14 @@ for (const host of HOSTS.filter(({ name }) => name !== "phone")) {
 		assert.equal(stored.size, 40);
 	});
 }
+
+test("a robot check in a full refresh does not empty the nutrition list of the desktop app", async () => {
+	const desktop = HOSTS.find(({ name }) => name === "desktop")!;
+	const refresh = async (blocked?: string) =>
+		desktop.decide(await runOnce({
+			host: desktop, manifest: { streams: [{ name: "nutrition" }] }, streams: ["nutrition"], validateRecord,
+			collect: (ctx) => collectRequested({ ...ctx, page: fortyProductSite(new Set(), [], blocked) } as BrowserCollectContext),
+		}, { positions: {}, gaps: new Map() }, true));
+	assert.deepEqual((await refresh(fortyProducts[2])).replaced, []);
+	assert.deepEqual((await refresh()).replaced, ["nutrition"]);
+});

@@ -16,11 +16,9 @@ export const NAMESPACE_TESTS = new Set([
 	"src/scenario/isolation-mechanism.test.ts",
 ]);
 
-// Test files no lane runs. connectors/github/index.test.ts drives the
-// connector against the reference implementation's ingest pipeline
-// (../../reference-implementation/server/*), which is not in this repository.
+// Test files no lane runs. None today: name the reason beside each new one.
 // Paths as the related-test selector reports them.
-export const EXCLUDED_TESTS = new Set(["connectors/github/index.test.ts"]);
+export const EXCLUDED_TESTS = new Set([]);
 
 // Files that run under Vitest instead of node:test. Use repo-relative
 // `connectors/...` paths for connectors and package-relative paths otherwise.

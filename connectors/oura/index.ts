@@ -279,6 +279,7 @@ interface OuraResumeEntry {
 }
 
 interface OuraStreamCursor {
+	asked_from?: unknown;
 	last_day?: string | null;
 	resume?: unknown;
 	sleep_join?: unknown;
@@ -373,22 +374,27 @@ function sleepJoinEntries(state: Record<string, unknown>): {
 	};
 }
 
-/** The STATE cursor for a stream: `last_day` always, plus the unread tails
- *  (and, for sleep, the unmatched join rows) while any history is still
- *  owed, plus the days a narrower range left out. An exhausted stream's
- *  cursor is exactly the shape it had before resume existed. */
+/** The STATE cursor for a stream: `last_day` and `asked_from` always, plus
+ *  the unread tails (and, for sleep, the unmatched join rows) while any
+ *  history is still owed, plus the days a narrower range left out.
+ *  `asked_from` is the first day Oura was asked for: HISTORY_START, or the
+ *  person's start date. Earlier versions named no first day and wrote no such
+ *  field, which is how `owedDays` knows their states. */
 function streamCursor(
+	askedFrom: string,
 	lastDay: string | null,
 	resume: readonly OuraResumeEntry[],
 	unread: UnreadDays | undefined,
 	sleepJoin?: OuraSleepJoin,
 ): {
+	asked_from: string;
 	last_day: string | null;
 	resume?: OuraResumeEntry[];
 	sleep_join?: OuraSleepJoin;
 	unread?: UnreadDays;
 } {
 	return {
+		asked_from: askedFrom,
 		last_day: lastDay,
 		...(unread ? { unread } : {}),
 		...(resume.length > 0 ? { resume: [...resume] } : {}),
@@ -740,6 +746,36 @@ function mergeUnread(ranges: readonly UnreadDays[]): UnreadDays | undefined {
 	);
 }
 
+/**
+ * True for the state of an earlier version. It asked for no first day on its
+ * first sync, so its `last_day` does not prove that older days were read.
+ */
+const fromEarlierVersion = (cursor: OuraStreamCursor | undefined): boolean =>
+	Boolean(cursor?.last_day) && typeof cursor?.asked_from !== "string";
+
+/** The days a saved state leaves unread, also those an earlier version may have left out. */
+function owedDays(
+	cursor: OuraStreamCursor | undefined,
+): UnreadDays | undefined {
+	const noted = unreadDays(cursor?.unread);
+	const lastDay = dayBefore(cursor?.last_day);
+	return mergeUnread([
+		...(noted ? [noted] : []),
+		...(lastDay !== null && fromEarlierVersion(cursor)
+			? [{ from: HISTORY_START, until: lastDay }]
+			: []),
+	]);
+}
+
+/** The first day asked for so far: a later sync that starts nearer to today does not change it. */
+function askedFrom(
+	cursor: OuraStreamCursor | undefined,
+	startDate: string,
+): string {
+	const before = cursor?.asked_from;
+	return typeof before === "string" && before < startDate ? before : startDate;
+}
+
 /** Plan a fresh walk and retain either side of existing debt outside this range. */
 function planRead(
 	state: Record<string, unknown>,
@@ -750,7 +786,7 @@ function planRead(
 	const range = requested.get(stream)?.time_range;
 	const since = dayBefore(range?.since);
 	const until = dayBefore(range?.until);
-	const skipped = unreadDays(cursor?.unread);
+	const skipped = owedDays(cursor);
 	let start = dayBefore(cursor?.last_day, OVERLAP_DAYS) ?? HISTORY_START;
 	const revisit = Boolean(
 		skipped &&
@@ -808,9 +844,7 @@ function unreadAfterWalk(
 	const range = requested.get(stream)?.time_range;
 	const since = dayBefore(range?.since);
 	const until = dayBefore(range?.until);
-	const previous = unreadDays(
-		(state[stream] as OuraStreamCursor | undefined)?.unread,
-	);
+	const previous = owedDays(state[stream] as OuraStreamCursor | undefined);
 	const ranges: UnreadDays[] = planned ? [planned] : [];
 	if (!readFresh && previous) ranges.push(previous);
 	for (const { day } of rows) {
@@ -989,6 +1023,7 @@ async function runStream<T extends OuraRow>(
 		// past unread older pages only because those pages' tokens are saved in
 		// `resume`; without them, advancing would skip days never read.
 		cursor: streamCursor(
+			askedFrom(streamState, startDate),
 			newestDay(rows, priorDay, requested, streamName),
 			resume,
 			unreadAfterWalk(state, requested, streamName, unread, rows, readFresh),
@@ -1146,6 +1181,7 @@ async function collectSleep(
 		type: "STATE",
 		stream: streamName,
 		cursor: streamCursor(
+			askedFrom(streamState, startDate),
 			newestDay([...sessionsById.values()], priorDay, requested, streamName),
 			resume,
 			unreadAfterWalk(
@@ -1183,14 +1219,15 @@ export async function collectOura(
 		throw new Error("oura_auth_failed");
 	}
 
-	// Earlier versions named no start date on a first sync, so a saved day does not prove that
-	// the days long before it were read.
-	const later = [...requested.keys()].some(
-		(stream) => (state[stream] as OuraStreamCursor | undefined)?.last_day,
+	const readsOlderDays = ["sleep", "readiness", "activity"].some(
+		(stream) =>
+			requested.has(stream) &&
+			fromEarlierVersion(state[stream] as OuraStreamCursor | undefined) &&
+			planRead(state, requested, stream).revisit,
 	);
-	if (later)
+	if (readsOlderDays)
 		await progress(
-			"Reading your newest Oura days. If older days are missing, run a full refresh once: it reads your Oura history again, from your start date if you set one.",
+			"This sync also reads older Oura days that an earlier version may have left out.",
 		);
 
 	if (requested.has("sleep")) {
