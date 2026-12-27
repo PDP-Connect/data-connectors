@@ -586,7 +586,7 @@ test("validateGoogleMapsTimelineArtifactFromFile: a large sparse export never ca
 });
 
 test("outcome proof: a 110 MiB sparse Timeline export separates streaming from whole-buffer parsing at one heap limit", {
-	timeout: 240_000,
+	timeout: 480_000,
 }, async () => {
 	// Deterministic worker-thread oracle, not an in-process memory-delta
 	// measurement (the prior in-process external-memory-delta test here was
@@ -647,8 +647,8 @@ test("outcome proof: a 110 MiB sparse Timeline export separates streaming from w
 		// generating a core dump for this expected negative-control outcome.
 		const heapLimitMiB = 128;
 		// A hang guard, not a speed bound: on a 4-vCPU CI runner with four test
-		// files at once, the streaming pass ran past 30 s (the whole test took 38.6 s).
-		const timeoutMs = 90_000;
+		// files at once, the whole test took between 42 s and more than 100 s.
+		const timeoutMs = 210_000;
 		type OracleOutcome = {
 			error: (Error & { code?: string }) | undefined;
 			exitCode: number;
