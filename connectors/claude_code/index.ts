@@ -110,6 +110,7 @@ import {
 	textPreview,
 	toolBlockBody,
 	widenSessionTimeRange,
+	withPersonsAnswers,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import {
@@ -365,14 +366,21 @@ const MESSAGES_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
  * the messages typed while Claude works, but a given name could also reach
  * another session of the same file; 3 = the same for an automatic title; 4 =
  * first format without that fault. Older sessions are built from their files
- * once more, and only the changed ones are sent.
+ * once more. 5 = first format whose summaries were all sent: a place made from
+ * the first format, change times alone, could hold some that never were. So
+ * each summary beside an older format is sent once, without reading its files.
  */
-const SESSIONS_CURSOR_VERSION = 4 as const;
+const SESSIONS_CURSOR_VERSION = 5 as const;
+/** Formats whose list of the summaries to make again can be believed. */
+const SOUND_SESSIONS_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
+	4,
+	SESSIONS_CURSOR_VERSION,
+]);
 const SESSIONS_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
 	1,
 	2,
 	3,
-	SESSIONS_CURSOR_VERSION,
+	...SOUND_SESSIONS_CURSOR_VERSIONS,
 ]);
 
 export function isMessageType(type: string | undefined): boolean {
@@ -408,6 +416,7 @@ export function buildMessageRecord(
 	uuid: string,
 	subagentSessionId: string | null,
 ): RecordData {
+	const said = withPersonsAnswers(obj);
 	return {
 		id: uuid,
 		session_id: sessionId,
@@ -415,10 +424,10 @@ export function buildMessageRecord(
 		role: obj.type ?? null,
 		type: obj.type ?? null,
 		content: textPreview(
-			extractContent(obj.message || obj),
+			extractContent(said.message || said),
 			MESSAGE_CONTENT_PREVIEW_CHARS,
 		),
-		prose: extractProse(obj),
+		prose: extractProse(said),
 		timestamp: obj.timestamp || null,
 		is_sidechain: obj.isSidechain ?? null,
 		user_type: obj.userType ?? null,
@@ -1650,6 +1659,18 @@ async function scanProjectDir(
 	}
 }
 
+/** The person's folder options. An empty list leaves nothing out. */
+const readProjectOptions = () => ({
+	exclude: parseCsvEnv(process.env.CLAUDE_CODE_PROJECT_EXCLUDE),
+	include: parseCsvEnv(process.env.CLAUDE_CODE_PROJECT_INCLUDE),
+});
+
+/** Whether the person's folder options take this project folder in. */
+function isChosenProjectDir(name: string): boolean {
+	const { exclude, include } = readProjectOptions();
+	return applyProjectDirScope([name], include, exclude).length > 0;
+}
+
 async function listProjectDirs(
 	baseDir: string,
 	emit: CollectContext["emit"],
@@ -1681,21 +1702,11 @@ async function listProjectDirs(
 		await onSymlink?.(baseDir);
 		return [];
 	}
-	const include = parseCsvEnv(process.env.CLAUDE_CODE_PROJECT_INCLUDE);
-	const exclude = parseCsvEnv(process.env.CLAUDE_CODE_PROJECT_EXCLUDE);
-	const selected = new Set(
-		applyProjectDirScope(
-			entries
-				.map((entry) => entry.name)
-				.filter((name) => !name.startsWith(".")),
-			include,
-			exclude,
-		),
-	);
 	const projectDirs: string[] = [];
 	for (const entry of entries) {
 		if (
-			!selected.has(entry.name) ||
+			entry.name.startsWith(".") ||
+			!isChosenProjectDir(entry.name) ||
 			!projectDirMatchesSourceRoots(entry.name, scope)
 		)
 			continue;
@@ -2058,7 +2069,9 @@ function readStaleSessionIds(
 	saved: ClaudeCodeState["sessions"],
 ): readonly string[] | null {
 	const ids: unknown = saved?.stale_session_ids;
-	return saved?.local_jsonl_cursor_version === SESSIONS_CURSOR_VERSION &&
+	return SOUND_SESSIONS_CURSOR_VERSIONS.has(
+		saved?.local_jsonl_cursor_version,
+	) &&
 		Array.isArray(ids) &&
 		ids.every((id) => typeof id === "string")
 		? ids
@@ -2669,7 +2682,6 @@ async function foldSessions(input: {
 	isRemoved: (path: string) => boolean;
 	limitBytes: number;
 	sizes: ReadonlyMap<string, number>;
-	onScanned: (path: string, mtimeMs: number, ids: Set<string>) => void;
 	sourceGaps: Record<string, ClaudeSourceGap>;
 	sources: readonly ClaudeJsonlSource[];
 	staleIds: Set<string>;
@@ -2687,19 +2699,13 @@ async function foldSessions(input: {
 		sessionAccumulators: Map<string, SessionAccumulator>,
 	) =>
 		tryScanTranscript(source.path, input.sourceGaps, async () => {
-			const scanned = await scanSessionSource({
+			return await scanSessionSource({
 				cursor,
 				projectDir: source.projectDir,
 				sessionAccumulators,
 				source,
 				telemetry,
 			});
-			input.onScanned(
-				source.path,
-				scanned.cursor.observed_mtime_ms,
-				scanned.sessionIds,
-			);
-			return scanned;
 		});
 
 	const sourceOrder = new Map(sources.map((source, i) => [source.path, i]));
@@ -3272,6 +3278,7 @@ async function assertRequestedClaudeSources(input: {
  *  stale ids are pruned: a store that disappears drops out and re-appears as a
  *  fresh emit. */
 async function emitGatedInventoryStream(input: {
+	collectionMode?: "full_refresh" | "incremental" | undefined;
 	coverage: LocalCollectionCoverage;
 	emit: CollectContext["emit"];
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
@@ -3288,7 +3295,7 @@ async function emitGatedInventoryStream(input: {
 			const previous = cursor.priorFingerprint(id);
 			if (previous !== undefined) retained.set(id, previous);
 			await input.emitRecord(input.stream, record);
-		} else if (cursor.shouldEmit(record)) {
+		} else if (cursor.shouldEmit(record) || input.collectionMode === "full_refresh") {
 			await input.emitRecord(input.stream, record);
 		} else {
 			input.coverage.unchanged(input.stream, record);
@@ -3308,6 +3315,7 @@ async function emitGatedInventoryStream(input: {
 }
 
 async function emitLocalInventoryStreams(input: {
+	collectionMode?: "full_refresh" | "incremental" | undefined;
 	coverage: LocalCollectionCoverage;
 	claudeHome: string;
 	emit: CollectContext["emit"];
@@ -3325,6 +3333,7 @@ async function emitLocalInventoryStreams(input: {
 			continue;
 		}
 		await emitGatedInventoryStream({
+			collectionMode: input.collectionMode,
 			coverage: input.coverage,
 			emit: input.emit,
 			emitRecord: input.emitRecord,
@@ -3344,6 +3353,7 @@ async function emitLocalInventoryStreams(input: {
 			reason: "metadata-only until payload contract is approved",
 		});
 		await emitGatedInventoryStream({
+			collectionMode: input.collectionMode,
 			coverage: input.coverage,
 			emit: input.emit,
 			emitRecord: input.emitRecord,
@@ -3509,6 +3519,19 @@ function streamFileMtimes(
 }
 
 /**
+ * The change times to save beside `cursors`. A position holds the change time
+ * of its own file, so only files without one are listed.
+ */
+function timesWithoutPosition(
+	mtimes: Record<string, number>,
+	cursors: Record<string, unknown>,
+): Record<string, number> {
+	return Object.fromEntries(
+		Object.entries(mtimes).filter(([path]) => !Object.hasOwn(cursors, path)),
+	);
+}
+
+/**
  * Read mtime-only transcript state for one stream's pre-v1 lineage. A legacy
  * mtime is only an eligibility hint: the scanner still reads the source and
  * returns a physical cursor before the migration can suppress its records.
@@ -3553,6 +3576,7 @@ if (isMainModule(import.meta.url)) {
 		name: "claude_code",
 		validateRecord: coverage.validateRecord,
 		async collect({
+			collectionMode,
 			state,
 			requested,
 			emit: rawEmit,
@@ -3570,10 +3594,14 @@ if (isMainModule(import.meta.url)) {
 				await rawEmit(message);
 			};
 			const reportedGaps = new Set<string>();
+			const claudeHome =
+				process.env.CLAUDE_CODE_HOME || join(homedir(), ".claude");
+			const projectsDir =
+				process.env.CLAUDE_CODE_PROJECTS_DIR || join(claudeHome, "projects");
 			const reportGaps = async (gaps: ClaudeJsonlGap[] | undefined) => {
 				for (const gap of gaps ?? []) {
 					const key = JSON.stringify(gap);
-					if (reportedGaps.has(key)) continue;
+					if (reportedGaps.has(key) || isLeftOutPath(gap.path)) continue;
 					reportedGaps.add(key);
 					for (const stream of ["sessions", "messages", "attachments"]) {
 						if (requested.has(stream))
@@ -3596,6 +3624,7 @@ if (isMainModule(import.meta.url)) {
 			) => {
 				if (!streams.some((stream) => requested.has(stream))) return;
 				for (const gap of Object.values(gaps)) {
+					if (isLeftOutPath(gap.path)) continue;
 					reportedGaps.add(JSON.stringify(gap));
 					for (const stream of streams) {
 						if (requested.has(stream))
@@ -3672,17 +3701,34 @@ if (isMainModule(import.meta.url)) {
 					reportedGaps.add(`symlink:${path}`);
 				}
 			};
-			const isUnavailablePath = (path: string): boolean =>
+			/**
+			 * In a project folder that the person's options leave out. It is not read
+			 * and nothing of it is sent. The places of its messages, attachments and
+			 * notes stay, so that taken in again it goes on where it was. Its places
+			 * for the summaries go, as those of a deleted file do: a total holds only
+			 * lines of folders that are read, and is made again when that changes.
+			 */
+			const isLeftOutPath = (path: string): boolean => {
+				// The setting can be relative or end with a slash.
+				const root = resolve(projectsDir) + sep;
+				const full = resolve(path);
+				if (!full.startsWith(root)) return false;
+				const [name = ""] = full.slice(root.length).split(sep);
+				return !isChosenProjectDir(name);
+			};
+			const isUnreadablePath = (path: string): boolean =>
 				[...failedDirectories, ...skippedSymlinks].some(
 					(directory) => path === directory || path.startsWith(directory + sep),
 				);
-			const retainUnavailable = <T>(
+			const isUnavailablePath = (path: string): boolean =>
+				isLeftOutPath(path) || isUnreadablePath(path);
+			const retain = <T>(
 				prior: Record<string, T>,
 				next: Record<string, T>,
+				isKept: (path: string) => boolean,
 			): void => {
 				for (const [path, value] of Object.entries(prior))
-					if (isUnavailablePath(path) && next[path] === undefined)
-						next[path] = value;
+					if (isKept(path) && next[path] === undefined) next[path] = value;
 			};
 
 			// The artifact stores live with the collector runner that spawned this
@@ -3700,10 +3746,7 @@ if (isMainModule(import.meta.url)) {
 					enabled: captureContext !== null,
 				});
 
-				const claudeHome =
-					process.env.CLAUDE_CODE_HOME || join(homedir(), ".claude");
-				const baseDir =
-					process.env.CLAUDE_CODE_PROJECTS_DIR || join(claudeHome, "projects");
+				const baseDir = projectsDir;
 				// Build the source inventory from path metadata. This walk never reads
 				// payload, so it is safe on a partial or empty home.
 				const enumerationScope = readEnumerationScope(requested, [
@@ -3727,7 +3770,11 @@ if (isMainModule(import.meta.url)) {
 				// The owner-declared boundary rides on the stream scopes the runtime
 				// already threads through. Read once here and applied at ENUMERATION so a
 				// bounded run does not open files it was never asked to collect.
-				if (scopeBoundsEnumeration(enumerationScope)) {
+				const { exclude, include } = readProjectOptions();
+				if (
+					scopeBoundsEnumeration(enumerationScope) ||
+					exclude.length + include.length > 0
+				) {
 					const boundedRoots = enumerationScope?.source_roots?.length ?? 0;
 					connectorDiagnostic("claude_code", "enumeration_bounded", {
 						roots: boundedRoots,
@@ -3834,6 +3881,7 @@ if (isMainModule(import.meta.url)) {
 				const newUsageMtimes: Record<string, number> = { ...usageMtimes };
 
 				await emitLocalInventoryStreams({
+					collectionMode,
 					coverage,
 					claudeHome,
 					emit,
@@ -3948,12 +3996,18 @@ if (isMainModule(import.meta.url)) {
 								delete gaps[path];
 						}
 					}
+					for (const path of Object.keys(sessionSourceGaps))
+						if (isLeftOutPath(path)) delete sessionSourceGaps[path];
 					const sourcePaths = new Set(enumeratedPaths);
 					const unavailableSessionCursors: Record<
 						string,
 						ClaudeSessionFileCursorV1
 					> = {};
-					retainUnavailable(priorSessionCursors, unavailableSessionCursors);
+					retain(
+						priorSessionCursors,
+						unavailableSessionCursors,
+						isUnreadablePath,
+					);
 					// Absence cannot prove a saved parse gap repaired. Keep the original
 					// boundary and evidence until this file can actually be read again,
 					// here or where it was moved to.
@@ -3961,7 +4015,8 @@ if (isMainModule(import.meta.url)) {
 						if (enumeratedPaths.has(path) || !cursor.jsonl_gaps?.length)
 							continue;
 						// In a folder that cannot be read now, so it need not be gone.
-						if (unavailableSessionCursors[path]) continue;
+						if (unavailableSessionCursors[path] || isLeftOutPath(path))
+							continue;
 						// Without its gaps, the old position is that of any deleted file,
 						// also in later runs, where the new path has a position too. What
 						// the file still owes is in the position of the messages.
@@ -3977,14 +4032,14 @@ if (isMainModule(import.meta.url)) {
 					// prune paths only when their directories were successfully enumerated.
 					const newMessageFileMtimes: Record<string, number> = {};
 					const newSessionFileMtimes: Record<string, number> = {};
-					retainUnavailable(messageFileMtimes, newMessageFileMtimes);
-					retainUnavailable(sessionFileMtimes, newSessionFileMtimes);
-					retainUnavailable(memoryNoteMtimes, newMemoryNoteMtimes);
+					retain(messageFileMtimes, newMessageFileMtimes, isUnavailablePath);
+					retain(sessionFileMtimes, newSessionFileMtimes, isUnreadablePath);
+					retain(memoryNoteMtimes, newMemoryNoteMtimes, isUnavailablePath);
 					let nextSessionCursors: Record<string, ClaudeSessionFileCursorV1> = {
 						...unavailableSessionCursors,
 					};
 					const nextChildCursors: Record<string, ClaudeChildFileCursorV1> = {};
-					retainUnavailable(priorChildCursors, nextChildCursors);
+					retain(priorChildCursors, nextChildCursors, isUnavailablePath);
 					for (const [path, cursor] of Object.entries(priorChildCursors)) {
 						if (!enumeratedPaths.has(path) && cursor.jsonl_gaps?.length)
 							nextChildCursors[path] = cursor;
@@ -4043,7 +4098,6 @@ if (isMainModule(import.meta.url)) {
 								for (const id of sessionIdsOf(cursor)) staleSessionIds.add(id);
 							}
 						}
-						const changedLegacySessionIds = new Set<string>();
 						const folded = await foldSessions({
 							aggregates: sessionAccumulators,
 							cursors: nextSessionCursors,
@@ -4052,18 +4106,6 @@ if (isMainModule(import.meta.url)) {
 								sessionLegacyJsonlMtimes.size > 0
 									? Number.POSITIVE_INFINITY
 									: RUN_LIMIT_BYTES,
-							onScanned: (path, mtimeMs, ids) => {
-								if (
-									sessionsUsesLegacyJsonlMtimes &&
-									!matchesLegacyJsonlMtime(
-										sessionLegacyJsonlMtimes,
-										path,
-										mtimeMs,
-									)
-								) {
-									for (const id of ids) changedLegacySessionIds.add(id);
-								}
-							},
 							sizes: fileSizes,
 							sourceGaps: sessionSourceGaps,
 							sources,
@@ -4118,22 +4160,26 @@ if (isMainModule(import.meta.url)) {
 										),
 									)
 								: priorSessionAggregates;
+						// The run limit can leave a total to be made again by the next run.
+						// It still holds lines of a left-out folder, so it is not sent, nor
+						// saved as if it was.
+						for (const [path, cursor] of Object.entries(nextSessionCursors))
+							if (isLeftOutPath(path))
+								for (const id of sessionIdsOf(cursor))
+									sessionAccumulators.delete(id);
+						// Without a saved total, what was added now is only its new part.
+						if (!startOver)
+							for (const id of staleSessionIds)
+								if (!priorSessionAggregates[id]) sessionAccumulators.delete(id);
 						await emitChangedSessions({
 							coverage,
 							emitRecord,
 							next: sessionAccumulators,
-							// A legacy checkpoint has no aggregate snapshot. Treat only the
-							// session ids contributed by an mtime-mismatched/new source as
-							// changed; matching sources were fully scanned to establish their
-							// cursors and aggregate contribution, not replayed from an
-							// all-or-nothing migration switch.
-							prior: sessionsUsesLegacyJsonlMtimes
-								? Object.fromEntries(
-										[...sessionAccumulators].filter(
-											([sessionId]) => !changedLegacySessionIds.has(sessionId),
-										),
-									)
-								: sentSessionAggregates,
+							prior:
+								sessionsRaw?.local_jsonl_cursor_version ===
+								SESSIONS_CURSOR_VERSION
+									? sentSessionAggregates
+									: {},
 							requested,
 						});
 						const sessionAggregates = Object.fromEntries(sessionAccumulators);
@@ -4185,9 +4231,9 @@ if (isMainModule(import.meta.url)) {
 							onSymlink: reportSymlink,
 							scope: enumerationScope,
 						});
-						retainUnavailable(messageFileMtimes, newMessageFileMtimes);
-						retainUnavailable(sessionFileMtimes, newSessionFileMtimes);
-						retainUnavailable(memoryNoteMtimes, newMemoryNoteMtimes);
+						retain(messageFileMtimes, newMessageFileMtimes, isUnavailablePath);
+						retain(sessionFileMtimes, newSessionFileMtimes, isUnreadablePath);
+						retain(memoryNoteMtimes, newMemoryNoteMtimes, isUnavailablePath);
 					};
 					if (requested.has("sessions")) {
 						await scanLegacyNonJsonl();
@@ -4204,6 +4250,16 @@ if (isMainModule(import.meta.url)) {
 							}
 						}
 						if (stagedSessionCursor) {
+							// Files of tool results are sent with the messages, and only
+							// that position says which of them are done.
+							stagedSessionCursor.file_mtimes = timesWithoutPosition(
+								Object.fromEntries(
+									Object.entries(newSessionFileMtimes).filter(([path]) =>
+										path.endsWith(".jsonl"),
+									),
+								),
+								stagedSessionCursor.file_cursors,
+							);
 							telemetry.cursorStateBytes += Buffer.byteLength(
 								JSON.stringify(stagedSessionCursor),
 								"utf8",
@@ -4341,7 +4397,10 @@ if (isMainModule(import.meta.url)) {
 							file_cursors: nextChildCursors,
 							read_since: childReadSince,
 							source_gaps: childSourceGaps,
-							file_mtimes: newMessageFileMtimes,
+							file_mtimes: timesWithoutPosition(
+								newMessageFileMtimes,
+								nextChildCursors,
+							),
 							fetched_at: nowIso(),
 							// Only a run that requested messages re-emitted them with
 							// `prose`; an attachments-only run keeps a stored v1 so a later
