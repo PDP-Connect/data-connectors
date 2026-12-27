@@ -38,6 +38,11 @@ import {
 	type ProgressExtra,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	decodeSenders,
+	resolveSenders,
+	type SenderIdentity,
+} from "./sender-identity.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	makeReferenceBlobUploader,
@@ -59,6 +64,7 @@ import {
 	type SampledMessage,
 	type SavedChats,
 	sampleUniform,
+	scanSenderEvidence,
 	scanWhatsAppChatIdentity,
 	scanWhatsAppChatIdentityStream,
 	streamWhatsAppChatMessagesAsync,
@@ -370,6 +376,7 @@ async function emitMessageRecords(
 	progress: EmitProgress,
 	exportOrdinal: number,
 	exportTotal: number,
+	senderNames: ReadonlyMap<string, string>,
 ): Promise<MessageStreamSummary> {
 	let emitted = 0;
 	let processed = 0;
@@ -421,6 +428,7 @@ async function emitMessageRecords(
 				);
 			}
 		},
+		senderNames,
 	);
 	replacedRecords.endFile();
 
@@ -685,6 +693,7 @@ async function parseTxtExportFile(
 			return { kind: "unsupported" };
 		}
 		const identitySnapshot = txtFileIdentitySnapshot(fd);
+		let firstReadAfterScan = true;
 		return {
 			kind: "parsed",
 			source: {
@@ -692,7 +701,10 @@ async function parseTxtExportFile(
 				closeSource,
 				fileTitle: basename(fileName),
 				linesForPass: () => {
-					testOnlyTxtToctouBarrier();
+					if (firstReadAfterScan) {
+						testOnlyTxtToctouBarrier();
+						firstReadAfterScan = false;
+					}
 					const current = txtFileIdentitySnapshot(fd);
 					if (
 						current.size !== identitySnapshot.size ||
@@ -1385,12 +1397,43 @@ export interface ChatIdentityResolution {
 
 export interface ChatIdentityCursor extends SavedChats {
 	resolve: (summary: DatedChatSummary) => ChatIdentityResolution;
-	toState: () => { aliases: Record<string, unknown>; synced_at: string };
+	senderState: (chatId: string) => readonly SenderIdentity[];
+	saveSenders: (chatId: string, senders: SenderIdentity[]) => void;
+	toState: () => {
+		aliases: Record<string, unknown>;
+		synced_at: string;
+		senders?: Record<string, SenderIdentity[]>;
+	};
 }
 export function openChatIdentityCursor(
 	state: Record<string, unknown>,
 ): ChatIdentityCursor {
 	const aliasesByKey = decodeAliasesByIdentityKey(state);
+	const sendersByChat = new Map<string, SenderIdentity[]>();
+	const senderTimes = new Map<string, string>();
+	// A newer completed cursor carries the latest current-name assignment.
+	for (const stream of STREAM_PRIORITY) {
+		const cursor = (state[stream] as { chat_identity?: unknown } | undefined)
+			?.chat_identity;
+		if (!cursor || typeof cursor !== "object") continue;
+		const { senders, synced_at } = cursor as {
+			senders?: unknown;
+			synced_at?: unknown;
+		};
+		if (
+			!senders ||
+			typeof senders !== "object" ||
+			typeof synced_at !== "string"
+		)
+			continue;
+		for (const [chatId, raw] of Object.entries(senders)) {
+			if ((senderTimes.get(chatId) ?? "") > synced_at) continue;
+			const decoded = decodeSenders(raw);
+			if (decoded.length === 0) continue;
+			sendersByChat.set(chatId, decoded);
+			senderTimes.set(chatId, synced_at);
+		}
+	}
 
 	/** How many messages a file shares with a saved chat, or 0 when that does not
 	 *  prove they are one chat. */
@@ -1453,6 +1496,16 @@ export function openChatIdentityCursor(
 	}
 
 	return {
+		senderState: (chatId) => sendersByChat.get(chatId) ?? [],
+		saveSenders: (chatId, senders) => {
+			if (
+				senders.length &&
+				[...aliasesByKey.values()].some((list) =>
+					list.some((alias) => alias.chatId === chatId),
+				)
+			)
+				sendersByChat.set(chatId, senders);
+		},
 		// The dates of the shared messages are written alike in both exports, or
 		// their fingerprints would differ, so both have the same order.
 		dateOrderOf: (chat) => findMatch(chat)?.alias.dateOrder ?? null,
@@ -1546,7 +1599,13 @@ export function openChatIdentityCursor(
 					),
 				}));
 			}
-			return { aliases, synced_at: nowIso() };
+			return {
+				aliases,
+				synced_at: nowIso(),
+				...(sendersByChat.size && {
+					senders: Object.fromEntries(sendersByChat),
+				}),
+			};
 		},
 	};
 }
@@ -1593,6 +1652,7 @@ async function emitParsedExport(
 	exportOrdinal: number,
 	exportTotal: number,
 	reportBlobUploadGap: () => Promise<void>,
+	senderNames: ReadonlyMap<string, string>,
 ): Promise<{
 	attachments: number;
 	attachmentsCovered: number;
@@ -1619,6 +1679,7 @@ async function emitParsedExport(
 			progress,
 			exportOrdinal,
 			exportTotal,
+			senderNames,
 		);
 		records += messageSummary.emitted;
 
@@ -1876,6 +1937,25 @@ export async function collectWhatsApp(
 					});
 				}
 				const summary = { ...chatSummary, chatId };
+				const priorSenders = identityCursor.senderState(chatId);
+				const candidates = summary.senderSamples ?? new Map();
+				const evidence = await scanSenderEvidence(
+					source.linesForPass(),
+					summary.dateOrder,
+					[
+						...priorSenders.flatMap((sender) => sender.sample),
+						...[...candidates.values()].flat(),
+					],
+				);
+				const resolvedSenders = resolveSenders(
+					chatId,
+					priorSenders,
+					new Set(summary.participants),
+					candidates,
+					evidence,
+					{ first: summary.firstSentAt, last: summary.lastSentAt },
+				);
+				identityCursor.saveSenders(chatId, resolvedSenders.entries);
 				const sameChat = chats.get(chatId);
 				chats.set(
 					chatId,
@@ -1895,6 +1975,7 @@ export async function collectWhatsApp(
 					exportOrdinal,
 					files.length,
 					reportBlobUploadGap,
+					resolvedSenders.names,
 				);
 				importedExports += 1;
 				totalAttachments += emitSummary.attachments;
