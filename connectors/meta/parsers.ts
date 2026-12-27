@@ -310,7 +310,7 @@ export function followingRecord(
 		full_name: user.full_name ?? null,
 		is_private: user.is_private ?? null,
 		is_verified: user.is_verified ?? null,
-		profile_pic_url: user.profile_pic_url ?? null,
+		profile_pic_url: typeof user.profile_pic_url === "string" ? nullIfEmpty(user.profile_pic_url) : user.profile_pic_url ?? null,
 	};
 }
 

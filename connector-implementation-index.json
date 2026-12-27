@@ -2360,7 +2360,7 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
-				"version": "0.2.23",
+				"version": "0.2.24",
 				"display_name": "Apple Health",
 				"runtime_requirements": {
 					"bindings": {
@@ -3875,6 +3875,7 @@
 									"type": "string",
 									"enum": [
 										"covered_in_full",
+										"older_export",
 										"nothing_in_range",
 										"awaiting_upload",
 										"source_unreadable",
@@ -3973,6 +3974,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"older_export": "This export is older than the newest export already imported for this kind of data. Import the newest export, or a newer one, instead.",
 					"covered_in_full": "Everything of this kind in your export for this period was imported.",
 					"nothing_in_range": "Your export had no data of this kind matching this request. That's not a problem - there was simply nothing to read.",
 					"awaiting_upload": "Nothing to read yet. On your iPhone open Health, tap your picture, and choose Export All Health Data. Upload the export.zip here when it's ready.",
@@ -20098,7 +20100,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.66",
+				"version": "0.4.67",
 				"display_name": "Instagram",
 				"brand": {
 					"icon": "icon.svg",
