@@ -4795,7 +4795,10 @@ test("meta: independent streams preserve posts gaps, WebCrypto ids and accepted 
   for (const error of result.errors) {
    assert.match(error.reason, /passive GraphQL.*page-minted/);
   }
-  assert.deepEqual(r.stateMessages.map(m => m.stream), ["instagram.following", "instagram.ads"]);
+  assert.deepEqual(r.stateMessages.map(m => m.stream), ["instagram.profile", "instagram.following", "instagram.ads"]);
+  // The profile position is one digest and carries no profile field.
+  assert.deepEqual(Object.keys(r.states["instagram.profile"]), ["enrichment_seen"]);
+  assert.match(r.states["instagram.profile"].enrichment_seen, /^[0-9a-f]{64}$/);
   assert.deepEqual(r.states["instagram.following"], {});
   assert.deepEqual(r.states["instagram.ads"], {});
   const scope = async name => resultStreaming

@@ -76,6 +76,7 @@
 		"manifest": {
 			"connector_key": "apple-health",
 			"reason_display_messages": {
+				"older_export": "This export is older than the newest export already imported for this kind of data. Import the newest export, or a newer one, instead.",
 				"covered_in_full": "Everything of this kind in your export for this period was imported.",
 				"nothing_in_range": "Your export had no data of this kind matching this request. That's not a problem - there was simply nothing to read.",
 				"awaiting_upload": "Nothing to read yet. On your iPhone open Health, tap your picture, and choose Export All Health Data. Upload the export.zip here when it's ready.",
