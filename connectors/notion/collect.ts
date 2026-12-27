@@ -600,8 +600,9 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 		),
 	);
 	const nextDelivered = new Map<string, string>();
-	// Only a boolean fact per previously delivered page, never its text. A
-	// position of an older version does not hold it: then each page it
+	// Only a boolean fact per page, never its text. A page keeps it until its
+	// blocks are read and are empty: also in the trash, unselected or unread.
+	// A position of an older version does not hold it: then each page it
 	// delivered may have had text. An empty one costs one more read, once.
 	const hadText = new Set(streamName !== "pages"
 		? []
@@ -713,7 +714,7 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 				}
 			}
 			if (gapError) {
-				if (streamName === "pages" && selected && hadText.has(item.id) && record.archived !== true) nextHadText.add(item.id);
+				if (hadText.has(item.id)) nextHadText.add(item.id);
 				visited.add(item.id);
 				// Like a rejected row, an unread page holds the watermark back.
 				if (
@@ -758,7 +759,7 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 					validEditTimes.push(item.last_edited_time);
 				}
 				if (unchanged && stamp) {
-					if (streamName === "pages" && selected && hadText.has(item.id) && record.archived !== true) nextHadText.add(item.id);
+					if (hadText.has(item.id)) nextHadText.add(item.id);
 					nextDelivered.set(item.id, stamp);
 					await foundAgain(item.id);
 					continue;
@@ -774,10 +775,8 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 				earliestRejected = item.last_edited_time;
 			}
 			await emitRecord(streamName, record);
-			if (valid && selected && streamName === "pages" && record.archived !== true &&
-				typeof record.body_text === "string" && record.body_text.length > 0) {
-				nextHadText.add(item.id);
-			} else if (!valid && selected && streamName === "pages" && record.archived !== true && hadText.has(item.id)) {
+			// null: the blocks were not read.
+			if (streamName === "pages" && (record.body_text === null ? hadText.has(item.id) : record.body_text !== "")) {
 				nextHadText.add(item.id);
 			}
 			if (valid && selected) await foundAgain(item.id);

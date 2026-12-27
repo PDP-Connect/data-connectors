@@ -2653,7 +2653,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/coros_browser/monthly-daily-history.test.ts",
-			line: 60,
+			line: 63,
 			column: 15,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the position that the sync before it saved.",
@@ -2723,14 +2723,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/coros_browser/index.ts",
-			line: 1234,
+			line: 1237,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "A workout gone from days read whole: its delete is emitted in order, before the stream's STATE that forgets it.",
 		},
 		{
 			path: "connectors/coros_browser/index.ts",
-			line: 1374,
+			line: 1376,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collectCorosBrowser(): a stopped run reports each remaining stream's SKIP_RESULT in stream order.",
@@ -10556,14 +10556,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/notion/collect.ts",
-			line: 638,
+			line: 639,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "Records and notices go out in order before the position that follows them.",
 		},
 		{
 			path: "connectors/notion/collect.ts",
-			line: 656,
+			line: 657,
 			column: 24,
 			category: "dependent_pagination",
 			note: "Each step follows from the previous answer.",

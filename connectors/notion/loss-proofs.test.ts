@@ -346,3 +346,48 @@ test("temporary read failure during the empty confirmation keeps the previous re
 	assert.equal(stored.get(id(1))?.body_text, "corrected body");
 	assert.equal(reads, 4);
 });
+
+for (const [name, away] of [
+	["was in the trash", { archived: true, in_trash: true }],
+	["could not be read for a while", null],
+] as const) {
+	test(`a page that ${name} does not lose its text to one empty answer`, async () => {
+		const stored = new Map<string, RecordData>();
+		const state: Record<string, unknown> = {};
+		let trashed = false;
+		let title = "Plan";
+		let body: () => string | null = () => "full body";
+		const row = () => ({
+			...page(1, title, "2026-08-12T01:00:00.000Z"),
+			...(trashed ? away : {}),
+		});
+		const io: NotionIO = {
+			read: async (path, token, init, ...rest) => {
+				if (path === "/search")
+					return {
+						results: Boolean(init.body?.filter?.in_trash) === trashed ? [row()] : [],
+						has_more: false,
+						next_cursor: null,
+					};
+				return pageIO(() => [], () => body()).read(path, token, init, ...rest);
+			},
+		};
+		await syncPages(stored, state, io);
+		if (away) {
+			trashed = true;
+			await syncPages(stored, state, io);
+			trashed = false;
+		} else {
+			title = "Plan, revised";
+			body = () => {
+				throw new Error("notion_http_503: fictional temporary failure");
+			};
+			await syncPages(stored, state, io);
+		}
+		let answers = 0;
+		body = () => (answers++ === 0 ? null : "full body");
+		await syncPages(stored, state, io);
+		await syncPages(stored, state, io);
+		assert.equal(stored.get(id(1))?.body_text, "full body");
+	});
+}
