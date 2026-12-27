@@ -311,3 +311,21 @@ test("a later stream that stops the sync does not lose what the activities read"
   assert.deepEqual([...f.stored.keys()],["99201"]);
   assert.deepEqual(Object.keys((r.state as {fingerprints:object}).fingerprints),["99201"]);
 });
+test("a deeper year that did not answer in the single pass is read again after it",async()=>{
+  type Round={activity_replay?:{deep_done?:boolean;deep_failed?:Window[];turn:number}};
+  // The pass is nearly done: one window above the first day remains.
+  const f=rolling({...legacy,activity_replay:{turn:3,deep:"2008-01-28"}});
+  f.data.activities=[activity(99301,"2008-01-10")];
+  f.setReject(w=>w.to<"2009-01-01");
+  let state:Round={activity_replay:{turn:3}};
+  for(let i=0;i<2;i++) state=(await f.sync()).state as Round;
+  assert.equal(state.activity_replay?.deep_done,true);
+  assert.deepEqual(state.activity_replay?.deep_failed,[{from:"2008-01-01",to:"2008-01-28"}]);
+  for(let i=0;i<12;i++) state=(await f.sync()).state as Round;
+  assert.equal(f.stored.size,0);
+  f.setReject(undefined);
+  for(let i=0;i<8&&f.stored.size===0;i++) state=(await f.sync()).state as Round;
+  assert.deepEqual([...f.stored.keys()],["99301"]);
+  assert.equal(state.activity_replay?.deep_failed,undefined);
+  for(let i=0;i<8;i++) assert.ok((await f.sync()).requests.at(-1)!.to>"2025-01-01","nothing is owed any more");
+});
