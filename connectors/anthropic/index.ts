@@ -2926,12 +2926,12 @@ export async function collectAnthropic({
 				return;
 			}
 			const header = Object.fromEntries(scan.fields);
+			const chatMessagesIsArray = scan.chatMessages === "array";
 			const conversation = parseConversationHeader(
 				header,
-				scan.messageCount,
+				chatMessagesIsArray ? scan.messageCount : null,
 				scan.overCap,
 			);
-			const chatMessagesIsArray = scan.chatMessages === "array";
 			accountConversationIdentity(
 				chatMessagesIsArray
 					? parseConversationHeader(header, 0, scan.overCap)

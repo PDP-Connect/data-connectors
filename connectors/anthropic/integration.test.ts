@@ -7515,9 +7515,10 @@ test("collectAnthropic: an oversized parent whose chat_messages is replaced by a
 			messages,
 			`${label}: only the last chat_messages counts`,
 		);
+		// A chat_messages that is no list says nothing about the count.
 		assert.equal(
 			emitted.find((r) => r.stream === "conversations")?.data.message_count,
-			messages,
+			label === "array" ? messages : null,
 			label,
 		);
 		// The buffered parser agrees on the child count.

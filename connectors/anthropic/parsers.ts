@@ -375,7 +375,11 @@ export function parseConversation(raw: unknown): {
 		return null;
 	}
 	const rawMessages = Array.isArray(raw.chat_messages) ? raw.chat_messages : [];
-	const conversation = parseConversationHeader(raw, rawMessages.length);
+	// Without a list the number is not known: 0 would call the chat empty.
+	const conversation = parseConversationHeader(
+		raw,
+		Array.isArray(raw.chat_messages) ? rawMessages.length : null,
+	);
 	if (!conversation) return null;
 	// Export messages carry no ordering index; sort by created_at, stable on
 	// ties (matches legacy normalizeConversation exactly).
@@ -401,7 +405,7 @@ export function parseConversation(raw: unknown): {
  */
 export function parseConversationHeader(
 	raw: unknown,
-	messageCount: number,
+	messageCount: number | null,
 	overCap: ReadonlySet<string> = NO_FIELDS,
 ): ConversationRecord | null {
 	if (!isRecord(raw)) return null;
