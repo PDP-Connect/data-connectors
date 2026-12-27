@@ -11,6 +11,8 @@ export interface BrowserVideo {
 	channel_title: string | null;
 	channel_url: string | null;
 	duration_text: string | null;
+	/** Explicit unavailable marker, if the renderer supplies one. */
+	unavailable?: boolean;
 	thumbnail_url: string | null;
 	watched_date_label?: string | null;
 	watched_date_locale?: string;
@@ -543,6 +545,7 @@ export function readVideos(
 			video_id,
 			video_url,
 			video_title,
+			...(node.getAttribute("is-playable") === "false" || node.hasAttribute("is-unplayable") ? { unavailable: true } : {}),
 			channel_title,
 			channel_url: channelLink?.getAttribute("href")
 				? new URL(channelLink.getAttribute("href")!, "https://www.youtube.com")

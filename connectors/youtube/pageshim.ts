@@ -1,6 +1,8 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import { openVideoMetadataMemory } from "./video-metadata-memory.ts";
+import { validateRecord } from "./schemas.ts";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	type BrowserVideo,
@@ -47,6 +49,7 @@ export async function collectYoutubeHistoryPageShim(
 	ctx: Parameters<typeof collectYoutubeBrowser>[0],
 ): Promise<void> {
 	const stream = "watch_history";
+	const memory = openVideoMetadataMemory(ctx.state?.[stream], "phone_history");
 	if (ctx.requested.get(stream)?.time_range) {
 		await ctx.emit({
 			type: "SKIP_RESULT",
@@ -117,6 +120,7 @@ export async function collectYoutubeHistoryPageShim(
 				type: "STATE",
 				stream,
 				cursor: {
+					...memory.fields(),
 					verified_empty_at: new Date().toISOString(),
 					evidence: "youtube_page_data_empty",
 				},
@@ -133,7 +137,7 @@ export async function collectYoutubeHistoryPageShim(
 			browserDate[2]!,
 			12,
 		);
-		const walk = await walkHistory(ctx, date);
+		const walk = await walkHistory(ctx, date, memory);
 		connectorDiagnostic("youtube", "history_walk", {
 			stop: walk.stop,
 			pages: walk.pages,
@@ -150,6 +154,7 @@ export async function collectYoutubeHistoryPageShim(
 			type: "STATE",
 			stream,
 			cursor: {
+				...memory.fields(),
 				version: 2,
 				scope: stream,
 				phase: "head_reconciliation",
@@ -169,6 +174,7 @@ export async function collectYoutubeHistoryPageShim(
 async function walkHistory(
 	ctx: Parameters<typeof collectYoutubeBrowser>[0],
 	date: Date,
+	memory: ReturnType<typeof openVideoMetadataMemory>,
 ): Promise<{
 	stop: HistoryStop;
 	failure: string | null;
@@ -234,6 +240,7 @@ async function walkHistory(
 				sourcePosition + itemPosition,
 				date,
 				emitted,
+				memory,
 				() => {
 					unresolvedDates += 1;
 				},
@@ -266,6 +273,7 @@ async function emitHistoryRow(
 	position: number,
 	date: Date,
 	emitted: Set<string>,
+	memory: ReturnType<typeof openVideoMetadataMemory>,
 	unresolved: () => void,
 ): Promise<void> {
 	// One record per video, its most recent watch first, as before.
@@ -278,8 +286,10 @@ async function emitHistoryRow(
 		video.watched_date_locale,
 	);
 	if (!watchedDate) unresolved();
-	await ctx.emitRecord(stream, {
-		id: await youtubeRecordId("history|" + identity),
+	const id = await youtubeRecordId("history|" + identity);
+	if (memory.hold(id, video, identity)) return;
+	const record = {
+		id,
 		position,
 		watched_date: watchedDate,
 		watched_date_label: video.watched_date_label ?? null,
@@ -291,5 +301,8 @@ async function emitHistoryRow(
 		view_count: parseCount(video.views_text),
 		views_text: video.views_text ?? null,
 		description: video.description,
-	});
+	};
+	await ctx.emitRecord(stream, record);
+	if (validateRecord(stream, record).ok && ctx.isRecordSelected?.(stream, record) !== false)
+		memory.delivered(id, video);
 }

@@ -3,6 +3,7 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import { openVideoMetadataMemory } from "./video-metadata-memory.ts";
 import { isMainModule } from "@pdpp/connector-protocol";
 /** Browser-first YouTube Collection Profile. The owner signs in in PDPP's browser. */
 import type { Request, Response } from "playwright";
@@ -875,6 +876,7 @@ async function finishList(
 	emptyProof: Record<string, unknown> = {},
 ): Promise<void> {
 	const cursor = { ...emptyProof };
+	let retainedMetadataIds: ReadonlySet<string> | undefined;
 	const keepMissing = mayHideEntries || ctx.refusedLists?.has(stream) === true;
 	const saved = recordValue(ctx.state?.[stream]);
 	const savedIds = Array.isArray(saved?.record_ids) ? saved.record_ids : [];
@@ -896,12 +898,14 @@ async function finishList(
 				for (const id of missing)
 					await ctx.emitRecord(stream, { id, [REMOVED]: true });
 			const known = keepMissing ? [...ids, ...missing] : [...ids];
+			retainedMetadataIds = new Set(known);
 			if (known.length > 0) {
 				cursor.channel_id = channelId;
 				cursor.record_ids = known.sort();
 			}
 		}
 	}
+	Object.assign(cursor, ctx.videoMetadata.get(stream)?.fields(retainedMetadataIds));
 	if (Object.keys(cursor).length > 0)
 		await ctx.emit({ type: "STATE", stream, cursor });
 }
@@ -1216,6 +1220,7 @@ function decodeHistoryVideoPage(value: unknown): HistoryVideoPage | null {
 			channel_title: stringOrNull(video.channel_title),
 			channel_url: stringOrNull(video.channel_url),
 			duration_text: stringOrNull(video.duration_text),
+			...(video.unavailable === true ? { unavailable: true } : {}),
 			thumbnail_url: stringOrNull(video.thumbnail_url),
 			watched_date_label: stringOrNull(video.watched_date_label),
 			...(typeof video.watched_date_locale === "string"
@@ -1989,6 +1994,7 @@ type ListContext = BrowserContext & {
 	ownChannelId: () => Promise<string | null>;
 	/** Lists of which one entry of this run could not be stored. */
 	refusedLists?: ReadonlySet<string>;
+	videoMetadata: ReadonlyMap<string, ReturnType<typeof openVideoMetadataMemory>>;
 };
 
 async function emitCoverageProgress(
@@ -2046,10 +2052,24 @@ export async function collectYoutubeBrowser(
 		if (!validateRecord(stream, record).ok) refusedLists.add(stream);
 		await ctx.emitRecord(stream, record);
 	};
+	const videoMetadata = new Map(
+		["playlist_items", "likes", "watch_later", "watch_history"].map(stream => [
+			stream, openVideoMetadataMemory(ctx.state?.[stream], stream === "watch_history" ? "desktop_history" : "list"),
+		]),
+	);
+	const emitVideo = async (stream: string, video: BrowserVideo, record: Record<string, unknown>) => {
+		const memory = videoMetadata.get(stream)!;
+		const id = String(record.id);
+		if (memory.hold(id, video)) return;
+		await emit(stream, record);
+		if (validateRecord(stream, record).ok && ctx.isRecordSelected?.(stream, record) !== false)
+			memory.delivered(id, video);
+	};
 	let channelId: string | null | undefined;
 	const lists: ListContext = {
 		...ctx,
 		refusedLists,
+		videoMetadata,
 		ownChannelId: async () => {
 			if (channelId !== undefined) return channelId;
 			channelId = await readOwnChannelId(page);
@@ -2384,7 +2404,7 @@ export async function collectYoutubeBrowser(
 								`playlist_item|${playlist.id}|${videoIdentity(video)}`,
 							);
 							playlistItemIds.add(id);
-							await emit("playlist_items", {
+							await emitVideo("playlist_items", video, {
 								id,
 								playlist_id: playlist.id,
 								...videoFields(video),
@@ -2458,7 +2478,7 @@ export async function collectYoutubeBrowser(
 		for (const video of result.items) {
 			const id = await youtubeRecordId(`${stream}|${videoIdentity(video)}`);
 			ids.add(id);
-			await emit(stream, { id, ...videoFields(video) });
+			await emitVideo(stream, video, { id, ...videoFields(video) });
 		}
 		if (result.verifiedEmpty)
 			await emitVerifiedEmptyState(
@@ -2493,6 +2513,7 @@ export async function collectYoutubeBrowser(
 			Array.isArray(browserDate) && browserDate.length === 3
 				? new Date(browserDate[0]!, browserDate[1]!, browserDate[2]!, 12)
 				: new Date(capturedAt);
+		const memory = videoMetadata.get("watch_history")!;
 		let unresolvedDateCount = 0;
 		let refusedHistoryCount = 0;
 		let trimmedHistoryCount = 0;
@@ -2509,10 +2530,11 @@ export async function collectYoutubeBrowser(
 					video.watched_date_locale,
 				);
 				if (!watchedDate) unresolvedDateCount += 1;
+				const key = historyIdentity(video, dateReference);
+				const id = await youtubeRecordId(`history|${key}`);
+				if (memory.hold(id, video, key)) return;
 				let record: Record<string, unknown> = {
-					id: await youtubeRecordId(
-						`history|${historyIdentity(video, dateReference)}`,
-					),
+					id,
 					position,
 					watched_date: watchedDate,
 					watched_date_label: video.watched_date_label ?? null,
@@ -2541,6 +2563,7 @@ export async function collectYoutubeBrowser(
 				// One outside the owner's choice is read, but not stored and not a
 				// fault: with a start date set, most of a long history is outside.
 				if (ctx.isRecordSelected?.("watch_history", record) === false) return;
+				memory.delivered(id, video);
 				const fact = coverage.get("watch_history");
 				if (fact) fact.emitted_count += 1;
 			},
@@ -2614,6 +2637,7 @@ export async function collectYoutubeBrowser(
 					type: "STATE",
 					stream: "watch_history",
 					cursor: {
+						...memory.fields(),
 						version: 2,
 						scope: "watch_history",
 						phase: complete
