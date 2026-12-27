@@ -1026,6 +1026,7 @@ test("an expired-token fallback preserves prior fingerprints and marks coverage 
 			fingerprints: {},
 			starts: {},
 			unconfirmed: [],
+			zone_backfill: { done: true },
 		},
 	});
 	const eventsCoverage = run.messages.find(
@@ -1161,6 +1162,7 @@ for (const reason of ["rateLimitExceeded", "userRateLimitExceeded"]) {
 				fingerprints: {},
 				starts: {},
 				unconfirmed: [],
+				zone_backfill: { done: true },
 			},
 		});
 		assert.ok(!run.messages.some((m) => m.type === "SKIP_RESULT"));

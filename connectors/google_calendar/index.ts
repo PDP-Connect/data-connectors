@@ -101,6 +101,7 @@ import {
 	type CalendarEventDateTime,
 	CalendarEventsUnreadableError,
 	type CalendarListEntry,
+	type EventsPage,
 	CalendarListUnreadableError,
 	CalendarSyncTokenExpiredError,
 	GoogleCalendarClient,
@@ -198,6 +199,12 @@ interface EventsCalendarState {
 	readonly refused?: readonly string[];
 	readonly starts?: Record<string, string>;
 	readonly unconfirmed?: readonly string[];
+	readonly zone_backfill?: ZoneBackfill;
+}
+
+interface ZoneBackfill {
+	readonly done?: true;
+	readonly page_token?: string;
 }
 
 interface GoogleCalendarState {
@@ -275,8 +282,12 @@ function eventRecord(
 		deleted: isDeleted(event),
 		start: startInstant(start, timeZone),
 		start_date: start?.date ?? null,
+		start_tzid:
+			start?.date && !start.dateTime ? null : (event.start?.timeZone ?? null),
 		end: event.end?.dateTime ?? null,
 		end_date: event.end?.date ?? null,
+		end_tzid:
+			start?.date && !start.dateTime ? null : (event.end?.timeZone ?? null),
 		all_day: Boolean(start?.date && !start.dateTime),
 		organizer_email: event.organizer?.email ?? null,
 		organizer_display_name: event.organizer?.displayName ?? null,
@@ -302,6 +313,21 @@ function eventRecord(
  *  state without a human-visible content change (e.g. recurrence expansion
  *  bookkeeping); the rest of the record is the real content signal. */
 const EVENT_FINGERPRINT_EXCLUDE = ["updated"] as const;
+const LEGACY_ZONE_EXCLUDE = [
+	...EVENT_FINGERPRINT_EXCLUDE,
+	"start_tzid",
+	"end_tzid",
+] as const;
+
+/** Null zone metadata changes no historical content. Keep old fingerprints
+ * for those rows; a previously non-null zone removed still differs. */
+function eventFingerprint(record: RecordData): string {
+	return recordFingerprint(record, [
+		...EVENT_FINGERPRINT_EXCLUDE,
+		...(record.start_tzid == null ? ["start_tzid"] : []),
+		...(record.end_tzid == null ? ["end_tzid"] : []),
+	]);
+}
 
 /** A cancelled date of a series is not a deleted event: the series goes on. */
 function isDeleted(event: CalendarEvent): boolean {
@@ -347,6 +373,7 @@ interface StoredEvents {
 	readonly removeAll: () => Promise<void>;
 	/** False for an event DataConnect cannot take. */
 	readonly take: (event: CalendarEvent) => Promise<boolean>;
+	readonly enrichZone: (event: CalendarEvent) => Promise<void>;
 	readonly toState: () => Pick<
 		EventsCalendarState,
 		"fingerprints" | "refused" | "starts" | "unconfirmed"
@@ -480,7 +507,7 @@ function openStoredEvents(args: {
 				if (!prior?.refused?.includes(id)) refusedNow.add(id);
 				return false;
 			}
-			const fingerprint = recordFingerprint(record, EVENT_FINGERPRINT_EXCLUDE);
+			const fingerprint = eventFingerprint(record);
 			if (fingerprints.get(id) !== fingerprint) {
 				await ctx.emitRecord("events", record);
 				fingerprints.set(id, fingerprint);
@@ -489,6 +516,20 @@ function openStoredEvents(args: {
 			if (fingerprints.has(event.id) || mayHaveUnnamedRow(id))
 				await remove(event.id, start);
 			return true;
+		},
+		async enrichZone(event) {
+			// Backfill never creates/removes rows or settles existing read gaps.
+			// A resumed page can describe an older snapshot: only upgrade an
+			// exact legacy projection, not a row changed by a newer delta.
+			if (event.status === "cancelled") return;
+			const record = eventRecord(calendar, event);
+			if (record.start_tzid == null && record.end_tzid == null) return;
+			const priorFingerprint = fingerprints.get(record.id);
+			if (priorFingerprint !== recordFingerprint(record, LEGACY_ZONE_EXCLUDE))
+				return;
+			if (!selected(record) || !canBeTaken("events", record)) return;
+			await ctx.emitRecord("events", record);
+			fingerprints.set(record.id, eventFingerprint(record));
 		},
 		toState: () => ({
 			fingerprints: Object.fromEntries(fingerprints),
@@ -714,6 +755,46 @@ function calendarPosition(args: {
 		...(syncedSince ? { synced_since: syncedSince } : {}),
 		...stored.toState(),
 	};
+}
+
+/** One page of an independent, additive metadata read. It must not change
+ * the ordinary change token or run full-list reconciliation. */
+async function backfillZones(
+	calendarId: string,
+	client: CalendarClientLike,
+	stored: StoredEvents,
+	prior: ZoneBackfill | undefined,
+): Promise<ZoneBackfill> {
+	const pageToken = prior?.page_token;
+	let page: EventsPage;
+	try {
+		page = await requestCalendar(() =>
+			client.listEventsPage(calendarId, {
+				...(pageToken ? { pageToken } : {}),
+			}),
+		);
+	} catch (error) {
+		// Only the independent page cursor is discarded when Google rejects it.
+		// A failed metadata read cannot undo a successful ordinary delta.
+		if (pageToken && (isCalendarBadRequest(error) || isSyncTokenExpired(error)))
+			return {};
+		if (
+			error instanceof CalendarApiError ||
+			error instanceof ConnectorRateLimitedError ||
+			error instanceof CalendarEventsUnreadableError
+		)
+			return prior ?? {};
+		throw error;
+	}
+	if (
+		page.nextPageToken === pageToken ||
+		(!page.nextPageToken && !page.nextSyncToken)
+	)
+		return prior ?? {};
+	for (const event of page.events) await stored.enrichZone(event);
+	return page.nextPageToken
+		? { page_token: page.nextPageToken }
+		: { done: true };
 }
 
 /** Structural shape the connector needs from a Calendar client — lets tests
@@ -1126,9 +1207,17 @@ export async function collectGoogleCalendar(
 		await ctx.progress("Syncing Google Calendar events", { stream: "events" });
 		const widened = startsEarlier(since, priorCalendarState?.synced_since);
 		const syncEvents = widened ? syncWidenedCalendarEvents : syncCalendarEvents;
+		let deltaPages = 0;
+		const countingClient: CalendarClientLike = {
+			listCalendars: () => client.listCalendars(),
+			listEventsPage: (id, options) => {
+				deltaPages += 1;
+				return client.listEventsPage(id, options);
+			},
+		};
 		const result = await syncEvents({
 			calendarId: entry.id,
-			client,
+			client: countingClient,
 			ctx,
 			maxPages: maxPagesPerCalendar - (retries.get(entry.id) ?? 0),
 			priorSyncToken: readAgain ? undefined : priorCalendarState.sync_token,
@@ -1177,17 +1266,41 @@ export async function collectGoogleCalendar(
 		});
 		// A transient failure leaves this calendar's prior state intact and uncovered.
 		if (result === null) continue;
-		nextEventsState[entry.id] = calendarPosition({
-			primary: entry.id === (eventsPrimary ?? primary),
-			result,
-			stored,
-			// A widened sync cut off while still reading changes has not started
-			// its full listing, so the next sync must still see the old limit.
-			syncedSince:
-				widened && result.truncated && result.nextSyncToken
-					? priorCalendarState?.synced_since
-					: since,
-		});
+		let zoneBackfill = priorCalendarState?.zone_backfill;
+		if (!result.truncated && result.nextSyncToken) {
+			if (
+				readAgain ||
+				!priorCalendarState?.sync_token ||
+				result.fullResync ||
+				Object.keys(priorCalendarState.fingerprints ?? {}).length === 0
+			) {
+				zoneBackfill = { done: true };
+			} else if (
+				!zoneBackfill?.done &&
+				deltaPages + (retries.get(entry.id) ?? 0) < maxPagesPerCalendar
+			) {
+				zoneBackfill = await backfillZones(
+					entry.id,
+					client,
+					stored,
+					zoneBackfill,
+				);
+			}
+		}
+		nextEventsState[entry.id] = {
+			...calendarPosition({
+				primary: entry.id === (eventsPrimary ?? primary),
+				result,
+				stored,
+				// A widened sync cut off while still reading changes has not started
+				// its full listing, so the next sync must still see the old limit.
+				syncedSince:
+					widened && result.truncated && result.nextSyncToken
+						? priorCalendarState?.synced_since
+						: since,
+			}),
+			...(zoneBackfill ? { zone_backfill: zoneBackfill } : {}),
+		};
 		refusedEvents += stored.refused().length;
 		for (const eventId of stored.refusedNow())
 			newlyRefused.push([entry.id, eventId]);

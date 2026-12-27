@@ -34,8 +34,22 @@ export const eventsSchema = z.object({
 	deleted: z.boolean(),
 	start: z.string().datetime({ offset: true }).nullable(),
 	start_date: z.string().max(10).nullable(),
+	start_tzid: z
+		.string()
+		.min(1)
+		.max(128)
+		.nullable()
+		.optional()
+		.describe("The event’s start time zone, used to expand recurring dates."),
 	end: z.string().datetime({ offset: true }).nullable(),
 	end_date: z.string().max(10).nullable(),
+	end_tzid: z
+		.string()
+		.min(1)
+		.max(128)
+		.nullable()
+		.optional()
+		.describe("The event’s end time zone."),
 	all_day: z.boolean(),
 	organizer_email: z.string().max(320).nullable(),
 	organizer_display_name: pdppSafeText.max(500).nullable(),
