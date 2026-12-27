@@ -1186,7 +1186,7 @@ test("a page already on the home timeline is not loaded again", async () => {
 	assert.deepEqual(app.clicks, ["/i/history"]);
 });
 
-test("a later run stops each list at the first post already collected", async () => {
+test("a later run stops post lists at the first match and action lists after bounded overlap", async () => {
 	const first = new FakeWebApp();
 	const h1 = harness(first);
 	await collectXBrowser(h1.ctx, FAST);
@@ -1200,16 +1200,18 @@ test("a later run stops each list at the first post already collected", async ()
 	assert.deepEqual(h.ids("bookmarks"), []);
 	assert.deepEqual(h.ids("likes"), []);
 	assert.deepEqual(h.skips(), {});
-	// One response per list, the one the app loads on opening it. No scroll.
+	// Post lists still use one response. Action lists each need exactly one extra page.
 	assert.deepEqual(requestLog(app), [
 		"HomeTimeline",
 		"UserByScreenName",
 		"UserOriginalsTimeline",
 		"UserRepliesTimeline",
 		"Bookmarks",
+		"Bookmarks@synthetic-bookmarks-bottom-1",
 		"Likes",
+		"Likes@synthetic-likes-bottom-1",
 	]);
-	assert.equal(app.scrolls, 0);
+	assert.equal(app.scrolls, 2);
 	assert.deepEqual(h.states(), h1.states());
 });
 
@@ -1252,7 +1254,7 @@ test("a later run saves only what is newer, past a known pinned post", async () 
 	assert.deepEqual(h.ids("posts"), ["1990000000000000888"]);
 	assert.deepEqual(h.ids("likes"), ["1990000000000000999"]);
 	assert.deepEqual(h.ids("bookmarks"), []);
-	assert.equal(app.scrolls, 0);
+	assert.equal(app.scrolls, 2); // One extra page per action-ordered view.
 	const states = h.states() as Record<string, { head_ids: string[] }>;
 	assert.equal(states["likes"]?.head_ids[0], "1990000000000000999");
 	assert.deepEqual(states["likes"]?.head_ids.slice(1), LIKE_IDS);

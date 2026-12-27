@@ -14,7 +14,7 @@ import { validateRecord } from "./schemas.ts";
 
 type Stream = "likes" | "posts";
 interface Row { id: string; createdAt: string; value: number }
-interface Step { mutate?: number; since?: string; until?: string; fault?: "page" | "row" | "stop"; cap?: number }
+interface Step { relike?: boolean; mutate?: number; since?: string; until?: string; fault?: "page" | "row" | "stop"; cap?: number }
 type Factory = (stream: Stream, rows: readonly Row[], step: Step) => {
 	page: XCollectContext["page"]; faulted: () => boolean;
 };
@@ -42,7 +42,7 @@ function stepsFor(seed: number, stream: Stream): Step[] {
 	};
 	const steps: Step[] = [
 		{ ...bounds(), cap: 5 + 5 * rng(2) },
-		{ ...bounds(), mutate: 1, fault: rng(2) ? "page" : "row" },
+		{ ...bounds(), mutate: 1, relike: stream === "likes", fault: rng(2) ? "page" : "row" },
 		{ mutate: 2, fault: "stop" },
 	];
 	if (rng(2)) steps.push(bounds());
@@ -62,6 +62,11 @@ async function journey(make: Factory, host: Host, stream: Stream, steps: readonl
 			source.find((r) => r.id === row(1014, 14).id)!.value += 100;
 		}
 		if (step.mutate === 2) source = [...Array.from({ length: 5 }, (_, i) => row(1030 - i, 30 - i)), ...source];
+		if (step.relike && stream === "likes") {
+			// An old post returns to the action-ordered head, above the newly liked ones.
+			const i = source.findIndex(r => r.id === row(1012, 12).id);
+			if (i >= 0) source = [source[i]!, ...source.filter((_, j) => i !== j)];
+		}
 		const { page, faulted } = make(stream, source, step);
 		let emits = 0;
 		const range = {
