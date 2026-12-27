@@ -2226,3 +2226,25 @@ for (const host of HOSTS.filter(({ name }) => name !== "desktop")) {
 		assert.ok(state.unavailable_retried_at?.some(([id, time]) => id === unavailable && Number.isFinite(Date.parse(time))));
 	});
 }
+
+test("a full refresh tries given-up details even when healthy debt fills the owed share", async () => {
+	const count = 250;
+	const ids = Array.from({ length: count }, (_, i) => String(91000000001 + i));
+	const givenUp = ids.slice(0, 5);
+	const state = {
+		known_ids: ids,
+		pending_detail_ids: ids.slice(5, 205),
+		pending_detail_order: "oldest_first",
+		unavailable_detail_ids: givenUp,
+		unavailable_retried_at: givenUp.map((id) => [id, new Date().toISOString()]),
+		list_complete: true,
+		list_total: count,
+		list_walked_at: new Date().toISOString(),
+	};
+	const h = harness(BOTH, { activities: state }, undefined, "full_refresh");
+	const turns: string[] = [];
+	await withStrava(listFetcher(syntheticActivityPages(count)), () =>
+		collectStravaBrowser(h.ctx, FAST), ORIGIN, GEAR_BIKES,
+		(id) => { turns.push(id); return 200; });
+	assert.deepEqual(turns.filter((id) => givenUp.includes(id)).sort(), givenUp);
+});

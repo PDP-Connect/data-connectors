@@ -854,9 +854,18 @@ export async function collectStravaBrowser(
 		retryCounts.set(id, MAX_DETAIL_ATTEMPTS - 1);
 	}
 	const backlog = [...debt].filter((id) => !unavailable.has(id));
-	const orderedBacklog = [...backlog].sort(
-		(a, b) => (retryCounts.get(a) ?? 0) - (retryCounts.get(b) ?? 0),
-	);
+	// Healthy debt goes first, except in a full refresh: there the details on
+	// their last try (the given-up ones above, and any a refresh had no room
+	// for) go first among the owed, or a healthy queue larger than the owed
+	// share fills it and the refresh never reaches them.
+	const orderedBacklog = [...backlog].sort((a, b) => {
+		if (fullRefresh) {
+			const lastTry = (id: string): boolean =>
+				(retryCounts.get(id) ?? 0) >= MAX_DETAIL_ATTEMPTS - 1;
+			if (lastTry(a) !== lastTry(b)) return lastTry(a) ? -1 : 1;
+		}
+		return (retryCounts.get(a) ?? 0) - (retryCounts.get(b) ?? 0);
+	});
 	const freshIds = (entries: typeof listed): string[] =>
 		entries
 			.map(({ record }) => record.id)
