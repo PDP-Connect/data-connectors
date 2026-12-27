@@ -12,6 +12,7 @@
  */
 
 import assert from "node:assert/strict";
+import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { test } from "node:test";
 import { evaluateStreamCoherence } from "@pdpp/reference-contract/evidence";
 import type {
@@ -333,6 +334,15 @@ async function collect(
 		},
 		options.now ?? NOW,
 	);
+	const actual = savedPosition(h.protocolMessages,"activities") as {fingerprints?:Record<string,string>;activity_fingerprint_scope?:string}|undefined;
+	if(actual) {
+		const scope=recordFingerprint(requested.get("activities") as Record<string,unknown>);
+		const prior=options.state?.activities as {fingerprints?:Record<string,string>;activity_fingerprint_scope?:string}|undefined;
+		const expected={...(prior?.activity_fingerprint_scope===scope?prior.fingerprints:{})};
+		for(const row of h.emitted) if(row.stream==="activities") expected[String(row.data.id)]=recordFingerprint(row.data);
+		assert.deepEqual(actual.fingerprints??{},expected,"activity fingerprints exactly match delivered rows and their carried history");
+		if(Object.keys(expected).length) assert.equal(actual.activity_fingerprint_scope,scope);
+	}
 	return h;
 }
 
@@ -387,6 +397,18 @@ function statesOf(h: RecordingEmit): Record<string, unknown> {
 	}
 	return states;
 }
+/** Existing day-position assertions are exact after excluding only the two
+ * orthogonal new activity replay/fingerprint fields. The fixture asserts the
+ * fingerprint map independently and reuses the whole raw state for resyncs. */
+function dayStatesOf(h: RecordingEmit): Record<string,unknown> {
+	const states=statesOf(h);
+	if(states.activities) {
+		const {fingerprints:_fingerprints,activity_replay:_replay,activity_fingerprint_scope:_scope,...day}=states.activities as Record<string,unknown>;
+		states.activities=day;
+	}
+	return states;
+}
+
 
 /** One SKIP_RESULT per stream named, in stream order, each with this reason and hint. */
 function assertSkips(
@@ -443,7 +465,7 @@ test("collect: a first run emits every fixture record once; range streams walk t
 		assert.deepEqual(idsOf(h, stream), IDS[stream], stream);
 	assertSkips(h, "garmin_browser_history_deferred", RETRY, DEFERRED);
 	assert.deepEqual(messagesOf(h, "PROGRESS"), []);
-	assert.deepEqual(statesOf(h), FIRST_STATES);
+	assert.deepEqual(dayStatesOf(h), FIRST_STATES);
 	assert.deepEqual(
 		messagesOf(h, "STATE").map(({ stream }) => stream),
 		[...STREAMS],
@@ -562,7 +584,7 @@ test("collect: only the requested stream is read, emitted and checkpointed", asy
 		new Set(["sleep"]),
 	);
 	assert.deepEqual(idsOf(h, "sleep"), IDS.sleep);
-	assert.deepEqual(statesOf(h), { sleep: FIRST_RANGE });
+	assert.deepEqual(dayStatesOf(h), { sleep: FIRST_RANGE });
 	for (const message of h.protocolMessages) {
 		assert.equal("stream" in message ? message.stream : "sleep", "sleep");
 	}
@@ -600,7 +622,7 @@ test("collect: the last day read is the owner's today in the site's time zone, w
 		assert.equal(days.at(-1), today, label);
 		assert.equal(days[0], addDays(today, -89), label);
 		assert.deepEqual(
-			statesOf(h),
+			dayStatesOf(h),
 			{
 				daily_summaries: {
 					next_day: addDays(today, 1),
@@ -636,7 +658,7 @@ test("collect: with no zone, or one Intl does not know, the owner's today is the
 			const label = String(zones[i]);
 			assert.equal(days.at(-1), "2026-09-20", label);
 			assert.deepEqual(
-				statesOf(h),
+				dayStatesOf(h),
 				{ daily_summaries: { next_day: "2026-09-21", floor: "2026-06-23" } },
 				label,
 			);
@@ -836,7 +858,7 @@ for (const failure of STREAM_FAILURES) {
 			`${DAILY}2026-09-18`,
 			"no day read after it",
 		);
-		assert.deepEqual(statesOf(h), {
+		assert.deepEqual(dayStatesOf(h), {
 			...FIRST_STATES,
 			daily_summaries: { next_day: "2026-09-18", floor: FLOOR },
 		});
@@ -856,7 +878,7 @@ test("collect: a stream whose first read fails saves no cursor, and the next str
 		["heart_rate", "garmin_browser_history_deferred"],
 	]);
 	assert.equal(pathsOf(fake, "hrv").length, 1);
-	const states = statesOf(h);
+	const states = dayStatesOf(h);
 	assert.equal(Object.hasOwn(states, "hrv"), false);
 	const { hrv: _failed, ...rest } = FIRST_STATES;
 	assert.deepEqual(states, rest);
@@ -880,7 +902,7 @@ test("collect: sign-in lost partway skips that stream and every later one with r
 	);
 	assert.equal(fake.paths.at(-1), `${TRAINING}2026-09-17`);
 	assert.deepEqual(idsOf(h, "training_status"), IDS.training_status);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: FIRST_DAY,
 		sleep: FIRST_RANGE,
 		hrv: FIRST_RANGE,
@@ -905,7 +927,7 @@ test("collect: a range read that lands on Garmin's sign-in host skips it and eve
 		["activities", "sign_in_required"],
 		["heart_rate", "sign_in_required"],
 	]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: FIRST_DAY,
 		sleep: { next_day: "2026-07-22", floor: FLOOR },
 	});
@@ -925,7 +947,7 @@ test("collect: a 403 reloads the app once and repeats the same read, which then 
 	);
 	assertSkips(h, "garmin_browser_history_deferred", RETRY, DEFERRED);
 	assert.deepEqual(countsOf(h), COUNTS);
-	assert.deepEqual(statesOf(h), FIRST_STATES);
+	assert.deepEqual(dayStatesOf(h), FIRST_STATES);
 	// The reload comes between the two reads of that day.
 	const at = fake.paths.findIndex(failing);
 	assert.equal(fake.paths[at + 1], `${DAILY}2026-09-16`);
@@ -938,7 +960,7 @@ test("collect: a 403 that the reload does not cure asks the owner to sign in, wi
 	assert.deepEqual(fake.visits, [APP_URL]);
 	assert.equal(fake.paths.filter(failing).length, 2);
 	assertSkips(h, "sign_in_required", SIGN_IN);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: { next_day: "2026-09-16", floor: FLOOR },
 	});
 });
@@ -965,7 +987,7 @@ test("collect: the reload is spent once per run: a second 403 later asks for sig
 		["activities", "sign_in_required"],
 		["heart_rate", "sign_in_required"],
 	]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: FIRST_DAY,
 		sleep: FIRST_RANGE,
 		hrv: { next_day: "2026-07-22", floor: FLOOR },
@@ -1017,7 +1039,7 @@ test("collect: a 429 whose Retry-After passes maxRetryAfterMs skips at once, wit
 		[],
 	);
 	assertSkips(h, "collection_interrupted", RETRY, ["daily_summaries"]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: { next_day: "2026-09-16", floor: FLOOR },
 	});
 });
@@ -1050,7 +1072,7 @@ test("collect: a retyped metric costs that day alone, counted in PROGRESS; the c
 	assert.deepEqual(progressOf(h), [{ stream: "daily_summaries", count: 1 }]);
 	assert.deepEqual(idsOf(h, "daily_summaries"), []);
 	assertSkips(h, "garmin_browser_history_deferred", RETRY, DEFERRED);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		...FIRST_STATES,
 		daily_summaries: { ...FIRST_DAY, retry: [span("2026-09-16")] },
 	});
@@ -1069,7 +1091,7 @@ test("collect: a day that does not read, then a later day that fails: the record
 	assert.deepEqual(progressOf(h), [{ stream: "daily_summaries", count: 1 }]);
 	assertSkips(h, "collection_interrupted", RETRY, ["daily_summaries"]);
 	assert.deepEqual(idsOf(h, "daily_summaries"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			next_day: "2026-09-18",
 			floor: FLOOR,
@@ -1109,7 +1131,7 @@ test("collect: a summary dated another day is counted; an all-null day and a 204
 	);
 	const h = await collect(fake, { streams: ["daily_summaries"] });
 	assert.deepEqual(progressOf(h), [{ stream: "daily_summaries", count: 1 }]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: { ...FIRST_DAY, retry: [span("2026-09-16")] },
 	});
 });
@@ -1148,7 +1170,7 @@ test("collect: a night of the wrong shape, or dated outside its window, is count
 	assert.deepEqual(idsOf(h, "sleep"), ["2026-09-16"]);
 	assert.deepEqual(progressOf(h), [{ stream: "sleep", count: 2 }]);
 	// Both windows with an unreadable night are kept whole to read again; they touch, so they merge.
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		sleep: { ...FIRST_RANGE, retry: [span("2026-08-19", TODAY)] },
 	});
 });
@@ -1207,7 +1229,7 @@ for (const [stream, envelope] of [
 				.map(([name]) => name),
 			[...DEFERRED],
 		);
-		assert.deepEqual(statesOf(h)[stream], {
+		assert.deepEqual(dayStatesOf(h)[stream], {
 			next_day: "2026-08-19",
 			floor: FLOOR,
 		});
@@ -1227,7 +1249,7 @@ test("collect: HRV answering 204 for every window is no nights: no record, no co
 	const h = await collect(fake, { streams: ["hrv"] });
 	assert.deepEqual(h.emitted, []);
 	assert.deepEqual(messagesOf(h, "PROGRESS"), []);
-	assert.deepEqual(statesOf(h), { hrv: FIRST_RANGE });
+	assert.deepEqual(dayStatesOf(h), { hrv: FIRST_RANGE });
 });
 
 // ── Activities: one request a piece, halved while an answer is full ───────
@@ -1406,7 +1428,7 @@ for (const [count, pieces] of [
 		assert.equal(new Set(idsOf(h, "activities")).size, count);
 		assert.deepEqual(messagesOf(h, "PROGRESS"), []);
 		assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-		assert.deepEqual(statesOf(h), { activities: ODD_DONE });
+		assert.deepEqual(dayStatesOf(h), { activities: ODD_DONE });
 	});
 }
 
@@ -1477,7 +1499,7 @@ test("collect: an activity synced and another deleted between two requests of on
 	assert.equal(idsOf(first, "activities").includes(idOf(synced)), false);
 	assert.deepEqual(messagesOf(first, "PROGRESS"), []);
 	assert.deepEqual(messagesOf(first, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(first), { activities: FIRST_RANGE });
+	assert.deepEqual(dayStatesOf(first), { activities: FIRST_RANGE });
 	// The list holds still now; the window lies inside the next run's re-read, from four weeks
 	// before the first run's day.
 	const fake2 = fakeGarmin(
@@ -1494,10 +1516,12 @@ test("collect: an activity synced and another deleted between two requests of on
 		["2026-08-24", "2026-09-06"],
 		["2026-09-07", "2026-09-20"],
 		[TODAY, TODAY],
+		["2026-07-27","2026-08-23"],
 	]);
+	assert.deepEqual(idsOf(second, "activities"),[idOf(synced)],"unchanged previously delivered activities do not resend");
 	assert.ok(idsOf(second, "activities").includes(idOf(synced)));
 	assert.deepEqual(messagesOf(second, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(second), { activities: FIRST_RANGE });
+	assert.deepEqual(dayStatesOf(second), { activities: FIRST_RANGE });
 	const shipped = new Set([
 		...idsOf(first, "activities"),
 		...idsOf(second, "activities"),
@@ -1538,7 +1562,7 @@ test("collect: a single day whose answer is full cannot be halved: activities sk
 		early.rows.map(idOf).filter((id) => id !== early.bad),
 	);
 	assert.deepEqual(progressOf(h), [{ stream: "activities", count: 1 }]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		activities: { next_day: "2026-07-22", floor: FLOOR },
 	});
 });
@@ -1597,7 +1621,7 @@ test("collect: a window that needs more than maxRequestsPerWindow requests skips
 	assert.deepEqual(messagesOf(exact.h, "SKIP_RESULT"), []);
 	assert.equal(idsOf(exact.h, "activities").length, 249);
 	assert.deepEqual(progressOf(exact.h), [{ stream: "activities", count: 1 }]);
-	assert.deepEqual(statesOf(exact.h), {
+	assert.deepEqual(dayStatesOf(exact.h), {
 		activities: { ...ODD_DONE, retry: [span(...WHOLE)] },
 	});
 });
@@ -1637,7 +1661,7 @@ test("collect: a row a piece's answer holds from outside that piece is counted u
 	]);
 	assert.deepEqual(progressOf(h), [{ stream: "activities", count: 1 }]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		activities: { ...ODD_DONE, retry: [span(...WHOLE)] },
 	});
 });
@@ -1663,7 +1687,7 @@ test("collect: an activity that does not read inside a full answer is counted on
 	);
 	assert.deepEqual(progressOf(h), [{ stream: "activities", count: 1 }]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		activities: { ...ODD_DONE, retry: [span(...WHOLE)] },
 	});
 });
@@ -1694,7 +1718,7 @@ test("collect: two records that do not read in one window, one answer, are count
 	]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
 	assert.deepEqual(
-		statesOf(h),
+		dayStatesOf(h),
 		everyStream({ ...ODD_DONE, retry: [span(...WHOLE)] }, streams),
 	);
 });
@@ -1724,7 +1748,7 @@ test("collect: a kept activities window is read again with the same halving, and
 	assert.equal(new Set(idsOf(h, "activities")).size, 150);
 	assert.deepEqual(messagesOf(h, "PROGRESS"), []);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), { activities: FULL });
+	assert.deepEqual(dayStatesOf(h), { activities: FULL });
 });
 
 /**
@@ -1801,7 +1825,7 @@ for (const failure of [
 			),
 		);
 		assert.deepEqual(progressOf(h), [{ stream: "activities", count: 1 }]);
-		assert.deepEqual(statesOf(h), { activities: AHEAD });
+		assert.deepEqual(dayStatesOf(h), { activities: AHEAD });
 	});
 }
 
@@ -1834,7 +1858,7 @@ for (const [label, answer, visits, waits] of [
 			idsOf(h, "activities").toSorted(),
 			AHEAD_ROWS.map(idOf).toSorted(),
 		);
-		assert.deepEqual(statesOf(h), { activities: FULL });
+		assert.deepEqual(dayStatesOf(h), { activities: FULL });
 	});
 }
 
@@ -1878,11 +1902,11 @@ test("collect: a run from a history-exhausted STATE re-reads the last fifteen da
 		sleep: REREAD.windows,
 		hrv: REREAD.windows,
 		training_status: REREAD.days,
-		activities: REREAD.windows,
+		activities: [...REREAD.windows,["2026-07-27","2026-08-23"]],
 		heart_rate: REREAD.days,
 	});
 	assert.deepEqual(
-		statesOf(h),
+		dayStatesOf(h),
 		everyStream({ ...FULL, next_day: "2026-09-24" }),
 	);
 	// What the overlap holds comes again; mutable_state replaces it by id.
@@ -1910,7 +1934,7 @@ test("collect: a night, an HRV night and an activity that reach Garmin 20 days l
 		sleep: REREAD.windows,
 		hrv: REREAD.windows,
 		training_status: REREAD.days,
-		activities: REREAD.windows,
+		activities: [...REREAD.windows,["2026-07-27","2026-08-23"]],
 		heart_rate: REREAD.days,
 	});
 	assert.deepEqual(idsOf(h, "sleep"), [late, ...IDS.sleep]);
@@ -1925,7 +1949,7 @@ test("collect: a night, an HRV night and an activity that reach Garmin 20 days l
 	assert.deepEqual(messagesOf(h, "PROGRESS"), []);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
 	assert.deepEqual(
-		statesOf(h),
+		dayStatesOf(h),
 		everyStream({ ...FULL, next_day: "2026-09-24" }),
 	);
 });
@@ -1945,7 +1969,7 @@ test("collect: days a watch kept for 14 days and sent late are read by the next 
 	assert.ok(idsOf(h, "daily_summaries").includes(oldest));
 });
 
-test("collect: a night, an HRV night and an activity that reach Garmin four weeks after their day, just after a run, are read by the next run, which re-reads from four weeks before the last run's day; those a day older are not", async () => {
+test("collect: a night, an HRV night and an activity that reach Garmin four weeks after their day, just after a run, are read by the next run, which re-reads from four weeks before the last run's day; the older activity is caught by replay while older sleep and HRV stay outside their overlap", async () => {
 	/** Four weeks before the first run's day, 21 September; and the day before. */
 	const late = "2026-08-24";
 	const older = "2026-08-23";
@@ -1976,7 +2000,7 @@ test("collect: a night, an HRV night and an activity that reach Garmin four week
 		sleep: windows,
 		hrv: windows,
 		training_status: days,
-		activities: windows,
+		activities: [...windows,["2026-07-27","2026-08-23"]],
 		heart_rate: days,
 	});
 	assert.deepEqual(idsOf(h, "sleep"), [late, ...IDS.sleep]);
@@ -1985,11 +2009,12 @@ test("collect: a night, an HRV night and an activity that reach Garmin four week
 		"41000102",
 		"41000101",
 		"41000050",
+		"41000049",
 	]);
 	assert.deepEqual(messagesOf(h, "PROGRESS"), []);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
 	assert.deepEqual(
-		statesOf(h),
+		dayStatesOf(h),
 		everyStream({ ...FULL, next_day: "2026-09-23" }),
 	);
 });
@@ -2006,7 +2031,7 @@ test("collect: full_refresh ignores the saved cursor, reads ninety days forward 
 		daysFrom("2026-06-26", "2026-09-23"),
 	);
 	assertSkips(h, "garmin_browser_history_deferred", RETRY, DEFERRED);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: { next_day: "2026-09-24", floor: "2026-06-26" },
 		sleep: {
 			next_day: "2026-09-24",
@@ -2046,7 +2071,7 @@ for (const [label, cursor] of [
 			streams: ["daily_summaries", "sleep"],
 		});
 		assert.equal(pathsOf(fake, "daily_summaries").length, 90);
-		assert.deepEqual(statesOf(h), {
+		assert.deepEqual(dayStatesOf(h), {
 			daily_summaries: FIRST_DAY,
 			sleep: FIRST_RANGE,
 		});
@@ -2064,7 +2089,7 @@ test("collect: a grant reaching back past the floor reads that history on its ow
 		...daysFrom("2026-09-07", TODAY),
 		...daysFrom("2026-05-01", "2026-06-23"),
 	]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			next_day: "2026-09-22",
 			floor: "2026-05-01",
@@ -2087,7 +2112,7 @@ test("collect: history cut short by maxDaysPerRun keeps its place, and the next 
 		history_exhausted: true,
 		backfill: { since: "2026-05-01", next_day: "2026-05-14" },
 	};
-	assert.deepEqual(statesOf(first), { daily_summaries: cut });
+	assert.deepEqual(dayStatesOf(first), { daily_summaries: cut });
 	assertSkips(first, "garmin_browser_history_deferred", RETRY, [
 		"daily_summaries",
 	]);
@@ -2102,7 +2127,7 @@ test("collect: history cut short by maxDaysPerRun keeps its place, and the next 
 		...daysFrom("2026-09-07", TODAY),
 		...daysFrom("2026-05-14", "2026-05-26"),
 	]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			...cut,
 			backfill: { since: "2026-05-01", next_day: "2026-05-27" },
@@ -2121,7 +2146,7 @@ test("collect: a grant starting past the cursor restarts it there", async () => 
 		pathsOf(fake, "daily_summaries").map(dayOf),
 		daysFrom("2026-09-01", TODAY),
 	);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: { next_day: "2026-09-22", floor: "2026-09-01" },
 	});
 });
@@ -2141,7 +2166,7 @@ test("collect: a range stream's history before its floor is read in its own wind
 		`${HRV}2026-05-24/2026-06-20`,
 		`${HRV}2026-06-21/2026-06-23`,
 	]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		hrv: {
 			next_day: "2026-09-22",
 			floor: "2026-03-01",
@@ -2163,7 +2188,7 @@ test("collect: range history of four weeks and a day ends on a one-day window, a
 		`${HRV}2026-06-23/2026-06-23`,
 	]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		hrv: {
 			next_day: "2026-09-22",
 			floor: "2026-05-26",
@@ -2181,7 +2206,7 @@ test("collect: a daily stream past maxDaysPerRun stops there, defers the rest to
 	assertSkips(first, "garmin_browser_history_deferred", RETRY, [
 		"daily_summaries",
 	]);
-	assert.deepEqual(statesOf(first), {
+	assert.deepEqual(dayStatesOf(first), {
 		daily_summaries: { next_day: "2026-07-14", floor: FLOOR },
 	});
 	const fake = fakeGarmin();
@@ -2204,7 +2229,7 @@ test("collect: a range stream past maxWindowsPerRun stops after that many window
 	});
 	assert.equal(pathsOf(fake, "sleep").length, 2);
 	assertSkips(h, "garmin_browser_history_deferred", RETRY, ["sleep"]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		sleep: { next_day: "2026-08-19", floor: FLOOR },
 	});
 });
@@ -2214,7 +2239,7 @@ test("collect: a run that fits the forward caps exactly still defers its history
 		pacing: { maxDaysPerRun: 90, maxWindowsPerRun: 4 },
 	});
 	assertSkips(h, "garmin_browser_history_deferred", RETRY, STREAMS);
-	assert.deepEqual(statesOf(h), everyStream(FIRST_DAY));
+	assert.deepEqual(dayStatesOf(h), everyStream(FIRST_DAY));
 });
 
 // ── Grants ─────────────────────────────────────────────────────────────────
@@ -2236,7 +2261,7 @@ test("collect: a stream consented by day reads only its grant's days, until excl
 	]);
 	assert.deepEqual(pathsOf(fake, "hrv"), [`${HRV}2026-09-15/2026-09-21`]);
 	assert.deepEqual(idsOf(h, "hrv"), ["2026-09-15", "2026-09-16"]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: { next_day: "2026-09-17", floor: "2026-09-15" },
 		hrv: { next_day: "2026-09-22", floor: "2026-09-15" },
 	});
@@ -2263,7 +2288,7 @@ test("collect: a one-day grant reads that day and no other", async () => {
 	assert.deepEqual(idsOf(h, "daily_summaries"), ["2026-09-16"]);
 	assert.deepEqual(idsOf(h, "hrv"), ["2026-09-16"]);
 	assert.deepEqual(
-		statesOf(h),
+		dayStatesOf(h),
 		everyStream({ next_day: "2026-09-17", floor: "2026-09-16" }, BY_DAY),
 	);
 });
@@ -2283,7 +2308,7 @@ test("collect: a grant ending at the owner's today reads up to the day before it
 	);
 	assert.deepEqual(pathsOf(fake, "hrv"), [`${HRV}2026-09-15/2026-09-20`]);
 	assert.deepEqual(
-		statesOf(h),
+		dayStatesOf(h),
 		everyStream({ next_day: TODAY, floor: "2026-09-15" }, BY_DAY),
 	);
 });
@@ -2309,7 +2334,7 @@ test("collect: history whose grant ends before the floor is read up to the grant
 	]);
 	// The history before the floor stays open past the grant, for a wider grant to finish.
 	assert.deepEqual(
-		statesOf(h),
+		dayStatesOf(h),
 		everyStream(
 			{ ...FULL, backfill: { since: "2026-05-01", next_day: "2026-06-01" } },
 			BY_DAY,
@@ -2333,7 +2358,7 @@ test("collect: a saved history cursor resuming before its own start is dropped, 
 		...daysFrom("2026-09-07", TODAY),
 		...daysFrom("2026-06-10", "2026-06-23"),
 	]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			next_day: "2026-09-22",
 			floor: "2026-06-10",
@@ -2358,7 +2383,7 @@ test("collect: a saved history cursor resuming past the floor is dropped, and th
 		...daysFrom("2026-09-07", TODAY),
 		...daysFrom("2026-06-10", "2026-06-23"),
 	]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			next_day: "2026-09-22",
 			floor: "2026-06-10",
@@ -2410,7 +2435,7 @@ test("collect: a saved cursor whose re-read reaches back past its grant's start 
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
 	const since_at = "2026-09-10T00:00:00.000Z";
 	// The days each daily stream's start cut off its re-read are owed a read.
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: { ...FULL, reread: "2026-09-07" },
 		sleep: { ...FULL, since_at },
 		hrv: { ...FULL, reread: "2026-08-24" },
@@ -2439,7 +2464,7 @@ test("collect: sleep reads from the day before its grant to two days past its la
 		[],
 		"outside the grant is not unreadable",
 	);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		sleep: {
 			next_day: "2026-09-18",
 			floor: "2026-09-13",
@@ -2601,7 +2626,7 @@ function activityAt(
 test("collect: a grant that starts earlier, inside the last grant's first day, reads again the days the last held records back on and ships what they hold", async () => {
 	const first = await activitiesRun({ since: EVENING });
 	assert.deepEqual(idsOf(first, "activities"), ["41000102"]);
-	assert.deepEqual(statesOf(first), {
+	assert.deepEqual(dayStatesOf(first), {
 		activities: {
 			next_day: "2026-11-02",
 			floor: "2026-09-13",
@@ -2623,16 +2648,19 @@ test("collect: a grant that starts earlier, inside the last grant's first day, r
 		floor: "2026-09-13",
 		since_at: MIDNIGHT,
 	};
-	assert.deepEqual(statesOf(second), { activities: read });
+	assert.deepEqual(dayStatesOf(second), { activities: read });
 	assert.deepEqual(messagesOf(second, "PROGRESS"), []);
-	// The same grant again holds nothing more back: only the re-read.
+	// The same grant again holds nothing more back: the unchanged re-read,
+	// followed by exactly one older window entirely within that grant.
 	const again = fakeGarmin();
 	const third = await activitiesRun({ since: MIDNIGHT }, second, again);
 	assert.deepEqual(piecesOf(again), [
 		["2026-10-04", "2026-10-31"],
 		["2026-11-01", "2026-11-01"],
+		["2026-09-13", "2026-10-03"],
 	]);
-	assert.deepEqual(statesOf(third), { activities: read });
+	assert.deepEqual(idsOf(third,"activities"),["41000102"],"only the record not yet delivered under this selection needs replay");
+	assert.deepEqual(dayStatesOf(third), { activities: read });
 });
 
 test("collect: a grant narrowed to a later day, whose run reads no day it could hold a record back on, leaves the cursor's start as it was, and a grant widened again reads what the first held back", async () => {
@@ -2643,12 +2671,12 @@ test("collect: a grant narrowed to a later day, whose run reads no day it could 
 		first,
 	);
 	assert.deepEqual(idsOf(narrow, "activities"), []);
-	assert.deepEqual(statesOf(narrow), statesOf(first));
+	assert.deepEqual(dayStatesOf(narrow), dayStatesOf(first));
 	const fake = fakeGarmin();
 	const wide = await activitiesRun({ since: MIDNIGHT }, narrow, fake);
 	assert.deepEqual(piecesOf(fake).at(-1), ["2026-09-13", "2026-09-15"]);
 	assert.deepEqual(idsOf(wide, "activities"), ["41000101"]);
-	assert.deepEqual(statesOf(wide), {
+	assert.deepEqual(dayStatesOf(wide), {
 		activities: {
 			next_day: "2026-11-02",
 			floor: "2026-09-13",
@@ -2680,7 +2708,7 @@ test("collect: a grant narrowed to a later day whose run reads the days it holds
 		"41000101",
 		"41000102",
 	]);
-	assert.deepEqual(statesOf(wide), {
+	assert.deepEqual(dayStatesOf(wide), {
 		activities: {
 			next_day: "2026-09-22",
 			floor: "2026-09-13",
@@ -2886,7 +2914,7 @@ test("collect: grants alternating on one cursor, one narrower at an edge whose h
 			const label = JSON.stringify(narrower);
 			const first = await activitiesRun(wide);
 			const narrow = await activitiesRun(narrower, first);
-			assert.deepEqual(statesOf(narrow), statesOf(first), label);
+			assert.deepEqual(dayStatesOf(narrow), dayStatesOf(first), label);
 			const fake = fakeGarmin();
 			const again = await activitiesRun(wide, narrow, fake);
 			assert.deepEqual(
@@ -2897,7 +2925,7 @@ test("collect: grants alternating on one cursor, one narrower at an edge whose h
 				],
 				label,
 			);
-			assert.deepEqual(statesOf(again), statesOf(first), label);
+			assert.deepEqual(dayStatesOf(again), dayStatesOf(first), label);
 		}),
 	);
 });
@@ -2937,7 +2965,7 @@ test("collect: a grant whose until ends later, or not at all, reads again from t
 	const until = "2026-09-14T06:00:00.000Z";
 	const ended = await activitiesRun({ since: MIDNIGHT, until }, first);
 	assert.deepEqual(idsOf(ended, "activities"), []);
-	assert.deepEqual(statesOf(ended), {
+	assert.deepEqual(dayStatesOf(ended), {
 		activities: {
 			next_day: "2026-11-02",
 			floor: "2026-09-13",
@@ -2952,7 +2980,7 @@ test("collect: a grant whose until ends later, or not at all, reads again from t
 		["2026-10-11", "2026-11-01"],
 	]);
 	assert.deepEqual(idsOf(open, "activities"), ["41000102", "41000101"]);
-	assert.deepEqual(statesOf(open), {
+	assert.deepEqual(dayStatesOf(open), {
 		activities: {
 			next_day: "2026-11-02",
 			floor: "2026-09-13",
@@ -3003,7 +3031,7 @@ test("collect: history read under an until is read again from the day before the
 		"41000102",
 		"41000201",
 	]);
-	assert.deepEqual(statesOf(open), {
+	assert.deepEqual(dayStatesOf(open), {
 		activities: {
 			next_day: "2026-11-02",
 			floor: "2026-08-31",
@@ -3108,7 +3136,7 @@ test("collect: a grant that drops both its bounds walks history below its floor,
 		pathsOf(fake, "daily_summaries").map(dayOf).toSorted()[0],
 		"2026-07-20",
 	);
-	assert.deepEqual(statesOf(open), {
+	assert.deepEqual(dayStatesOf(open), {
 		daily_summaries: {
 			next_day: "2026-11-02",
 			floor: "2026-08-17",
@@ -3130,7 +3158,7 @@ test("collect: a grant that drops its start walks history below its floor, the d
 	assert.deepEqual(idsOf(open, "activities"), ["41000101"]);
 	// The chunk below the raised floor holds the run; empty chunks follow it, down to the floor.
 	assert.deepEqual(piecesOf(fake).at(-1)?.[0], "2008-01-01");
-	assert.deepEqual(statesOf(open), {
+	assert.deepEqual(dayStatesOf(open), {
 		activities: {
 			next_day: "2026-11-02",
 			floor: "2008-01-01",
@@ -3184,7 +3212,7 @@ test("collect: a widening the run cannot reach keeps its floor raised, and the n
 	});
 	assert.deepEqual(idsOf(short, "activities"), []);
 	assertSkips(short, "garmin_browser_history_deferred", RETRY, ["activities"]);
-	assert.deepEqual(statesOf(short), {
+	assert.deepEqual(dayStatesOf(short), {
 		activities: {
 			next_day: "2026-11-02",
 			floor: "2026-09-16",
@@ -3227,7 +3255,7 @@ test("collect: days a widening reads again come before the kept days, so a full 
 	// The kept window from 14 October still does not read, and the cap lets nothing go.
 	assert.deepEqual(progressOf(h), [{ stream: "activities", count: 1 }]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		activities: {
 			next_day: "2027-10-02",
 			floor: "2026-09-13",
@@ -3390,7 +3418,7 @@ test("collect: a daily stream whose re-read a narrower start cut short reads on 
 		narrow,
 	);
 	assert.ok(idsOf(wide, "daily_summaries").includes("2026-10-20"));
-	assert.deepEqual(statesOf(wide), {
+	assert.deepEqual(dayStatesOf(wide), {
 		daily_summaries: { next_day: "2026-10-30", floor: "2026-09-20" },
 	});
 });
@@ -3437,7 +3465,7 @@ test("collect: a past day whose summary did not read is kept in STATE; the next 
 	assertSkips(first, "garmin_browser_history_deferred", RETRY, [
 		"daily_summaries",
 	]);
-	assert.deepEqual(statesOf(first), {
+	assert.deepEqual(dayStatesOf(first), {
 		daily_summaries: { ...FIRST_DAY, retry: [span(HISTORY)] },
 	});
 	// Garmin answers the day cleanly now; seeded history-exhausted, so only the
@@ -3467,7 +3495,7 @@ test("collect: a past night that did not read keeps its whole window in STATE; t
 	);
 	assert.deepEqual(progressOf(first), [{ stream: "sleep", count: 1 }]);
 	assert.deepEqual(idsOf(first, "sleep"), IDS.sleep);
-	assert.deepEqual(statesOf(first), {
+	assert.deepEqual(dayStatesOf(first), {
 		sleep: { ...FIRST_RANGE, retry: [span("2026-07-22", "2026-08-18")] },
 	});
 	const fake = fakeGarmin(site((data) => nightOn(data, "2026-07-25")));
@@ -3484,7 +3512,7 @@ test("collect: a past night that did not read keeps its whole window in STATE; t
 	assert.deepEqual(idsOf(h, "sleep"), [...IDS.sleep, "2026-07-25"]);
 	assert.deepEqual(messagesOf(h, "PROGRESS"), []);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		sleep: { ...FIRST_RANGE, next_day: "2026-09-24" },
 	});
 });
@@ -3504,7 +3532,7 @@ test("collect: a day still unreadable on the next run is counted again and stays
 	assert.deepEqual(idsOf(h, "daily_summaries"), ["2026-09-16"]);
 	assert.deepEqual(progressOf(h), [{ stream: "daily_summaries", count: 1 }]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			...FULL,
 			next_day: "2026-09-24",
@@ -3527,7 +3555,7 @@ test("collect: kept days inside the overlap are read once, by the overlap, which
 		...daysFrom("2026-09-02", "2026-09-06"),
 	]);
 	assert.equal(new Set(days).size, days.length, "no day read twice");
-	assert.deepEqual(statesOf(h), { daily_summaries: FULL });
+	assert.deepEqual(dayStatesOf(h), { daily_summaries: FULL });
 });
 
 test("collect: a clean overlap window lets a kept night go, reading it once", async () => {
@@ -3537,7 +3565,7 @@ test("collect: a clean overlap window lets a kept night go, reading it once", as
 		streams: ["sleep"],
 	});
 	assert.deepEqual(pathsOf(fake, "sleep"), SLEEP_AGAIN);
-	assert.deepEqual(statesOf(h), { sleep: FULL });
+	assert.deepEqual(dayStatesOf(h), { sleep: FULL });
 });
 
 test("collect: a history day that does not read is kept, though the floor moves past it", async () => {
@@ -3555,7 +3583,7 @@ test("collect: a history day that does not read is kept, though the floor moves 
 	]);
 	assert.deepEqual(progressOf(h), [{ stream: "daily_summaries", count: 1 }]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			next_day: "2026-09-22",
 			floor: "2026-06-10",
@@ -3579,7 +3607,7 @@ test("collect: a history window with a night that does not read is kept whole, t
 	]);
 	assert.deepEqual(progressOf(h), [{ stream: "sleep", count: 1 }]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		sleep: {
 			next_day: "2026-09-22",
 			floor: "2026-06-09",
@@ -3606,7 +3634,7 @@ test("collect: when the overlap lets the last kept day go and a later read then 
 	});
 	assert.deepEqual(idsOf(h, "daily_summaries"), ["2026-09-16"]);
 	assertSkips(h, "collection_interrupted", RETRY, ["daily_summaries"]);
-	assert.deepEqual(statesOf(h), { daily_summaries: FULL });
+	assert.deepEqual(dayStatesOf(h), { daily_summaries: FULL });
 });
 
 test("collect: a kept day outside the grant is not read but stays kept; a span the grant cuts is read only inside it", async () => {
@@ -3636,7 +3664,7 @@ test("collect: a kept day outside the grant is not read but stays kept; a span t
 		"2026-09-02",
 	]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			...FULL,
 			retry: [
@@ -3665,7 +3693,7 @@ test("collect: kept days are read after the forward days and the history, from t
 		...daysFrom("2026-07-01", "2026-07-03"),
 	]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			next_day: "2026-09-22",
 			floor: "2026-06-20",
@@ -3686,7 +3714,7 @@ test("collect: kept days are read after the forward days and the history, from t
 		...daysFrom("2026-07-04", "2026-07-10"),
 	]);
 	assert.deepEqual(messagesOf(after, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(after), {
+	assert.deepEqual(dayStatesOf(after), {
 		daily_summaries: {
 			next_day: "2026-09-22",
 			floor: "2026-06-20",
@@ -3708,7 +3736,7 @@ test("collect: kept windows are read after the forward ones, from the same maxWi
 		`${SLEEP}2026-07-01/2026-07-28`,
 	]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		sleep: {
 			...FULL,
 			retry: [span("2026-07-29", "2026-08-15")],
@@ -3722,7 +3750,7 @@ test("collect: kept windows are read after the forward ones, from the same maxWi
 		`${SLEEP}2026-07-29/2026-08-15`,
 	]);
 	assert.deepEqual(messagesOf(after, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(after), { sleep: FULL });
+	assert.deepEqual(dayStatesOf(after), { sleep: FULL });
 });
 
 test("collect: a run reads at most maxRetryDaysPerRun kept days again: with every summary retyped, each later run costs seven days more than the overlap, and never a skip", async () => {
@@ -3741,7 +3769,7 @@ test("collect: a run reads at most maxRetryDaysPerRun kept days again: with ever
 	assertSkips(first, "garmin_browser_history_deferred", RETRY, [
 		"daily_summaries",
 	]);
-	assert.deepEqual(statesOf(first), {
+	assert.deepEqual(dayStatesOf(first), {
 		daily_summaries: { ...FIRST_DAY, retry: [span(FLOOR, TODAY)] },
 	});
 	const fake = fakeGarmin(retyped());
@@ -3756,7 +3784,7 @@ test("collect: a run reads at most maxRetryDaysPerRun kept days again: with ever
 	]);
 	assert.deepEqual(progressOf(h), [{ stream: "daily_summaries", count: 24 }]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			...FULL,
 			next_day: "2026-09-24",
@@ -3791,7 +3819,7 @@ test("collect: kept days that now read cost only maxDaysPerRun; reading them aga
 	assert.deepEqual(idsOf(h, "daily_summaries"), ["2026-09-16", "2026-07-02"]);
 	assert.deepEqual(progressOf(h), [{ stream: "daily_summaries", count: 7 }]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			...FULL,
 			retry: [
@@ -3821,7 +3849,7 @@ test("collect: kept windows that now read cost only maxWindowsPerRun: a backlog 
 	]);
 	assert.deepEqual(messagesOf(h, "PROGRESS"), []);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), { sleep: FULL });
+	assert.deepEqual(dayStatesOf(h), { sleep: FULL });
 });
 
 test("collect: with production pacing a range stream stops reading kept windows again once one still does not read", async () => {
@@ -3836,7 +3864,7 @@ test("collect: with production pacing a range stream stops reading kept windows 
 	]);
 	assert.deepEqual(progressOf(h), [{ stream: "sleep", count: 1 }]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		sleep: {
 			...FULL,
 			retry: [span("2026-07-01", "2026-08-15")],
@@ -3869,7 +3897,7 @@ test("collect: kept days that never read do not starve the rest: each run reads 
 	assert.deepEqual(progressOf(one.h), [
 		{ stream: "daily_summaries", count: 7 },
 	]);
-	assert.deepEqual(statesOf(one.h), {
+	assert.deepEqual(dayStatesOf(one.h), {
 		daily_summaries: {
 			...FULL,
 			retry: [bad, span("2026-08-10")],
@@ -3892,7 +3920,7 @@ test("collect: kept days that never read do not starve the rest: each run reads 
 	assert.deepEqual(progressOf(three.h), [
 		{ stream: "daily_summaries", count: 7 },
 	]);
-	assert.deepEqual(statesOf(three.h), {
+	assert.deepEqual(dayStatesOf(three.h), {
 		daily_summaries: { ...FULL, retry: [bad], retry_next: "2026-07-02" },
 	});
 });
@@ -3916,7 +3944,7 @@ test("collect: a run whose history maxDaysPerRun cuts short defers as before, th
 		...daysFrom("2026-05-14", "2026-05-16"),
 	]);
 	assertSkips(h, "garmin_browser_history_deferred", RETRY, ["daily_summaries"]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			...saved,
 			backfill: { since: "2026-05-01", next_day: "2026-05-17" },
@@ -3952,7 +3980,7 @@ test("collect: a long kept list keeps every day, and no PROGRESS line counts day
 		},
 	]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			...FULL,
 			retry: [
@@ -3978,7 +4006,7 @@ test("collect: a range stream with a long kept list keeps every day as well", as
 		{ stream: "sleep", count: 1, message: "1 record(s) unreadable." },
 	]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		sleep: {
 			...FULL,
 			retry: [
@@ -4018,7 +4046,7 @@ test("collect: a long kept list read again and still unreadable stays whole", as
 		},
 	]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			...FULL,
 			retry: [span("2025-09-01", "2026-09-01"), span("2026-09-07", TODAY)],
@@ -4048,7 +4076,7 @@ test("collect: full_refresh keeps the days still to read again, and reads them a
 	// The unreadable kept day is counted twice: once when the history walk reaches it,
 	// and once when its kept retry reads it again last; no record is emitted either time.
 	assert.deepEqual(progressOf(h), [{ stream: "daily_summaries", count: 2 }]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: {
 			next_day: "2026-09-24",
 			floor: "2008-01-01",
@@ -4068,7 +4096,7 @@ test("collect: a kept day whose read fails stays kept, and the stream skips as a
 	});
 	assert.equal(pathsOf(fake, "daily_summaries").at(-1), `${DAILY}${HISTORY}`);
 	assertSkips(h, "collection_interrupted", RETRY, ["daily_summaries"]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		daily_summaries: { ...FULL, retry: [span(HISTORY)] },
 	});
 });
@@ -4087,7 +4115,7 @@ test("collect: a kept window whose read fails stays kept, and the stream skips a
 		`${SLEEP}${kept.from}/${kept.to}`,
 	]);
 	assertSkips(h, "collection_interrupted", RETRY, ["sleep"]);
-	assert.deepEqual(statesOf(h), { sleep: { ...FULL, retry: [kept] } });
+	assert.deepEqual(dayStatesOf(h), { sleep: { ...FULL, retry: [kept] } });
 });
 
 test("collect: of a kept span two windows long, the window still unreadable is counted again and stays kept, and the one that now reads is let go", async () => {
@@ -4105,7 +4133,7 @@ test("collect: of a kept span two windows long, the window still unreadable is c
 	assert.deepEqual(idsOf(h, "sleep"), IDS.sleep);
 	assert.deepEqual(progressOf(h), [{ stream: "sleep", count: 1 }]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		sleep: { ...FULL, retry: [span("2026-07-29", "2026-08-15")] },
 	});
 });
@@ -4208,7 +4236,7 @@ test("collect: the history chunk that crosses 2008-01-01 is cut to it and exhaus
 		pathsOf(fake, "sleep").some((path) => path.includes("2007")),
 		false,
 	);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		sleep: {
 			next_day: "2026-09-22",
 			floor: "2008-01-01",
@@ -4234,7 +4262,7 @@ test("collect: a failed history chunk leaves the stream incomplete at the same f
 	assertSkips(failed, "collection_interrupted", RETRY, ["sleep"]);
 	assert.equal(idsOf(failed, "sleep").includes(night), false);
 	// Incomplete and resumable: neither floor nor the walk's place moved.
-	assert.deepEqual(statesOf(failed), { sleep: walking });
+	assert.deepEqual(dayStatesOf(failed), { sleep: walking });
 	const fake = fakeGarmin(account());
 	const resumed = await collect(fake, {
 		state: statesOf(failed),
@@ -4247,7 +4275,7 @@ test("collect: a failed history chunk leaves the stream incomplete at the same f
 		"the failed chunk is read again whole",
 	);
 	// The empty chunks below it follow, down to the 2008 floor, which exhausts the walk.
-	assert.deepEqual(statesOf(resumed), {
+	assert.deepEqual(dayStatesOf(resumed), {
 		sleep: {
 			next_day: "2026-09-22",
 			floor: "2008-01-01",
@@ -4268,7 +4296,7 @@ test("collect: a run after history is exhausted reads only the overlap and new d
 		`${SLEEP}2026-09-21/2026-09-23`,
 	]);
 	assert.deepEqual(messagesOf(h, "SKIP_RESULT"), []);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		sleep: { ...FIRST_RANGE, next_day: "2026-09-24" },
 	});
 });
@@ -4392,7 +4420,7 @@ test("collect: a first run of an owner who wears the watch every day reads daily
 	assert.equal(idsOf(dayByDay.h, "daily_summaries").length, 90);
 	const ranged = await summaries(site(both(everyDay(), withRange)));
 	assert.deepEqual(shipped(ranged.h), shipped(dayByDay.h));
-	assert.deepEqual(statesOf(ranged.h), { daily_summaries: FIRST_DAY });
+	assert.deepEqual(dayStatesOf(ranged.h), { daily_summaries: FIRST_DAY });
 	assert.deepEqual(
 		rangesOf(ranged.fake),
 		[
@@ -4491,7 +4519,7 @@ test("collect: a range dropped on a 403 leaves the run's one reload for the days
 	);
 	assert.deepEqual(fake.visits, [APP_URL]);
 	assertSkips(h, "garmin_browser_history_deferred", RETRY, ["daily_summaries"]);
-	assert.deepEqual(statesOf(h), { daily_summaries: FIRST_DAY });
+	assert.deepEqual(dayStatesOf(h), { daily_summaries: FIRST_DAY });
 });
 
 test("collect: a day the range leaves out, or holds in a shape that would not read, is read on its own; the rest come from the range", async () => {
@@ -5093,7 +5121,7 @@ test("heart_rate coverage: a watch-less account, every day answered with all hea
 			covered: 15,
 		},
 	]);
-	assert.deepEqual(statesOf(h), { heart_rate: FULL });
+	assert.deepEqual(dayStatesOf(h), { heart_rate: FULL });
 	assert.deepEqual(heartRateVerdict(h), {
 		proven: true,
 		reason: "enumeration_boundary",
@@ -5119,7 +5147,7 @@ test("heart_rate coverage: an unreadable day is considered but not covered, so t
 			covered: 15,
 		},
 	]);
-	assert.deepEqual(statesOf(h), {
+	assert.deepEqual(dayStatesOf(h), {
 		heart_rate: { ...FULL, retry: [span(bad)] },
 	});
 	assert.deepEqual(heartRateVerdict(h), {
@@ -5260,7 +5288,7 @@ test("collect: a daily history chunk cut by pacing resumes at its first unread d
 		streams: ["heart_rate"],
 		pacing,
 	});
-	assert.deepEqual(statesOf(first).heart_rate, {
+	assert.deepEqual(dayStatesOf(first).heart_rate, {
 		...WALKING,
 		history: { to: "2026-06-23", next: "2026-06-06" },
 	});

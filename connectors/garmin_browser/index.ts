@@ -20,6 +20,7 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { openFingerprintCursor, recordFingerprint, type FingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	isOutsideTimeRange,
@@ -521,6 +522,16 @@ async function fetchJson(
  * while every such read was open. `reread`, for a stream consented by day, is the first day of a
  * re-read a grant's start cut short: a later grant that reaches it reads on from there.
  */
+/** Round-robin older activity reading. Each turn holds an exact unread span,
+ * including a smaller next piece if Garmin returned a full page. */
+interface ActivityReplay {
+	turn: number;
+	recent?: string;
+	year?: string;
+	deep?: string;
+	deep_done?: true;
+	pending?: Window & { days: number };
+}
 export interface DayCursor {
 	next_day?: string;
 	floor?: string;
@@ -532,6 +543,7 @@ export interface DayCursor {
 	history_exhausted?: true;
 	retry?: Window[];
 	retry_next?: string;
+	activity_replay?: ActivityReplay;
 }
 /** Days a run reads: on from the cursor, back before its floor, or again from `retry`. */
 type Segment =
@@ -662,6 +674,7 @@ export function readCursor(value: unknown): DayCursor {
 		history_exhausted,
 		retry,
 		retry_next,
+		activity_replay,
 	} = value as Record<string, unknown>;
 	if (!isDay(next_day) || !isDay(floor) || floor > next_day) return {};
 	const kept: DayCursor = {};
@@ -676,6 +689,21 @@ export function readCursor(value: unknown): DayCursor {
 		return kept;
 	}
 	const cursor: DayCursor = { next_day, floor, ...kept };
+	if (typeof activity_replay === "object" && activity_replay !== null) {
+		const { turn, recent, year, deep, deep_done, pending } = activity_replay as Record<string, unknown>;
+		if (typeof turn === "number" && Number.isInteger(turn) && turn >= 0 && turn < 4) {
+			cursor.activity_replay = { turn };
+			if(deep_done===true) cursor.activity_replay.deep_done=true;
+			for (const [tier, day] of [["recent", recent], ["year", year], ["deep", deep]] as const)
+				if (isDay(day)) cursor.activity_replay[tier] = day;
+			if (typeof pending === "object" && pending !== null) {
+				const { from, to, days } = pending as Record<string, unknown>;
+				if (isDay(from) && isDay(to) && from <= to && spanDays({from,to}) <= WINDOW_DAYS &&
+					typeof days === "number" && Number.isInteger(days) && days >= 1 && days <= WINDOW_DAYS)
+					cursor.activity_replay.pending = { from, to, days };
+			}
+		}
+	}
 	if (typeof since_at === "string") cursor.since_at = since_at;
 	if (typeof until_at === "string") cursor.until_at = until_at;
 	if (isDay(reread) && floor <= reread && reread < next_day) {
@@ -1189,7 +1217,7 @@ function finishHistoryChunk(
 /** Structural, so the desktop runtime and test fakes both satisfy it. */
 export type GarminCollectContext = Pick<
 	BrowserCollectContext,
-	"collectionMode" | "emit" | "emitRecord" | "requested" | "state"
+	"collectionMode" | "emit" | "emitRecord" | "isRecordSelected" | "requested" | "state"
 > & { page: Pick<Page, "evaluate" | "goto"> };
 
 /** Emits only a clean record: the runtime answers a failing one, or one with an unmodelled enum value, with a hint-less skip of the whole stream. */
@@ -1652,7 +1680,89 @@ async function walkWindows(s: StreamRun, stream: RangeStream): Promise<Walk> {
 	}
 	// Every kept window was read again: the next run starts from the oldest.
 	delete plan.cursor.retry_next;
+	walk.complete = true;
 	return walk;
+}
+
+// Half the turns are recent (the three older four-week windows); one
+// quarter revisit the rest of the last year, one quarter a single pass
+// through the deeper years. Once deep is done, only the last year repeats.
+const REPLAY_TURNS = ["recent","year","recent","deep"] as const;
+const earlierDay = (a: string, b: string) => a < b ? a : b;
+const laterDay = (a: string, b: string) => a > b ? a : b;
+
+/** One optional request, after all regular streams. Record only successful
+ * pieces; failed reads neither fail the regular stream nor advance the round.
+ * No retry/reload or pagination in this lane: even a full page costs one GET. */
+async function replayActivities(s: StreamRun, grant: DayRange): Promise<void> {
+	const {ctx,p,plan,today} = s;
+	const forward = plan.segments.find(segment=>segment.kind==="forward");
+	if(!forward) return;
+	const lower = laterDay(HISTORY_FLOOR, grant.since ?? HISTORY_FLOOR);
+	const upper = earlierDay(addDays(forward.from,-1), grant.until ? addDays(grant.until,-1) : today);
+	if(upper < lower) return;
+	const round = plan.cursor.activity_replay ?? { turn:0 };
+	// A pending piece must still lie within the current grant and older than
+	// the normal window, even when the person's time window changed.
+	if(round.pending) {
+		const from=laterDay(round.pending.from,lower), to=earlierDay(round.pending.to,upper);
+		if(from>to) delete round.pending;
+		else round.pending={...round.pending,from,to};
+	}
+	for(let i=0; !round.pending && i<REPLAY_TURNS.length; i++) {
+		const tier=REPLAY_TURNS[round.turn]!;
+		if(tier==="deep"&&round.deep_done) {
+			round.turn=(round.turn+1)%REPLAY_TURNS.length;
+			continue;
+		}
+		const tierLower=tier==="recent"?addDays(today,-112):tier==="year"?addDays(today,-364):HISTORY_FLOOR;
+		const tierUpper=tier==="recent"?upper:tier==="year"?addDays(today,-113):addDays(today,-365);
+		const first=laterDay(lower,tierLower), last=earlierDay(upper,tierUpper);
+		if(first>last) {
+			round.turn=(round.turn+1)%REPLAY_TURNS.length;
+			continue;
+		}
+		const saved=round[tier];
+		const to=saved!==undefined&&saved>=first?earlierDay(saved,last):last;
+		round.pending={from:laterDay(first,addDays(to,1-WINDOW_DAYS)),to,days:WINDOW_DAYS};
+	}
+	if(!round.pending) return;
+	// Persist the pending span before interpreting the response; an unread
+	// window is retried at the same place on the next ordinary run.
+	plan.cursor.activity_replay=round;
+	const pending=round.pending;
+	const piece={from:laterDay(pending.from,addDays(pending.to,1-pending.days)),to:pending.to};
+	// If the normal or kept-day walk already read this piece, let its state
+	// settle before the optional round tries it, rather than read it twice.
+	if(plan.segments.some(segment=>intersects(segment,piece))) return;
+	await p.sleep(p.requestDelayMs);
+	const answer=classify(await pageFetch(ctx.page,windowPath("activities",piece)));
+	if(!answer.ok) return;
+	const rows=windowRows("activities",answer.json);
+	if(rows===null) return;
+	if(rows.length>=PAGE_SIZE) {
+		// A full answer may omit rows. Shrink the next request and retain the
+		// whole unread remainder. A full single day stays pending.
+		pending.days=Math.max(1,Math.floor(spanDays(piece)/2));
+		return;
+	}
+	// A row that cannot be read is reported by deliver. It must not hold the
+	// round at this window, or no other late activity is ever found.
+	for(const row of rows)
+		await deliver(ctx,"activities",rowRecord("activities",row,piece),s.range);
+	const next=addDays(piece.from,-1);
+	if(next>=pending.from) {
+		pending.to=next;
+		pending.days=WINDOW_DAYS;
+		return;
+	}
+	const tier=REPLAY_TURNS[round.turn]!;
+	if(tier==="deep"&&next<lower) {
+		round.deep_done=true;
+		delete round.deep;
+	} else round[tier]=next;
+	round.turn=(round.turn+1)%REPLAY_TURNS.length;
+	delete round.pending;
 }
 
 const isDayStream = (stream: Stream): stream is DayStream =>
@@ -1682,16 +1792,35 @@ export async function collectGarminBrowser(
 	);
 	// A failure every later stream shares.
 	let stop: Failure | null = settings.ok ? null : settings;
+	let activityState: (()=>Promise<void>) | undefined;
+	let normalFailed = stop !== null;
 	for (const stream of streams) {
 		const range = ctx.requested.get(stream)?.time_range;
+		const grant=grantDays(stream,range);
+		const prior=readCursor(ctx.state[stream]);
+		// Fingerprints describe a delivery under this selection, not authority
+		// to omit fields/records under a different one. Re-emit ordinary reads
+		// on a changed selection, just as before the rolling round.
+		const fingerprintScope=stream==="activities"?recordFingerprint({...ctx.requested.get(stream)}):undefined;
+		const oldScope=(ctx.state[stream] as {activity_fingerprint_scope?:unknown}|undefined)?.activity_fingerprint_scope;
+		const scopeChanged=typeof oldScope==="string"&&oldScope!==fingerprintScope;
+		const fingerprints: FingerprintCursor|undefined = stream==="activities"
+			? openFingerprintCursor(oldScope===fingerprintScope?ctx.state[stream]:undefined,{
+				collectionMode:ctx.collectionMode,
+				isRecordSelected:record=>ctx.isRecordSelected?.("activities",record)!==false,
+			}):undefined;
+		const streamCtx:GarminCollectContext=fingerprints?{...ctx,emitRecord:async(name,record,options)=>{
+			if(fingerprints.shouldEmit(record)) await ctx.emitRecord(name,record,options);
+		}}:ctx;
 		const plan = planDays(
-			readCursor(ctx.state[stream]),
+			prior,
 			today,
-			grantDays(stream, range),
+			grant,
 			ctx.collectionMode === "full_refresh",
 			OVERLAP[stream],
 		);
-		const s: StreamRun = { ctx, p, run, range, plan, today };
+		if(stream==="activities"&&scopeChanged) delete plan.cursor.activity_replay;
+		const s: StreamRun = { ctx:streamCtx, p, run, range, plan, today };
 		const walk: Walk = stop
 			? walkFrom(stop)
 			: isDayStream(stream)
@@ -1768,10 +1897,29 @@ export async function collectGarminBrowser(
 			);
 		}
 		if (saved) {
-			await ctx.emit({ type: "STATE", stream, cursor: { ...plan.cursor } });
+			const save=()=>ctx.emit({type:"STATE",stream,cursor:{...plan.cursor,
+				...(fingerprints?{activity_fingerprint_scope:fingerprintScope,...(fingerprints.size()?{fingerprints:fingerprints.toState()}: {})}:{}),
+			}});
+			// A bounded grant has no history_exhausted marker; its completed
+			// forward/backfill walk is equivalent for the days it contains.
+			const boundedComplete=grant.since!==undefined&&prior.floor!==undefined&&prior.next_day!==undefined&&
+				prior.floor<=grant.since&&prior.next_day>=earlierDay(today,grant.until??today)&&
+				plan.cursor.floor!==undefined&&plan.cursor.floor<=grant.since;
+			const previouslyComplete=prior.history_exhausted===true&&plan.cursor.history_exhausted===true||boundedComplete;
+			if(stream==="activities"&&ctx.collectionMode!=="full_refresh"&&!scopeChanged&&previouslyComplete&&walk.complete&&
+				!walk.failure&&!walk.deferred&&!plan.historyHeld&&walk.unreadable===0) {
+				// No activity extra request can consume another stream's ordinary
+				// budget; save the single activity STATE after its optional read.
+				activityState=async()=>{
+					if(!normalFailed) await replayActivities(s,grant);
+					await save();
+				};
+			} else await save();
 		}
+		if (walk.failure) normalFailed=true;
 		if (walk.failure?.reason === "sign_in_required") stop = walk.failure;
 	}
+	await activityState?.();
 }
 
 if (isMainModule(import.meta.url)) {

@@ -7,6 +7,7 @@
  */
 
 import assert from "node:assert/strict";
+import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { readdirSync, readFileSync } from "node:fs";
 import test from "node:test";
 import { Ajv2020 } from "ajv/dist/2020.js";
@@ -130,12 +131,22 @@ function assertCursors(
 	cursors: Partial<Record<Stream, object>>,
 ): void {
 	const states = statesOf(run);
-	assert.deepEqual(
-		states.map((m) => m.stream),
-		Object.keys(cursors),
-	);
-	for (const m of states)
-		assert.deepEqual(m.cursor, cursors[m.stream as Stream], m.stream);
+	const expectedOrder=Object.keys(cursors);
+	const activities=states.find(m=>m.stream==="activities")?.cursor as {activity_replay?:unknown}|undefined;
+	if(activities?.activity_replay) {
+		expectedOrder.splice(expectedOrder.indexOf("activities"),1);
+		expectedOrder.push("activities");
+	}
+	assert.deepEqual(states.map(m=>m.stream),expectedOrder);
+	for (const m of states) {
+		if(m.stream==="activities") {
+			const {fingerprints,activity_replay:_replay,activity_fingerprint_scope:_scope,...day}=m.cursor as Record<string,unknown>;
+			assert.deepEqual(day,cursors.activities,m.stream);
+			// Each emitted activity must be represented by its exact content fingerprint.
+			const expected=Object.fromEntries(recordsOf(run).filter(record=>record.stream==="activities").map(record=>[String(record.data.id),recordFingerprint(record.data)]));
+			for(const [id,fingerprint] of Object.entries(expected)) assert.equal((fingerprints as Record<string,string>|undefined)?.[id],fingerprint);
+		} else assert.deepEqual(m.cursor,cursors[m.stream as Stream],m.stream);
+	}
 }
 
 /** Exit 0 and DONE last, succeeded, counting exactly the RECORDs before it. */
