@@ -3649,7 +3649,7 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 		states = r.states;
 	});
 
-	await t.test("a later run stops at the first collected post and does not scroll", async () => {
+	await t.test("a later run stops after a few collected posts and reads no further page", async () => {
 		const { fixtures, requests } = observed();
 		const r = await runHarness({
 			bundle: built.outfile,
@@ -3664,11 +3664,11 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 		assert.equal(r.result["x.profile"].records.length, 1);
 		for (const scope of ["x.posts", "x.likes", "x.bookmarks"])
 			assert.equal(r.result[scope], undefined, scope);
-		// The likes list is taller than the window, so only a scroll makes the
-		// app ask for its second page. The connector did not scroll.
+		// An old post liked again can stand on top, so the run looks at four
+		// posts it knows. They reach into the second page, not the third.
 		assert.deepEqual(
 			requests.filter((request) => request.startsWith("Likes")),
-			["Likes"],
+			["Likes", "Likes@synthetic-likes-bottom-1"],
 		);
 	});
 

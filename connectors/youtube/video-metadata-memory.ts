@@ -18,9 +18,10 @@ function isId(value: unknown): value is string {
 	return typeof value === "string" && /^[a-f0-9]{24}$/.test(value);
 }
 
+/** YouTube's own mark, or no channel and no length. Some videos never show
+ * either, so without the mark this says something only about a video that was
+ * stored with them before. The title is not used: it depends on the language. */
 function placeholder(video: BrowserVideo): boolean {
-	// An explicit renderer mark, or the conservative structural fallback:
-	// no channel information AND no length. No language-dependent title.
 	return video.unavailable === true ||
 		(!video.channel_title?.trim() && !video.channel_url?.trim() &&
 		 !video.duration_text?.trim());
@@ -50,12 +51,11 @@ export function openVideoMetadataMemory(
 	}
 	return {
 		hold(id: string, video: BrowserVideo, historyKey?: string): boolean {
-			if (!placeholder(video)) return false;
-			if (!known.has(id) && !legacyListIds.has(id) &&
-				!(historyKey && legacyHistoryKeys.has(historyKey))) return false;
-			// Legacy presence does not prove complete metadata. Keep the old
-			// cursor as-is rather than promoting it to positive quality evidence.
-			return true;
+			if (known.has(id)) return placeholder(video);
+			// An older position proves that the video is stored, not that it had
+			// a channel or a length. Only YouTube's own mark counts there.
+			return video.unavailable === true && (legacyListIds.has(id) ||
+				(historyKey !== undefined && legacyHistoryKeys.has(historyKey)));
 		},
 		delivered(id: string, video: BrowserVideo): void {
 			if (isId(id) && !placeholder(video) && video.video_title?.trim()) known.add(id);
