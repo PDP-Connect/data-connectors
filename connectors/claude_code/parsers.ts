@@ -131,6 +131,105 @@ export function extractContent(obj: unknown): string | null {
 	return null;
 }
 
+// ─── Questions to the person ────────────────────────────────────────────
+
+interface AskedQuestion {
+	options?: unknown;
+	question?: unknown;
+}
+
+const listOf = (value: unknown): unknown[] =>
+	Array.isArray(value) ? value : [];
+const isText = (value: unknown): value is string =>
+	typeof value === "string" && value.trim() !== "";
+
+/** The questions Claude asks with this tool call, with the offered choices. */
+function askedText(block: ContentPart): string | null {
+	const { questions } = (block.input ?? {}) as { questions?: unknown };
+	const asked = listOf(questions).flatMap((item) => {
+		const { options, question } = (item ?? {}) as AskedQuestion;
+		if (!isText(question)) return [];
+		const choices = listOf(options).flatMap((option) => {
+			const { description, label } = (option ?? {}) as {
+				description?: unknown;
+				label?: unknown;
+			};
+			if (!isText(label)) return [];
+			return [`- ${label}${isText(description) ? `: ${description}` : ""}`];
+		});
+		return [[question, ...choices].join("\n")];
+	});
+	return asked.join("\n\n") || null;
+}
+
+/** The person's answers, each under its question, with their own words. */
+function answeredText(result: unknown): string | null {
+	const { annotations, answers, questions } = (result ?? {}) as {
+		annotations?: Record<string, { notes?: unknown } | null> | null;
+		answers?: Record<string, unknown> | null;
+		questions?: unknown;
+	};
+	if (!Array.isArray(questions) || Array.isArray(answers)) return null;
+	if (typeof answers !== "object") return null;
+	const answered = Object.entries(answers ?? {}).flatMap(
+		([question, answer]) => {
+			const notes = annotations?.[question]?.notes;
+			const lines = [
+				...(isText(answer) ? [`Answer: ${answer}`] : []),
+				...(isText(notes) ? [`Note: ${notes}`] : []),
+			];
+			return lines.length > 0 ? [[question, ...lines].join("\n")] : [];
+		},
+	);
+	return answered.join("\n\n") || null;
+}
+
+const REFUSAL_WORDS_RE =
+	/^The user doesn't want to proceed with this tool use\.[^\n]*?the user said:\s*(\S[\s\S]*)$/;
+
+/** Claude Code can add this note for Claude after the person's words. */
+const REFUSAL_NOTE_RE =
+	/\s*Note: The user's next message may contain a correction or preference\.[^\n]*\s*$/;
+
+/** What the person wrote when they refused a tool call. */
+function refusalText(
+	block: ContentPart & { is_error?: unknown },
+): string | null {
+	if (block.is_error !== true) return null;
+	const words = REFUSAL_WORDS_RE.exec(
+		(extractContent(block.content) ?? "").replace(REFUSAL_NOTE_RE, ""),
+	);
+	return words?.[1] ?? null;
+}
+
+/**
+ * Claude Code writes a question to the person as a tool call and their answer
+ * only as its result. Both are part of the conversation, so this gives the line
+ * with their words as text; every other tool block stays as it is.
+ */
+export function withPersonsAnswers(obj: JsonlObject): JsonlObject {
+	const message = obj.message as { content?: unknown } | null | undefined;
+	if (!Array.isArray(message?.content)) return obj;
+	const blocks = message.content as (ContentPart | string | null)[];
+	const results = blocks.filter(
+		(block) => typeof block === "object" && block?.type === "tool_result",
+	);
+	const content = blocks.map((block) => {
+		if (typeof block !== "object" || block === null) return block;
+		let text: string | null = null;
+		if (block.type === "tool_use" && block.name === "AskUserQuestion") {
+			text = askedText(block);
+		} else if (block.type === "tool_result") {
+			// `toolUseResult` belongs to the line, so to its only result.
+			text =
+				(results.length === 1 ? answeredText(obj.toolUseResult) : null) ??
+				refusalText(block);
+		}
+		return text === null ? block : { type: "text", text };
+	});
+	return { ...obj, message: { ...message, content } };
+}
+
 // User-type lines the CLI writes that no person typed.
 const MACHINE_USER_TEXT_RE =
 	/^(?:<(?:task-notification|local-command-stdout|local-command-stderr|command-name|command-message|command-args)>|\[Request interrupted by user(?: for tool use)?\]$)/;
@@ -238,7 +337,7 @@ function readBlockScalar(
 	let i = startIdx;
 	while (i < lines.length) {
 		const next = lines[i] ?? "";
-		if (CLAUDE_FM_INDENT_RE.test(next) || next === "") {
+		if (CLAUDE_FM_INDENT_RE.test(next) || next.trim() === "") {
 			collected.push(next.replace(CLAUDE_FM_LEADING_WS_RE, ""));
 			i += 1;
 		} else {
@@ -465,8 +564,29 @@ function readNonNegInt(value: unknown): number | null {
 		: null;
 }
 
-function readNonNegIntOrZero(value: unknown): number {
-	return readNonNegInt(value) ?? 0;
+/** One damaged part would replace good stored totals, so there is no record. */
+function damagedUsage(): TypeError {
+	return new TypeError("The Claude Code usage file is not complete");
+}
+
+/** A counter that the file does not have is zero. One that is no number is damage. */
+function readCounter(value: unknown): number {
+	if (value === undefined) return 0;
+	const count = readNonNegInt(value);
+	if (count === null) throw damagedUsage();
+	return count;
+}
+
+function readPart(value: unknown): Record<string, unknown> {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		throw damagedUsage();
+	}
+	return value as Record<string, unknown>;
+}
+
+function readDay(value: unknown): string {
+	if (typeof value !== "string" || !isCalendarDate(value)) throw damagedUsage();
+	return value;
 }
 
 function readStr(value: unknown): string | null {
@@ -475,9 +595,11 @@ function readStr(value: unknown): string | null {
 
 /** USD dollars (possibly fractional, from the CLI's own cost model) → cents. */
 function usdToCents(value: unknown): number {
-	return typeof value === "number" && Number.isFinite(value) && value >= 0
-		? Math.round(value * 100)
-		: 0;
+	if (value === undefined) return 0;
+	if (typeof value !== "number" || !Number.isFinite(value) || value < 0) {
+		throw damagedUsage();
+	}
+	return Math.round(value * 100);
 }
 
 interface RawModelUsage {
@@ -494,21 +616,18 @@ interface RawModelUsage {
 function buildModelUsageRecords(
 	modelUsage: unknown,
 ): Record<string, unknown>[] {
-	if (!modelUsage || typeof modelUsage !== "object") {
-		return [];
-	}
-	return Object.entries(modelUsage as Record<string, unknown>).map(
+	return Object.entries(readPart(modelUsage)).map(
 		([model, raw]) => {
-			const m = (raw ?? {}) as RawModelUsage;
+			const m: RawModelUsage = readPart(raw);
 			return {
 				model,
-				input_tokens: readNonNegIntOrZero(m.inputTokens),
-				output_tokens: readNonNegIntOrZero(m.outputTokens),
-				cache_read_input_tokens: readNonNegIntOrZero(m.cacheReadInputTokens),
-				cache_creation_input_tokens: readNonNegIntOrZero(
+				input_tokens: readCounter(m.inputTokens),
+				output_tokens: readCounter(m.outputTokens),
+				cache_read_input_tokens: readCounter(m.cacheReadInputTokens),
+				cache_creation_input_tokens: readCounter(
 					m.cacheCreationInputTokens,
 				),
-				web_search_requests: readNonNegIntOrZero(m.webSearchRequests),
+				web_search_requests: readCounter(m.webSearchRequests),
 				cost_usd_cents: usdToCents(m.costUSD),
 				context_window: readNonNegInt(m.contextWindow),
 				max_output_tokens: readNonNegInt(m.maxOutputTokens),
@@ -542,24 +661,16 @@ interface RawDailyActivity {
 function buildDailyActivityRecords(
 	dailyActivity: unknown,
 ): Record<string, unknown>[] {
-	if (!Array.isArray(dailyActivity)) {
-		return [];
-	}
-	const out: Record<string, unknown>[] = [];
-	for (const raw of dailyActivity) {
-		const d = (raw ?? {}) as RawDailyActivity;
-		const date = readStr(d.date);
-		if (!(date && isCalendarDate(date))) {
-			continue;
-		}
-		out.push({
-			date,
-			message_count: readNonNegIntOrZero(d.messageCount),
-			session_count: readNonNegIntOrZero(d.sessionCount),
-			tool_call_count: readNonNegIntOrZero(d.toolCallCount),
-		});
-	}
-	return out;
+	if (!Array.isArray(dailyActivity)) throw damagedUsage();
+	return dailyActivity.map((raw) => {
+		const d: RawDailyActivity = readPart(raw);
+		return {
+			date: readDay(d.date),
+			message_count: readCounter(d.messageCount),
+			session_count: readCounter(d.sessionCount),
+			tool_call_count: readCounter(d.toolCallCount),
+		};
+	});
 }
 
 interface RawDailyModelTokens {
@@ -570,40 +681,25 @@ interface RawDailyModelTokens {
 function buildDailyModelTokensRecords(
 	dailyModelTokens: unknown,
 ): Record<string, unknown>[] {
-	if (!Array.isArray(dailyModelTokens)) {
-		return [];
-	}
-	const out: Record<string, unknown>[] = [];
-	for (const raw of dailyModelTokens) {
-		const d = (raw ?? {}) as RawDailyModelTokens;
-		const date = readStr(d.date);
-		if (!(date && isCalendarDate(date))) {
-			continue;
-		}
-		const tokensByModel: Record<string, number> = {};
-		if (d.tokensByModel && typeof d.tokensByModel === "object") {
-			for (const [model, tokens] of Object.entries(
-				d.tokensByModel as Record<string, unknown>,
-			)) {
-				tokensByModel[model] = readNonNegIntOrZero(tokens);
-			}
-		}
-		out.push({ date, tokens_by_model: tokensByModel });
-	}
-	return out;
+	if (!Array.isArray(dailyModelTokens)) throw damagedUsage();
+	return dailyModelTokens.map((raw) => {
+		const d: RawDailyModelTokens = readPart(raw);
+		return {
+			date: readDay(d.date),
+			tokens_by_model: readCounters(d.tokensByModel),
+		};
+	});
 }
 
-function buildHourCounts(hourCounts: unknown): Record<string, number> {
-	const out: Record<string, number> = {};
-	if (!(hourCounts && typeof hourCounts === "object")) {
-		return out;
-	}
-	for (const [hour, count] of Object.entries(
-		hourCounts as Record<string, unknown>,
-	)) {
-		out[hour] = readNonNegIntOrZero(count);
-	}
-	return out;
+/** Counters by name, such as by model or by hour. */
+function readCounters(counters: unknown): Record<string, number> {
+	if (counters === undefined) return {};
+	return Object.fromEntries(
+		Object.entries(readPart(counters)).map(([name, count]) => [
+			name,
+			readCounter(count),
+		]),
+	);
 }
 
 interface RawLongestSession {
@@ -644,26 +740,15 @@ interface RawStatsCache {
 }
 
 /** Build the `usage` record from a parsed `stats-cache.json`. All totals are one
- *  record, so a file without one of the main parts, or with days of which none
- *  can be read, would empty the stored one. */
+ *  record, so a file without one of the main parts, or with a damaged date or
+ *  counter, would put zeros over good stored totals. It makes no record. */
 export function buildUsageRecord(raw: unknown): Record<string, unknown> {
 	const stats = (raw ?? {}) as RawStatsCache;
 	const totalSessions = readNonNegInt(stats.totalSessions);
 	const totalMessages = readNonNegInt(stats.totalMessages);
+	if (totalSessions === null || totalMessages === null) throw damagedUsage();
 	const days = buildDailyActivityRecords(stats.dailyActivity);
 	const dayTokens = buildDailyModelTokensRecords(stats.dailyModelTokens);
-	if (
-		totalSessions === null ||
-		totalMessages === null ||
-		!Array.isArray(stats.dailyActivity) ||
-		!Array.isArray(stats.dailyModelTokens) ||
-		(stats.dailyActivity.length > 0 && days.length === 0) ||
-		(stats.dailyModelTokens.length > 0 && dayTokens.length === 0) ||
-		!stats.modelUsage ||
-		typeof stats.modelUsage !== "object" ||
-		Array.isArray(stats.modelUsage)
-	)
-		throw new TypeError("The Claude Code usage file is not complete");
 	const models = buildModelUsageRecords(stats.modelUsage);
 	const totalCostUsdCents = models.reduce(
 		(sum, m) => sum + (m.cost_usd_cents as number),
@@ -683,7 +768,7 @@ export function buildUsageRecord(raw: unknown): Record<string, unknown> {
 		models,
 		daily_activity: days,
 		daily_model_tokens: dayTokens,
-		hour_counts: buildHourCounts(stats.hourCounts),
+		hour_counts: readCounters(stats.hourCounts),
 		longest_session: buildLongestSession(stats.longestSession),
 		source: "stats-cache",
 	};

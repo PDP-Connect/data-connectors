@@ -36,6 +36,8 @@ export interface JsonlObject {
 	parentUuid?: string | null;
 	sessionId?: string;
 	timestamp?: string;
+	/** What the tool gave, on the line of its result. */
+	toolUseResult?: unknown;
 	type?: string;
 	userType?: string;
 	uuid?: string;
@@ -148,6 +150,10 @@ export interface ClaudeMessagesCursorV1 {
 	source_gaps?: Record<string, ClaudeSourceGap>;
 	fetched_at: string;
 	file_cursors: Record<string, ClaudeChildFileCursorV1>;
+	/**
+	 * Files without a position in `file_cursors`, mostly those of tool results.
+	 * Up to 0.3.57 it also repeated the change time of every position.
+	 */
 	file_mtimes: Record<string, number>;
 	/**
 	 * 2 once messages were emitted with `prose` (a stored 1 is the old format);
@@ -168,12 +174,14 @@ export interface ClaudeSessionsCursorV1 {
 	stale_session_ids?: string[];
 	fetched_at: string;
 	file_cursors: Record<string, ClaudeSessionFileCursorV1>;
+	/** Known transcripts without a position. Up to 0.3.57 it held every file. */
 	file_mtimes: Record<string, number>;
 	/**
 	 * 2 once given names, and messages typed while Claude works, were read;
-	 * 3 once a given name stayed with its own session.
+	 * 3 once a given name stayed with its own session;
+	 * 4 once an automatic title did; 5 once every summary was sent.
 	 */
-	local_jsonl_cursor_version: 1 | 2 | 3;
+	local_jsonl_cursor_version: 1 | 2 | 3 | 4 | 5;
 	/** Start date the runtime applied to the sessions sent so far. */
 	read_since?: string;
 	session_aggregates: Record<string, SessionAccumulator>;
@@ -182,6 +190,7 @@ export interface ClaudeSessionsCursorV1 {
 export interface ClaudeCodeState {
 	file_mtimes?: Record<string, number>;
 	memory_notes?: { file_mtimes?: Record<string, number> };
+	attachments?: Partial<ClaudeMessagesCursorV1>;
 	messages?: Partial<ClaudeMessagesCursorV1>;
 	sessions?: Partial<ClaudeSessionsCursorV1>;
 	skills?: { file_mtimes?: Record<string, number> };

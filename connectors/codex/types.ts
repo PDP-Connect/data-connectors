@@ -57,6 +57,9 @@ export interface RolloutFileCursor {
 	/** This file's messages were read whole by 0.3.33 or newer. Earlier versions
 	 *  stored a message with a control character empty. */
 	messages_complete?: true;
+	/** Start dates under which the two child streams were last read. */
+	read_since?: string | null;
+	calls_read_since?: string | null;
 	/** Calls without an output so far: the ID of the call's record and where in
 	 *  the file the call is, by `call_id`. */
 	open_calls?: Record<string, OpenCall>;
@@ -109,6 +112,14 @@ export interface RolloutFileCursor {
 	size_bytes: number;
 }
 
+/** One question of a `request_user_input` call. */
+export interface AskedQuestion {
+	id: string;
+	isSecret: boolean;
+	options: { description: string; label: string }[];
+	question: string;
+}
+
 export interface OpenCall {
 	id: string;
 	offset: number;
@@ -137,6 +148,7 @@ interface RolloutStreamState {
 }
 
 export interface StartMessage {
+	collection_mode?: "full_refresh" | "incremental";
 	scope?: { streams?: readonly StreamScope[] };
 	state?: {
 		messages?: RolloutStreamState;

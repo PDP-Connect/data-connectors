@@ -6697,7 +6697,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.54",
+				"version": "0.3.59",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -6890,7 +6890,7 @@
 								},
 								"prose": {
 									"type": ["string", "null"],
-									"description": "The text a person would search for: the user's typed prompt or the assistant's text reply. Null for tool calls, tool results, meta and system entries, and compaction summaries."
+									"description": "The text a person would search for: the user's typed prompt, the assistant's text reply, or a question to the user with their answer. Null for other tool calls and tool results, meta and system entries, and compaction summaries."
 								},
 								"timestamp": {
 									"type": ["string", "null"],
@@ -7793,13 +7793,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/codex",
 					"display": {
-						"name": "OpenAI Codex CLI"
+						"name": "Codex"
 					}
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.41",
-				"display_name": "OpenAI Codex CLI",
+				"version": "0.3.45",
+				"display_name": "Codex",
 				"brand": {
 					"icon": "icon.svg",
 					"background_color": "#10A37F"

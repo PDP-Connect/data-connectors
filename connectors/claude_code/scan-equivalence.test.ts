@@ -307,7 +307,12 @@ function position(history: History, state: State): Record<string, string> {
 		}
 		for (const [id, total] of Object.entries(saved.session_aggregates ?? {}))
 			out[`total ${id}`] = digest(history, total);
-		out[`${stream} version`] = String(saved.local_jsonl_cursor_version);
+		// Numbers 4 and 5 of the sessions say only that they were built, and
+		// sent, once more.
+		const version = saved.local_jsonl_cursor_version;
+		out[`${stream} version`] = String(
+			stream === "sessions" && version === 5 ? 3 : version,
+		);
 		out[`${stream} gaps`] = digest(history, saved.source_gaps);
 	}
 	return sorted(out);
@@ -889,7 +894,7 @@ const DEBTS: Record<
 			messages.local_jsonl_cursor_version = 1;
 			sessions.local_jsonl_cursor_version = 1;
 		},
-		sends: (key) => !key.includes("one.txt") && !key.startsWith("sessions:"),
+		sends: (key) => !key.includes("one.txt"),
 	},
 	attachments: {
 		owe: (messages) => {
@@ -933,7 +938,11 @@ for (const [name, debt] of Object.entries(DEBTS)) {
 			more = part.deferred.size > 0;
 		}
 		assert.ok(runs > 5);
-		assert.deepEqual(sent, due, "each once, in the order of one whole run");
+		assert.deepEqual([...sent].sort(), [...due].sort(), "each once");
+		// Only the order of the messages decides which of two copies stays.
+		const lines = (keys: string[]) =>
+			keys.filter((key) => !key.startsWith("sessions:"));
+		assert.deepEqual(lines(sent), lines(due), "in the order of one whole run");
 		assert.deepEqual((await run(history, state)).sent, []);
 	});
 }
