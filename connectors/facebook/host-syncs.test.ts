@@ -1165,3 +1165,44 @@ test("a full refresh in the middle of a long list starts at the top, and the syn
 		assert.deepEqual(memory.positions[stream], {});
 	}
 });
+
+// ─── A sync Facebook stops partway keeps its place ──────────────────────
+
+/** Facebook answers three pages of a sync, then fails the fourth request. */
+function failsEveryFourthPage(facebook: FakeFacebook, every = 4): void {
+	let asked = 0;
+	facebook.trouble = () => (++asked % every === 0 ? "server_error" : null);
+}
+
+for (const host of PLACE_HOSTS) {
+	test(`friends stopped partway by Facebook go on from there next sync, ${host.name}`, async () => {
+		const facebook = new FakeFacebook();
+		facebook.fill("friends", 240);
+		failsEveryFourthPage(facebook);
+		const memory = new HostMemory(host);
+		const { runs } = await drain(memory, facebook, { name: "friends" });
+		assert.ok(runs.length > 1, "longer than one stopped sync");
+		assert.equal(memory.rows.get("friends")?.size, 240);
+		assert.deepEqual(memory.positions.friends, {});
+	});
+
+	test(`a limited sync stopped partway keeps its own place and the whole list's, ${host.name}`, async () => {
+		const facebook = new FakeFacebook();
+		facebook.fill("posts", 120);
+		const memory = new HostMemory(host);
+		await memory.sync(facebook, { name: "posts" }, { maxPages: 12 });
+		const before = structuredClone(memory.positions.posts) as object;
+		const scope = { name: "posts", fields: ["id", "create_time"] };
+		// The head of a dated list spends three requests before the place.
+		failsEveryFourthPage(facebook, 8);
+		const { runs } = await drain(memory, facebook, scope);
+		assert.ok(runs.length > 1, "longer than one stopped sync");
+		// The limited reading ended, so only the whole list's place is left,
+		// exactly as it was before the limited syncs.
+		assert.deepEqual(memory.positions.posts, before);
+		facebook.trouble = () => null;
+		await drain(memory, facebook, { name: "posts" });
+		assert.equal(memory.rows.get("posts")?.size, 120);
+		assert.deepEqual(memory.positions.posts, {});
+	});
+}
