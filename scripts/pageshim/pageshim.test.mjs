@@ -5578,3 +5578,107 @@ test("perplexity: an unreadable row before a budget stop keeps the phone checkpo
 		"the next sync retries the unreadable prefix instead of staying at the tail",
 	);
 });
+
+test("tiktok: a videos list longer than one run keeps its checkpoint and the next run resumes below it", {
+	timeout: 300_000,
+}, async () => {
+	const fx = await import("./fixtures/tiktok.mjs");
+	const built = await buildPageshim({
+		connector: "tiktok",
+		outfile: join(out, "tiktok-videos-resume.js"),
+	});
+	const ids = (scope) => (scope?.records ?? []).map((record) => record.id);
+	const first = await runHarness({
+		bundle: built.outfile,
+		fixtures: fx.tiktokLongVideosFixtures,
+		scopes: ["tiktok.videos"],
+		timerScale: 0.01,
+	});
+	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+	assert.equal(ids(first.result["tiktok.videos"]).length, 200);
+	// The cut is a partial list, and its checkpoint is kept because the stop
+	// is a _deferred retry_by_runtime skip.
+	assert.deepEqual(first.result.errors.map((e) => e.scope), ["tiktok.videos"]);
+	assert.equal(first.result.errors[0].errorClass, "partial");
+	assert.deepEqual(Object.keys(first.states), ["tiktok.videos"]);
+	const second = await runHarness({
+		bundle: built.outfile,
+		fixtures: fx.tiktokLongVideosFixtures,
+		scopes: ["tiktok.videos"],
+		initialState: first.states,
+		timerScale: 0.01,
+	});
+	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+	// Run 2 reads the newest page first (its video keeps its stable id), then
+	// continues below run 1's last page: nothing else repeats, nothing is
+	// skipped.
+	const all = ids(first.result["tiktok.videos"]);
+	const more = ids(second.result["tiktok.videos"]);
+	const newest = all[0];
+	const tail = [];
+	for (let i = 200; i < fx.LONG_VIDEOS_PAGES; i += 1) tail.push(String(700000 + i));
+	assert.deepEqual(more, [newest, ...tail]);
+	assert.ok(!all.includes(tail[0]) && all.length === 200);
+	assert.deepEqual(second.result.errors, []);
+});
+
+test("tiktok: a collection longer than one run keeps its checkpoint and the next run resumes below it", {
+	timeout: 300_000,
+}, async () => {
+	const fx = await import("./fixtures/tiktok.mjs");
+	const built = await buildPageshim({
+		connector: "tiktok",
+		outfile: join(out, "tiktok-collections-resume.js"),
+	});
+	const scopes = ["tiktok.favorite_collections", "tiktok.collection_items"];
+	const ids = (scope) => (scope?.records ?? []).map((record) => record.id);
+	const first = await runHarness({
+		bundle: built.outfile,
+		fixtures: fx.tiktokLongCollectionFixtures,
+		scopes,
+		timerScale: 0.01,
+		gotoDelayMs: 20,
+	});
+	assert.deepEqual(first.ret, { ok: true }, first.log.slice(-20).join("\n"));
+	assert.equal(ids(first.result["tiktok.collection_items"]).length, 200);
+	// The cut is a partial collection, and its checkpoint is kept because the
+	// stop is a _deferred retry_by_runtime skip.
+	assert.deepEqual(first.result.errors.map((e) => e.scope), ["tiktok.collection_items"]);
+	assert.equal(first.result.errors[0].errorClass, "partial");
+	assert.ok(first.states["tiktok.collection_items"]?.resume?.collections);
+	const second = await runHarness({
+		bundle: built.outfile,
+		fixtures: fx.tiktokLongCollectionFixtures,
+		scopes,
+		initialState: first.states,
+		timerScale: 0.01,
+		gotoDelayMs: 20,
+	});
+	assert.deepEqual(second.ret, { ok: true }, second.log.slice(-20).join("\n"));
+	// Run 2 reads the newest page again (same stable id), then continues
+	// below run 1's last page: nothing else repeats, nothing is skipped.
+	const all = ids(first.result["tiktok.collection_items"]);
+	const more = ids(second.result["tiktok.collection_items"]);
+	const tail = [];
+	for (let i = 200; i < fx.LONG_COLLECTION_PAGES; i += 1) tail.push(String(800000 + i));
+	assert.deepEqual(more.map((id) => id.split(":").at(-1)), [all[0].split(":").at(-1), ...tail]);
+	// TikTok pages this list by offset, so a second pass must read the same ids
+	// before the collection counts as whole. Each run goes on with that pass.
+	let states = second.states;
+	let runs = 2;
+	while (states["tiktok.collection_items"]?.resume && runs < 6) {
+		const next = await runHarness({
+			bundle: built.outfile,
+			fixtures: fx.tiktokLongCollectionFixtures,
+			scopes,
+			initialState: states,
+			timerScale: 0.01,
+			gotoDelayMs: 20,
+		});
+		assert.deepEqual(next.ret, { ok: true }, next.log.slice(-20).join("\n"));
+		states = next.states;
+		runs += 1;
+	}
+	assert.ok(states["tiktok.collection_items"]);
+	assert.equal(states["tiktok.collection_items"].resume, undefined, `unfinished after ${runs} runs`);
+});

@@ -3424,7 +3424,7 @@ test("runConversationsAndMessagesStreams: unsafe message content is emitted esca
 	assert.deepEqual(coverage, {
 		type: "DETAIL_COVERAGE",
 		reference_only: true,
-		state_stream: "conversations",
+		state_stream: "messages",
 		stream: "messages",
 		required_keys: ["convo-with-binary-text"],
 		hydrated_keys: ["convo-with-binary-text"],
@@ -6359,7 +6359,7 @@ test("runConversationsAndMessagesStreams: empty forward poll emits zero coverage
 		[
 			{
 				stream: "messages",
-				state_stream: "conversations",
+				state_stream: "messages",
 				considered: 0,
 				covered: 0,
 				required_keys: [],
@@ -8196,7 +8196,7 @@ test("runConversationsAndMessagesStreams: isolated recoverable detail exhaustion
 	assert.deepEqual(coverage, {
 		type: "DETAIL_COVERAGE",
 		reference_only: true,
-		state_stream: "conversations",
+		state_stream: "messages",
 		stream: "messages",
 		required_keys: ["convo-gap"],
 		hydrated_keys: [],
@@ -8849,7 +8849,7 @@ test("runConversationsAndMessagesStreams: 30/278 pressure exhaustion records a d
 		coverage,
 		"successful cursor progress must include matching detail coverage",
 	);
-	assert.equal(coverage.state_stream, "conversations");
+	assert.equal(coverage.state_stream, "messages");
 	assert.equal(coverage.stream, "messages");
 	assert.equal(coverage.required_keys.length, 278);
 	assert.equal(coverage.hydrated_keys.length, 29);

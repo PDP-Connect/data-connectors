@@ -37,6 +37,7 @@ const TROUBLES: readonly Trouble[] = [
 	"empty_end",
 	"refused",
 	"server_error",
+	"temporary",
 	"timeout",
 	"top_again",
 ];

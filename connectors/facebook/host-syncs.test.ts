@@ -371,6 +371,36 @@ for (const host of PLACE_HOSTS) {
 			}
 	});
 
+	for (const [stream, count] of [
+		["posts", 90],
+		["friends", 240],
+	] as const)
+		test(`a fault that Facebook calls temporary does not lose the place of ${stream}, ${host.name}`, async () => {
+			const facebook = new FakeFacebook();
+			facebook.fill(stream, count);
+			const memory = new HostMemory(host);
+			await memory.sync(facebook, { name: stream }, { maxPages: 12 });
+			const before = JSON.stringify(memory.positions[stream]);
+			const place = (memory.positions[stream] as { next_cursor: string })
+				.next_cursor;
+			facebook.trouble = ({ after }) =>
+				String(after) === place ? "temporary" : null;
+			facebook.now += 3_600_000;
+			const failed = await memory.sync(
+				facebook,
+				{ name: stream },
+				{ maxPages: 12 },
+			);
+			assert.equal(failed.complete, false);
+			assert.equal(JSON.stringify(memory.positions[stream]), before);
+
+			facebook.trouble = () => null;
+			facebook.now += 3_600_000;
+			for (let n = 0; n < 3; n += 1)
+				await memory.sync(facebook, { name: stream }, { maxPages: 12 });
+			assert.equal(memory.rows.get(stream)?.size, count);
+		});
+
 	for (const trouble of ["refused", "empty_end", "top_again"] as const) {
 		test(`a cursor refused once (${trouble}) costs no post, ${host.name}`, async () => {
 			const facebook = new FakeFacebook();

@@ -18,7 +18,10 @@ import {
 	NO_DETAIL_WAITS,
 	readConversationDetail,
 } from "./__fixtures__/empty-conversation-details.ts";
-import { savedByServer } from "./__fixtures__/server-saves.ts";
+import {
+	savedByPersonalServer,
+	savedByServer,
+} from "./__fixtures__/server-saves.ts";
 import {
 	ChatGptRecoverableRetryExhaustedError,
 	runConversationsAndMessagesStreams,
@@ -124,6 +127,7 @@ async function sync(
 		"conversations",
 		"messages",
 	],
+	saved = savedByServer,
 ): Promise<Sync> {
 	const harness = makeRecordingEmit(validateRecord);
 	const reads: string[] = [];
@@ -161,7 +165,7 @@ async function sync(
 	return {
 		reads,
 		messages: harness.protocolMessages,
-		state: savedByServer(state, harness.protocolMessages),
+		state: saved(state, harness.protocolMessages),
 	};
 }
 
@@ -440,4 +444,48 @@ test("the synced count holds only chats that were read, over all passes of a syn
 		"Synced 1 / 1 conversations",
 		"Synced 1 / 2 conversations",
 	]);
+});
+
+for (const streams of [["conversations", "messages"], ["messages"]] as const) {
+	test(`Vana's apps do not open every chat again at each sync (${streams.join(" and ")})`, async () => {
+		const account: Account = { list: chats(40) };
+		const next = (state: Sync["state"]) =>
+			sync(account, state, {}, streams, savedByPersonalServer);
+		const first = await next({});
+		assert.equal(first.reads.length, 40);
+		assert.ok(first.state.messages, "the place of the messages is saved");
+
+		account.list = [
+			{ id: "chat-new", create_time: NEWEST + 60, update_time: NEWEST + 60 },
+			...account.list,
+		];
+		const second = await next(first.state);
+		assert.deepEqual(second.reads, ["chat-new"]);
+	});
+}
+
+test("Vana's apps keep no place of the messages while a chat is not read", async () => {
+	const account: Account = {
+		list: chats(4),
+		detail: (id) =>
+			id === "chat-1"
+				? { status: 422, json: null }
+				: readConversationDetail(`/conversation/${id}`),
+	};
+	const first = await sync(account, {}, {}, undefined, savedByPersonalServer);
+	assert.equal(first.state.messages, undefined);
+
+	delete account.detail;
+	const second = await sync(
+		account,
+		first.state,
+		{},
+		undefined,
+		savedByPersonalServer,
+	);
+	assert.ok(
+		second.reads.includes("chat-1"),
+		"the chat comes with the next sync",
+	);
+	assert.ok(second.state.messages);
 });
