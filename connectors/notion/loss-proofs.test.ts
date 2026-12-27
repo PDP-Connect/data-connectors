@@ -56,9 +56,11 @@ async function syncPages(
 	stored: Map<string, RecordData>,
 	state: Record<string, unknown>,
 	io: NotionIO,
+	collectionMode?: "full_refresh",
 ): Promise<void> {
 	await collectNotion(
 		{
+			collectionMode,
 			credentials: { NOTION_API_TOKEN: "fictional-fixture" },
 			emit: async (message: EmittedMessage) => {
 				if (message.type === "STATE") state[message.stream] = message.cursor;
@@ -213,7 +215,7 @@ test("a genuinely empty page is accepted and settles after its one extra next-sy
 	await syncPages(stored, state, io);
 	assert.equal(reads, 4);
 });
-test("old position keeps unchanged page suppressed and does not block a new empty answer", async () => {
+test("a position of an older version reads no unchanged page, and one empty answer does not replace its text", async () => {
 	const stored = new Map<string, RecordData>();
 	const state: Record<string, unknown> = {};
 	let title = "Plan",
@@ -237,8 +239,59 @@ test("old position keeps unchanged page suppressed and does not block a new empt
 	title = "Edited plan";
 	text = null;
 	await syncPages(stored, state, io);
-	assert.equal(stored.get(id(1))?.body_text, "");
-	assert.equal(reads, 2);
+	assert.equal(reads, 3, "the empty answer is asked for once more");
+	text = "full body";
+	await syncPages(stored, state, io);
+	assert.equal(stored.get(id(1))?.body_text, "full body");
+	await syncPages(stored, state, io);
+	assert.equal(reads, 4);
+});
+
+test("a paused full refresh still knows which pages had text", async () => {
+	const stored = new Map<string, RecordData>();
+	const state: Record<string, unknown> = {};
+	const edited = "2026-08-12T01:00:00.000Z";
+	let limited = false;
+	let empty = false;
+	const io = pageIO(
+		() => [page(1, "One", edited), page(2, "Two", edited), page(3, "Three", edited)],
+		(pageId) => {
+			if (limited && pageId === id(2)) throw new Error("notion_rate_limited");
+			return empty && pageId === id(3) ? null : "full body";
+		},
+	);
+	await syncPages(stored, state, io);
+	limited = true;
+	await syncPages(stored, state, io, "full_refresh");
+	limited = false;
+	empty = true;
+	await syncPages(stored, state, io);
+	empty = false;
+	await syncPages(stored, state, io);
+	assert.equal(stored.get(id(3))?.body_text, "full body");
+});
+
+test("a rate limit after a page that was just edited pauses the sync", async () => {
+	const stored = new Map<string, RecordData>();
+	const state: Record<string, unknown> = {};
+	const edited = "2026-08-12T01:00:00.000Z";
+	let limited = true;
+	const io = {
+		...pageIO(
+			() => [page(1, "One", edited), page(2, "Two", "2026-01-02T00:00:00.000Z")],
+			(pageId) => {
+				if (limited && pageId === id(2)) throw new Error("notion_rate_limited");
+				return "full body";
+			},
+		),
+		now: () => Date.parse(edited) + 60_000,
+	};
+	await syncPages(stored, state, io);
+	assert.equal(stored.size, 1);
+	assert.ok(state.pages, "the position is saved");
+	limited = false;
+	await syncPages(stored, state, io);
+	assert.equal(stored.size, 2);
 });
 
 test("two reads inside the edit window stay unsettled until a safe observation", async () => {

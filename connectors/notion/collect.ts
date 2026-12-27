@@ -600,12 +600,16 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 		),
 	);
 	const nextDelivered = new Map<string, string>();
-	// Only a boolean fact per previously delivered page, never its text.
-	const hadText = new Set(streamName === "pages" && Array.isArray(streamState?.nonempty_bodies)
-		? streamState.nonempty_bodies.filter((id) => typeof id === "string")
-		: []);
+	// Only a boolean fact per previously delivered page, never its text. A
+	// position of an older version does not hold it: then each page it
+	// delivered may have had text. An empty one costs one more read, once.
+	const hadText = new Set(streamName !== "pages"
+		? []
+		: Array.isArray(streamState?.nonempty_bodies)
+			? streamState.nonempty_bodies.filter((id) => typeof id === "string")
+			: delivered.keys());
 	const nextHadText = new Set<string>();
-	const pageBodyState = () => streamName === "pages" && nextHadText.size > 0 ? { nonempty_bodies: [...nextHadText] } : {};
+	const pageBodyState = () => streamName === "pages" ? { nonempty_bodies: [...nextHadText] } : {};
 	// Each database costs a request, also an unchanged one. What was never
 	// delivered goes first, so a rate limit cannot keep the end of the list away.
 	if (streamName === "databases")
@@ -613,9 +617,9 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 			(a, b) => Number(delivered.has(a.id)) - Number(delivered.has(b.id)),
 		);
 	const visited = new Set<string>();
-	// Rows the next sync need not read again. Without one it would start at the
-	// same place, so there is nothing to go on from.
-	let settled = 0;
+	// Rows this sync delivered. A pause before the first one is a failure:
+	// there is nothing to go on from.
+	let deliveredNow = 0;
 	let latest = prior;
 	const validEditTimes: string[] = [];
 	let earliestRejected: string | undefined;
@@ -759,9 +763,9 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 					await foundAgain(item.id);
 					continue;
 				}
-				if (selected && stamp && !bodyNeedsRecheck) {
-					nextDelivered.set(item.id, stamp);
-					settled += 1;
+				if (selected && stamp) {
+					deliveredNow += 1;
+					if (!bodyNeedsRecheck) nextDelivered.set(item.id, stamp);
 				}
 			} else if (
 				item.last_edited_time &&
@@ -779,15 +783,16 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 			if (valid && selected) await foundAgain(item.id);
 		}
 	} catch (error) {
-		if (!isRateLimit(error) || settled === 0) throw error;
+		if (!isRateLimit(error) || deliveredNow === 0) throw error;
 		// What this sync did not get to stays as an earlier one left it. After a
 		// full refresh it counts as not delivered, so the next syncs read it again.
 		if (!fullRefresh) {
 			for (const [id, stamp] of delivered) {
 				if (!visited.has(id)) nextDelivered.set(id, stamp);
 			}
-			for (const id of hadText) if (!visited.has(id)) nextHadText.add(id);
 		}
+		// The saved text of a page stays saved, also in a full refresh.
+		for (const id of hadText) if (!visited.has(id)) nextHadText.add(id);
 		await emit({
 			type: "STATE",
 			stream: streamName,
