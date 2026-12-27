@@ -1466,8 +1466,8 @@ const GITHUB_BEGAN = "2008-01-01";
  * only those in repositories the person owns, helps run or shares a company
  * with. The search shows at most {@link PR_SEARCH_RESULT_CAP} results, so a
  * fuller window of dates is halved, down to one second. A window that shows
- * fewer issues than it counts is read once more; if it falls short again, the
- * count is taken to be wrong, as it would be on every later sync.
+ * fewer issues than it counts is read once more; two short reads get one
+ * further sync before the count is treated as wrong.
  */
 async function readAuthoredIssues(
 	ctx: StreamCtx,
@@ -1477,6 +1477,7 @@ async function readAuthoredIssues(
 ): Promise<{
 	found: number;
 	missing: number;
+	shortfall: number;
 	latest: string | null | undefined;
 }> {
 	const started = nowIso();
@@ -1492,6 +1493,7 @@ async function readAuthoredIssues(
 	const sent = new Set<string>();
 	let readTwice: PrWindow | undefined;
 	let missing = 0;
+	let shortfall = 0;
 	let latest = since;
 	for (
 		let window = windows.shift();
@@ -1545,9 +1547,13 @@ async function readAuthoredIssues(
 		}
 		if (!split && reported > PR_SEARCH_RESULT_CAP) {
 			missing += Math.max(0, reported - fetched);
-		} else if (!split && seen.size < reported && readTwice !== window) {
-			readTwice = window;
-			windows.unshift(window);
+		} else if (!split && seen.size < reported) {
+			if (readTwice !== window) {
+				readTwice = window;
+				windows.unshift(window);
+			} else {
+				shortfall += reported - seen.size;
+			}
 		}
 	}
 	// What changed since the search began may be in a window that was read before
@@ -1555,6 +1561,7 @@ async function readAuthoredIssues(
 	return {
 		found: sent.size,
 		missing,
+		shortfall,
 		latest: latest && laterIso(latest, started) === latest ? started : latest,
 	};
 }
@@ -1673,6 +1680,13 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	// capped by pagination truncation would surface via the run's own terminal
 	// evidence, not a considered/covered mismatch here.
 	let authoredUpdated = plan.prior?.authored_updated_at;
+	const authoredSince = laterIso(req?.time_range?.since, authoredUpdated);
+	// One retry for the whole search, keyed by its saved lower bound and end
+	// date. Today's moving upper bound, split windows and changing counts do
+	// not reset that allowance: otherwise a wrong count could hold us forever.
+	const retryKey = JSON.stringify([authoredSince ?? null, until]);
+	let authoredRetry =
+		plan.prior?.authored_search_retry === retryKey ? retryKey : undefined;
 	let covered = totalSeen;
 	let considered = totalSeen;
 	let missingMessage: string | undefined;
@@ -1680,14 +1694,26 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 		const authored = await readAuthoredIssues(
 			ctx,
 			listed,
-			laterIso(req?.time_range?.since, authoredUpdated),
+			authoredSince,
 			until,
 		);
 		covered += authored.found;
-		considered = covered + authored.missing;
-		if (authored.missing > 0) {
+		const retryShort = authored.shortfall > 0 && authoredRetry === undefined;
+		considered =
+			covered + authored.missing + (retryShort ? authored.shortfall : 0);
+		if (retryShort) {
+			authoredRetry = retryKey;
+			missingMessage = `GitHub's search did not return all the issues it counted, so ${authored.shortfall} issues you opened may be missing. The next sync asks again`;
+		} else if (authored.missing > 0) {
 			missingMessage = `GitHub's search reached its limit in one second, so ${authored.missing} issues you opened may be missing. The next sync asks again`;
 		} else {
+			if (authored.shortfall > 0) {
+				await ctx.progress(
+					"GitHub's search still returned fewer issues than it counted. Its count may be wrong; this search is complete for the issues it returned",
+					{ stream: "issues" },
+				);
+			}
+			authoredRetry = undefined;
 			authoredUpdated = cursorBeforeUntil(
 				authored.latest,
 				until,
@@ -1720,6 +1746,7 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 		cursor: {
 			last_updated_at: walk.finishedAt(latestUpdated) || null,
 			...(authoredUpdated ? { authored_updated_at: authoredUpdated } : {}),
+			...(authoredRetry ? { authored_search_retry: authoredRetry } : {}),
 			...plan.finished,
 		},
 	});
