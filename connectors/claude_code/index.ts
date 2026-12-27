@@ -110,6 +110,7 @@ import {
 	textPreview,
 	toolBlockBody,
 	widenSessionTimeRange,
+	withPersonsAnswers,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import {
@@ -415,6 +416,7 @@ export function buildMessageRecord(
 	uuid: string,
 	subagentSessionId: string | null,
 ): RecordData {
+	const said = withPersonsAnswers(obj);
 	return {
 		id: uuid,
 		session_id: sessionId,
@@ -422,10 +424,10 @@ export function buildMessageRecord(
 		role: obj.type ?? null,
 		type: obj.type ?? null,
 		content: textPreview(
-			extractContent(obj.message || obj),
+			extractContent(said.message || said),
 			MESSAGE_CONTENT_PREVIEW_CHARS,
 		),
-		prose: extractProse(obj),
+		prose: extractProse(said),
 		timestamp: obj.timestamp || null,
 		is_sidechain: obj.isSidechain ?? null,
 		user_type: obj.userType ?? null,
@@ -3182,14 +3184,11 @@ async function emitChangedSessions(input: {
 	next: Map<string, SessionAccumulator>;
 	prior: Record<string, SessionAccumulator>;
 	requested: Map<string, StreamScope>;
-	/** Totals that still hold lines of a left-out folder. */
-	withheldIds: ReadonlySet<string>;
 }): Promise<void> {
 	if (!input.requested.has("sessions")) {
 		return;
 	}
 	for (const [id, aggregate] of input.next) {
-		if (input.withheldIds.has(id)) continue;
 		if (
 			!input.prior[id] ||
 			canonicalJson(input.prior[id]) !== canonicalJson(aggregate)
@@ -4162,11 +4161,12 @@ if (isMainModule(import.meta.url)) {
 									)
 								: priorSessionAggregates;
 						// The run limit can leave a total to be made again by the next run.
-						const withheldIds = new Set(
-							Object.entries(nextSessionCursors).flatMap(([path, cursor]) =>
-								isLeftOutPath(path) ? sessionIdsOf(cursor) : [],
-							),
-						);
+						// It still holds lines of a left-out folder, so it is not sent, nor
+						// saved as if it was.
+						for (const [path, cursor] of Object.entries(nextSessionCursors))
+							if (isLeftOutPath(path))
+								for (const id of sessionIdsOf(cursor))
+									sessionAccumulators.delete(id);
 						await emitChangedSessions({
 							coverage,
 							emitRecord,
@@ -4177,7 +4177,6 @@ if (isMainModule(import.meta.url)) {
 									? sentSessionAggregates
 									: {},
 							requested,
-							withheldIds,
 						});
 						const sessionAggregates = Object.fromEntries(sessionAccumulators);
 						const sessionsSince = readSince("sessions");

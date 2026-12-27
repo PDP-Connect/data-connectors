@@ -3429,40 +3429,168 @@ test("a session's summary holds only lines of the folders that are read", async 
 	assert.deepEqual(recordIds(again.records, "messages"), []);
 });
 
-test("a summary that the run limit leaves for later does not name the left-out folder", async () => {
-	const other = "55555555-5555-4555-8555-555555555555";
+test("a summary that the run limit leaves for later does not name the left-out folder, and still comes", async () => {
+	const ids = ["5", "6", "7"].map(
+		(digit) => `${digit.repeat(8)}-5555-4555-8555-555555555555`,
+	);
 	const source = await makeAttachmentSource();
-	for (const [folder, id] of [
-		["-tmp-left-out", "top-1"],
-		["-tmp-read", "top-2"],
-	] as const) {
+	for (const [index, folder] of ["-tmp-left-out", "-tmp-read"].entries()) {
 		await mkdir(join(source.projects, folder), { recursive: true });
-		await writeFile(
-			join(source.projects, folder, `${other}.jsonl`),
-			`${transcriptLine(id, "2026-07-21T00:01:00Z", { sessionId: other })}\n`,
-		);
+		for (const [n, id] of ids.entries())
+			await writeFile(
+				join(source.projects, folder, `${id}.jsonl`),
+				`${transcriptLine(
+					`00000000-0000-4000-8000-0000000003${index}${n}`,
+					"2026-07-21T00:01:00Z",
+					{ sessionId: id },
+				)}\n`,
+			);
 	}
 	const first = await run(source);
-	let state = structuredClone(first.states) as Record<string, SavedMessages>;
-	assert.ok(state.sessions);
-	state.sessions.local_jsonl_cursor_version = 4;
-	const env = {
-		CLAUDE_CODE_PROJECT_EXCLUDE: "left-out",
-		PDPP_CLAUDE_CODE_RUN_LIMIT_BYTES: "1",
-	};
-	const sent: unknown[] = [];
-	for (let sync = 0; sync < 4; sync += 1) {
-		const part = await run({ ...source, env, state });
-		assert.ok(
-			!JSON.stringify(part.messages.filter((m) => m.type !== "STATE")).includes(
-				"left-out",
-			),
+	const older = structuredClone(first.states) as Record<string, SavedMessages>;
+	assert.ok(older.sessions);
+	older.sessions.local_jsonl_cursor_version = 4;
+	const limit = { PDPP_CLAUDE_CODE_RUN_LIMIT_BYTES: "1" };
+	const leaveOut = { ...limit, CLAUDE_CODE_PROJECT_EXCLUDE: "left-out" };
+	// Left out all the time, or taken in again while summaries wait.
+	for (const syncsLeftOut of [8, 1]) {
+		let state: Record<string, unknown> = older;
+		const last = new Map<string, unknown>();
+		for (let sync = 0; sync < 8; sync += 1) {
+			const isLeftOut = sync < syncsLeftOut;
+			const part = await run({
+				...source,
+				env: isLeftOut ? leaveOut : limit,
+				state,
+			});
+			if (isLeftOut)
+				assert.ok(
+					!JSON.stringify(
+						part.messages.filter((m) => m.type !== "STATE"),
+					).includes("left-out"),
+				);
+			for (const id of ids) {
+				const row = sessionRow(part.records, id);
+				if (row) last.set(id, row.message_count);
+			}
+			state = part.states;
+		}
+		const count = syncsLeftOut === 8 ? 1 : 2;
+		assert.deepEqual(
+			ids.map((id) => last.get(id)),
+			[count, count, count],
 		);
-		const row = sessionRow(part.records, other);
-		if (row) sent.push(row.message_count);
-		state = part.states as Record<string, SavedMessages>;
 	}
-	assert.deepEqual(sent, [1]);
+});
+
+test("a question to the person and their answer are in the messages, with or without attachments", async () => {
+	const CARD_IDS = {
+		"ask-1": "00000000-0000-4000-8000-000000000200",
+		chosen: "00000000-0000-4000-8000-000000000201",
+		typed: "00000000-0000-4000-8000-000000000202",
+		"no-answer": "00000000-0000-4000-8000-000000000203",
+		"refused-why": "00000000-0000-4000-8000-000000000204",
+		refused: "00000000-0000-4000-8000-000000000205",
+		"tool-text": "00000000-0000-4000-8000-000000000206",
+	};
+	const questions = [
+		{
+			header: "Name",
+			multiSelect: false,
+			options: [
+				{ description: "Short", label: "Blue" },
+				{ label: "Green", preview: "long preview" },
+			],
+			question: "Which name?",
+		},
+	];
+	const ask = (id: string, minute: number) =>
+		transcriptLine(id, `2026-07-21T01:0${minute}:00Z`, {
+			message: {
+				content: [
+					{
+						id: `call-${minute}`,
+						input: { questions },
+						name: "AskUserQuestion",
+						type: "tool_use",
+					},
+				],
+			},
+			type: "assistant",
+		});
+	const result = (
+		id: string,
+		minute: number,
+		toolUseResult: unknown,
+		block: Record<string, unknown> = {},
+	) =>
+		transcriptLine(id, `2026-07-21T01:0${minute}:30Z`, {
+			message: {
+				content: [
+					{
+						content: "for Claude",
+						tool_use_id: `call-${minute}`,
+						type: "tool_result",
+						...block,
+					},
+				],
+			},
+			toolUseResult,
+		});
+	const refused =
+		"The user doesn't want to proceed with this tool use. The tool use was rejected (eg. if it was a file edit, the new_string was NOT written to the file).";
+	const source = await makeAttachmentSource();
+	await appendFile(
+		source.top,
+		`${[
+			ask(CARD_IDS["ask-1"], 1),
+			result(CARD_IDS.chosen, 1, { answers: { "Which name?": "Blue" }, questions }),
+			result(CARD_IDS.typed, 2, {
+				annotations: { "Which name?": { notes: "but darker" } },
+				answers: { "Which name?": "my own words" },
+				questions,
+			}),
+			result(CARD_IDS["no-answer"], 3, { afkTimeoutMs: 60_000, answers: {}, questions }),
+			result(CARD_IDS.refused, 4, "User rejected tool use", {
+				content: refused,
+				is_error: true,
+			}),
+			result(CARD_IDS["refused-why"], 5, "User rejected tool use", {
+				content: `${refused} To tell you how to proceed, the user said:\nuse the other file`,
+				is_error: true,
+			}),
+			result(CARD_IDS["tool-text"], 6, { stdout: "x" }, { content: "the user said: x" }),
+		].join("\n")}\n`,
+	);
+	const expected = {
+		"ask-1": "Which name?\n- Blue: Short\n- Green",
+		chosen: "Which name?\nAnswer: Blue",
+		"no-answer": null,
+		refused: null,
+		"refused-why": "use the other file",
+		"tool-text": null,
+		typed: "Which name?\nAnswer: my own words\nNote: but darker",
+	};
+	for (const streams of [
+		["messages"],
+		["sessions", "messages", "attachments"],
+	]) {
+		const { records } = await run({ ...source, streams });
+		for (const [name, text] of Object.entries(expected)) {
+			const id = CARD_IDS[name as keyof typeof CARD_IDS];
+			const rows = records.filter(
+				(record) => record.stream === "messages" && record.data.id === id,
+			);
+			assert.equal(rows.length, 1, name);
+			assert.equal(rows[0]?.data.content, text ?? "[tool_result]", name);
+			assert.equal(rows[0]?.data.prose, text, name);
+		}
+		// The tool blocks themselves stay whole.
+		const attachments = records.filter(
+			(record) => record.stream === "attachments",
+		);
+		assert.equal(attachments.length > 0, streams.includes("attachments"));
+	}
 });
 
 test("an attachments-only sync saves its place under its own name, and a later sync of both goes on from it", async () => {

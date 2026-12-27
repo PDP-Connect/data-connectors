@@ -131,6 +131,99 @@ export function extractContent(obj: unknown): string | null {
 	return null;
 }
 
+// ─── Questions to the person ────────────────────────────────────────────
+
+interface AskedQuestion {
+	options?: unknown;
+	question?: unknown;
+}
+
+const listOf = (value: unknown): unknown[] =>
+	Array.isArray(value) ? value : [];
+const isText = (value: unknown): value is string =>
+	typeof value === "string" && value.trim() !== "";
+
+/** The questions Claude asks with this tool call, with the offered choices. */
+function askedText(block: ContentPart): string | null {
+	const { questions } = (block.input ?? {}) as { questions?: unknown };
+	const asked = listOf(questions).flatMap((item) => {
+		const { options, question } = (item ?? {}) as AskedQuestion;
+		if (!isText(question)) return [];
+		const choices = listOf(options).flatMap((option) => {
+			const { description, label } = (option ?? {}) as {
+				description?: unknown;
+				label?: unknown;
+			};
+			if (!isText(label)) return [];
+			return [`- ${label}${isText(description) ? `: ${description}` : ""}`];
+		});
+		return [[question, ...choices].join("\n")];
+	});
+	return asked.join("\n\n") || null;
+}
+
+/** The person's answers, each under its question, with their own words. */
+function answeredText(result: unknown): string | null {
+	const { annotations, answers, questions } = (result ?? {}) as {
+		annotations?: Record<string, { notes?: unknown } | null> | null;
+		answers?: Record<string, unknown> | null;
+		questions?: unknown;
+	};
+	if (!Array.isArray(questions)) return null;
+	const answered = Object.entries(answers ?? {}).flatMap(
+		([question, answer]) => {
+			const notes = annotations?.[question]?.notes;
+			const lines = [
+				...(isText(answer) ? [`Answer: ${answer}`] : []),
+				...(isText(notes) ? [`Note: ${notes}`] : []),
+			];
+			return lines.length > 0 ? [[question, ...lines].join("\n")] : [];
+		},
+	);
+	return answered.join("\n\n") || null;
+}
+
+const REFUSAL_WORDS_RE =
+	/^The user doesn't want to proceed with this tool use\.[^\n]*?the user said:\s*(\S[\s\S]*)$/;
+
+/** What the person wrote when they refused a tool call. */
+function refusalText(
+	block: ContentPart & { is_error?: unknown },
+): string | null {
+	if (block.is_error !== true) return null;
+	return (
+		REFUSAL_WORDS_RE.exec(extractContent(block.content) ?? "")?.[1] ?? null
+	);
+}
+
+/**
+ * Claude Code writes a question to the person as a tool call and their answer
+ * only as its result. Both are part of the conversation, so this gives the line
+ * with their words as text; every other tool block stays as it is.
+ */
+export function withPersonsAnswers(obj: JsonlObject): JsonlObject {
+	const message = obj.message as { content?: unknown } | null | undefined;
+	if (!Array.isArray(message?.content)) return obj;
+	const blocks = message.content as (ContentPart | string | null)[];
+	const results = blocks.filter(
+		(block) => typeof block === "object" && block?.type === "tool_result",
+	);
+	const content = blocks.map((block) => {
+		if (typeof block !== "object" || block === null) return block;
+		let text: string | null = null;
+		if (block.type === "tool_use" && block.name === "AskUserQuestion") {
+			text = askedText(block);
+		} else if (block.type === "tool_result") {
+			// `toolUseResult` belongs to the line, so to its only result.
+			text =
+				(results.length === 1 ? answeredText(obj.toolUseResult) : null) ??
+				refusalText(block);
+		}
+		return text === null ? block : { type: "text", text };
+	});
+	return { ...obj, message: { ...message, content } };
+}
+
 // User-type lines the CLI writes that no person typed.
 const MACHINE_USER_TEXT_RE =
 	/^(?:<(?:task-notification|local-command-stdout|local-command-stderr|command-name|command-message|command-args)>|\[Request interrupted by user(?: for tool use)?\]$)/;

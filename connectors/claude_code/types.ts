@@ -36,6 +36,8 @@ export interface JsonlObject {
 	parentUuid?: string | null;
 	sessionId?: string;
 	timestamp?: string;
+	/** What the tool gave, on the line of its result. */
+	toolUseResult?: unknown;
 	type?: string;
 	userType?: string;
 	uuid?: string;
