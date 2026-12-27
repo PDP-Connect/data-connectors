@@ -44,7 +44,10 @@ function journey() {
 		state = { daily_metrics: cursor };
 		return { cursor, requests, windows: requests.filter(p => p.startsWith("/analyse/dayDetail/query")), messages };
 	};
-	return { set, stored, sync, legacy: () => {
+	const setUnreadable = (day: string) => {
+		data.days.push({ ...template, happenDay: day });
+	};
+	return { set, setUnreadable, stored, sync, legacy: () => {
 		const { last_whole_walk: _last, whole_walk_pending: _pending, ...legacy } = state.daily_metrics as DayCursor;
 		state = { daily_metrics: legacy };
 	}, fail: (value: boolean) => { failHistory = value; } };
@@ -119,4 +122,23 @@ test("a stopped monthly daily history walk retries later and never dates the sto
 	const resumed = await j.sync("2026-12-11");
 	assert.equal(j.stored.get("2026-09-25"), 75);
 	assert.equal(resumed.cursor.last_whole_walk, "2026-12-11");
+});
+
+test("one day COROS never repairs does not end the monthly recheck of all other days", async () => {
+	const j = journey();
+	j.set(20260615, 42);
+	j.setUnreadable("20260902.5");
+	const first = await j.sync("2026-11-10");
+	assert.equal(first.cursor.last_whole_walk, "2026-11-10");
+	assert.deepEqual(first.cursor.history_debt, [{ from: "2026-08-20", to: "2026-09-16" }]);
+	assert.ok(first.messages.some(message => message.type === "SKIP_RESULT"), "the unread day is still said");
+	j.set(20260615, 99);
+	const between = await j.sync("2026-11-20");
+	assert.equal(between.windows.length, 3, "overlap, latest days and the owed window only");
+	assert.equal(j.stored.get("2026-06-15"), 42);
+	const due = await j.sync("2026-12-20");
+	assert.equal(j.stored.get("2026-06-15"), 99);
+	assert.equal(due.cursor.last_whole_walk, "2026-12-20");
+	assert.equal(due.cursor.history_debt?.length, 1, "the unread day is still owed");
+	assert.ok(due.cursor.history_debt.every(({ from, to }) => from <= "2026-09-02" && to >= "2026-09-02"));
 });

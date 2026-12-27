@@ -1194,6 +1194,9 @@ async function collectDays(
 		readTo = window.to;
 		advanced = true;
 	}
+	// An owed window is read again on every run by itself: it must not hold back the date of a
+	// walk that reached every other day, or one row COROS never repairs ends the monthly recheck.
+	const walkCut = failure !== null;
 	if (debt.size > 0 && failure === null) {
 		failure = {
 			ok: false,
@@ -1268,8 +1271,7 @@ async function collectDays(
 				plan.wholeWalk &&
 				historyFrom <= plan.floor &&
 				nextDay >= addDays(plan.to, 1) &&
-				failure === null &&
-				debt.size === 0;
+				!walkCut;
 			const lastWalk = finishedWalk
 				? today
 				: ctx.collectionMode !== "full_refresh"
@@ -1282,7 +1284,7 @@ async function collectDays(
 				next_day: nextDay,
 				...(stream === "daily_metrics" && lastWalk ? { last_whole_walk: lastWalk } : {}),
 				// At the floor the position alone no longer distinguishes an unfinished walk
-				// from a completed legacy one. Keep that distinction until the debts are paid.
+				// from a completed legacy one. Keep that distinction until a run is not cut.
 				...(stream === "daily_metrics" && plan.wholeWalk && !finishedWalk && historyFrom <= plan.floor
 					? { whole_walk_pending: true as const } : {}),
 				...(debt.size > 0 ? { history_debt: [...debt.values()] } : {}),
