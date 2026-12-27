@@ -10,6 +10,7 @@ import {
 	buildSlashCommandRecord,
 	buildUsageRecord,
 	extractContent,
+	withPersonsAnswers,
 	makeEmptySessionAccumulator,
 	mergeSessionObservations,
 	parseCsvEnv,
@@ -132,6 +133,18 @@ test("extractContent: object with nested content recurses", () => {
 
 test("extractContent: object with text string", () => {
 	assert.equal(extractContent({ text: "hi" }), "hi");
+});
+
+test("withPersonsAnswers: answers of another shape keep the mark", () => {
+	const block = { tool_use_id: "call-1", type: "tool_result" };
+	for (const answers of [undefined, null, ["Blue"], "Blue", 7, { "Q?": 7 }]) {
+		const said = withPersonsAnswers({
+			message: { content: [block] },
+			toolUseResult: { answers, questions: [{ question: "Q?" }] },
+			type: "user",
+		});
+		assert.equal(extractContent(said.message), "[tool_result]");
+	}
 });
 
 // ─── parseFrontmatter ────────────────────────────────────────────────────

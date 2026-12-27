@@ -169,7 +169,8 @@ function answeredText(result: unknown): string | null {
 		answers?: Record<string, unknown> | null;
 		questions?: unknown;
 	};
-	if (!Array.isArray(questions)) return null;
+	if (!Array.isArray(questions) || Array.isArray(answers)) return null;
+	if (typeof answers !== "object") return null;
 	const answered = Object.entries(answers ?? {}).flatMap(
 		([question, answer]) => {
 			const notes = annotations?.[question]?.notes;
