@@ -220,3 +220,16 @@ test("a video that never shows a channel or a length is sent in every sync, so a
     }
   }
 });
+
+test("a private video held from an older position stays held after that position forgot it", async () => {
+  const {openVideoMetadataMemory}=await import("./video-metadata-memory.ts");
+  const id="b".repeat(24), key="fictional01|2026-12-20";
+  const gone={...invented,video_title:"Private video",channel_title:null,channel_url:null,duration_text:null,unavailable:true};
+  for(const mode of ["desktop_history","phone_history"] as const) {
+    const first=openVideoMetadataMemory({head_anchor_ids:[key]},mode);
+    assert.equal(first.hold(id,gone,mode==="phone_history"?"fictional01":key),true,mode);
+    const next=openVideoMetadataMemory({head_anchor_ids:["fictional02|2026-12-21"],...first.fields()},mode);
+    assert.equal(next.hold(id,gone,mode==="phone_history"?"fictional01":key),true,mode);
+    assert.equal(next.hold(id,{...invented,video_title:"Back again"},key),false,mode);
+  }
+});

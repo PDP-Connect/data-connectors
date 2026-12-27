@@ -54,8 +54,12 @@ export function openVideoMetadataMemory(
 			if (known.has(id)) return placeholder(video);
 			// An older position proves that the video is stored, not that it had
 			// a channel or a length. Only YouTube's own mark counts there.
-			return video.unavailable === true && (legacyListIds.has(id) ||
+			const held = video.unavailable === true && (legacyListIds.has(id) ||
 				(historyKey !== undefined && legacyHistoryKeys.has(historyKey)));
+			// The older position forgets its few history anchors as new videos
+			// come in; what was held once stays held.
+			if (held && isId(id)) known.add(id);
+			return held;
 		},
 		delivered(id: string, video: BrowserVideo): void {
 			if (isId(id) && !placeholder(video) && video.video_title?.trim()) known.add(id);
