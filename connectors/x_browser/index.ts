@@ -168,8 +168,9 @@ const HEAD_IDS_KEPT = 50;
 
 /** Four consecutive saved positions withstand up to three re-ordered actions. */
 const ACTION_HEAD_OVERLAP = 4;
-/** The same, when some of the saved posts between them are no longer shown. */
-const ACTION_HEAD_IN_ORDER = 8;
+/** The same, when some of the saved posts between them are no longer shown.
+ * Many more, because old posts liked again can stand in this order too. */
+const ACTION_HEAD_IN_ORDER = 20;
 
 /** How far one scroll step moves, in window heights: between these two. */
 const SCROLL_VIEWPORT_SHARE_MIN = 2;

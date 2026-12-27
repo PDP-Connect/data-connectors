@@ -163,7 +163,17 @@ test("a list in which every other saved like is gone still ends soon, and new li
   const second=await walk(pages,first.state,stored);
   assert.deepEqual(second.read,NEW);
   assert.equal(second.end,"reached_known");
-  assert.ok(second.pages<=3);
+  assert.ok(second.pages<=6);
   const third=await walk(pages,second.state,stored);
   assert.deepEqual(third.read,[]);
+});
+
+test("eight old likes liked again in their old order do not hide new likes below them", async()=>{
+  const stored=new Map<string,unknown>();
+  const all=Array.from({length:60},(_,i)=>String(1990000000000003000n+BigInt(i)));
+  const first=await walk([all],{},stored);
+  const again=all.filter((_,i)=>i%2===1&&i>=33&&i<=47);
+  assert.equal(again.length,8);
+  const changed=await walk([[...again,...NEW,...all.filter(id=>!again.includes(id))]],first.state,stored);
+  assert.deepEqual(changed.read,NEW);
 });
