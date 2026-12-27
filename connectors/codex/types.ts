@@ -112,6 +112,14 @@ export interface RolloutFileCursor {
 	size_bytes: number;
 }
 
+/** One question of a `request_user_input` call. */
+export interface AskedQuestion {
+	id: string;
+	isSecret: boolean;
+	options: { description: string; label: string }[];
+	question: string;
+}
+
 export interface OpenCall {
 	id: string;
 	offset: number;
