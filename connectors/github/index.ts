@@ -753,12 +753,12 @@ async function failGithubPagination(
 // a repeated link this is not a fault: the read can go on from its place on
 // a later sync, so no plain skip is sent for it. A plain skip would make
 // the server keep the older position and lose the saved place.
-const githubPageCaps = new WeakSet<Error>();
-
-function githubPageCap(): Error {
-	const error = new Error("github_pagination_cap_exceeded");
-	githubPageCaps.add(error);
-	return error;
+class GithubPageCapError extends Error {
+	readonly pageIndex: number;
+	constructor(pageIndex: number) {
+		super("github_pagination_cap_exceeded");
+		this.pageIndex = pageIndex;
+	}
 }
 
 async function guardGithubPagination(
@@ -769,12 +769,12 @@ async function guardGithubPagination(
 	visitedPaths: Set<string>,
 	deferredCap = false,
 ): Promise<void> {
-	if (pageIndex >= maxGithubListPages) {
-		if (deferredCap) throw githubPageCap();
-		await failGithubPagination(ctx, stream, "page_cap", pageIndex);
-	}
 	if (visitedPaths.has(path)) {
 		await failGithubPagination(ctx, stream, "repeated_next", pageIndex);
+	}
+	if (pageIndex >= maxGithubListPages) {
+		if (deferredCap) throw new GithubPageCapError(pageIndex);
+		await failGithubPagination(ctx, stream, "page_cap", pageIndex);
 	}
 	visitedPaths.add(path);
 }
@@ -2445,14 +2445,21 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 			// place as a rate limit. Without that, a history longer than
 			// the limit fails at the same page on every sync and never
 			// finishes.
-			const atOwnLimit =
-				error instanceof Error && githubPageCaps.has(error);
+			const atOwnLimit = error instanceof GithubPageCapError;
 			// Without anything new, or for a list of changes, the run fails as before.
 			if (
 				(!isRateLimitExhausted(error) && !atOwnLimit) ||
 				left.length === 0 ||
 				!(moved || readNow > 0)
 			) {
+				if (atOwnLimit) {
+					await failGithubPagination(
+						ctx,
+						"pull_requests",
+						"page_cap",
+						error.pageIndex,
+					);
+				}
 				throw error;
 			}
 			await savePrSearchPlace(

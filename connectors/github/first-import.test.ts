@@ -194,6 +194,7 @@ async function sync(
 	state: CollectContext["state"],
 	stored: Map<string, Record<string, unknown>>,
 	stop?: Stop,
+	streams: readonly string[] = STREAMS,
 ): Promise<Synced> {
 	let successes = 0;
 	let fetches = 0;
@@ -251,7 +252,7 @@ async function sync(
 			return Promise.resolve();
 		},
 		requested: new Map(
-			STREAMS.map((name): [string, StreamScope] => [name, { name }]),
+			streams.map((name): [string, StreamScope] => [name, { name }]),
 		),
 		state,
 	};
@@ -287,6 +288,7 @@ interface Imported {
 	duplicates: number;
 	fetches: number;
 	first: Synced;
+	last: Synced;
 	stored: Map<string, Record<string, unknown>>;
 	syncs: number;
 }
@@ -300,32 +302,33 @@ async function firstImport(
 	const stored = new Map<string, Record<string, unknown>>();
 	const first = await sync(t, {}, stored, stop);
 	const goOn = async (
-		state: CollectContext["state"],
+		last: Synced,
 		syncs: number,
 		emitted: number,
 		fetches: number,
 	): Promise<Imported> => {
 		const done =
 			stored.size === EXPECTED_TOTAL &&
-			!JSON.stringify(state).includes("_resume");
+			!JSON.stringify(last.state).includes("_resume");
 		if (done || syncs >= 12) {
 			return {
 				duplicates: emitted - stored.size,
 				fetches,
 				first,
+				last,
 				stored,
 				syncs,
 			};
 		}
-		const next = await sync(t, state, stored);
+		const next = await sync(t, last.state, stored);
 		return goOn(
-			next.state,
+			next,
 			syncs + 1,
 			emitted + next.emitted,
 			fetches + next.fetches,
 		);
 	};
-	return goOn(first.state, 1, first.emitted, first.fetches);
+	return goOn(first, 1, first.emitted, first.fetches);
 }
 
 function assertWhole(imported: Imported, mostSyncs = 6): void {
@@ -408,4 +411,30 @@ test("first import told too many requests finishes by itself", async (t) => {
 	);
 	assertWhole(imported);
 	assert.ok(imported.duplicates <= 250, `${imported.duplicates} read again`);
+});
+
+test("a list of changes that is longer than one sync may read still asks to be tried again", async (t) => {
+	__setMaxGithubListPages(3);
+	t.after(() => __setMaxGithubListPages(200));
+	const complete = (await firstImport(t)).last.state;
+	__setMaxGithubListPages(1);
+	const before = pulls.map((row) => row.updated_at);
+	pulls.forEach((row, i) => {
+		row.updated_at = at(Date.UTC(YEAR + 1, 0, 1), i);
+	});
+	t.after(() => {
+		pulls.forEach((row, i) => {
+			row.updated_at = before[i] ?? row.updated_at;
+		});
+	});
+	const next = await sync(t, complete, new Map(), undefined, [
+		"pull_requests",
+	]);
+	assert.equal(next.threw, true);
+	const said = next.messages.filter(
+		(m) => m.type === "SKIP_RESULT" && m.stream === "pull_requests",
+	);
+	assert.equal(said.length, 1);
+	assert.match(JSON.stringify(said[0]), /github_pagination_cap_exceeded.*"retryable":true/);
+	assert.deepEqual(next.state.pull_requests, complete.pull_requests, "the position stays");
 });
