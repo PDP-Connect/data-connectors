@@ -856,7 +856,8 @@ test("an unfinished turn makes its chat a gap; an unstorable turn is left out, t
 	// The one turn that can never be stored as it is is left out; its chat is
 	// not held as a pending gap forever for it.
 	assert.equal(messagesOf(second).length, 2);
-	assert.equal(messagesOf(third).length, 0);
+	assert.equal(messagesOf(third).length, 2);
+	assert.ok(messagesOf(third).every((record) => record.data.is_final === true));
 	assert.equal(ofType(h.messages, "SKIP_RESULT").length, 0);
 	const coverage = coverageOf(h.messages, "messages");
 	assert.deepEqual(coverage?.hydrated_keys, [first]);

@@ -4181,7 +4181,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.29",
+				"version": "0.1.30",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -12493,7 +12493,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.45",
+				"version": "0.3.46",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -18032,7 +18032,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.44",
+				"version": "0.1.45",
 				"display_name": "iMessage",
 				"brand": {
 					"icon": "icon.svg",
@@ -19470,7 +19470,7 @@
 				},
 				"connector_key": "linkedin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/linkedin",
-				"version": "0.3.63",
+				"version": "0.3.64",
 				"display_name": "LinkedIn",
 				"brand": {
 					"icon": "icon.svg",
@@ -21665,7 +21665,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.43",
+				"version": "0.1.44",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
