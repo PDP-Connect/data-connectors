@@ -44,6 +44,7 @@ import {
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { walkPagesWithCeiling } from "../../packages/polyfill-connectors/src/page-ceiling.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import {
@@ -51,12 +52,12 @@ import {
 	buildOrderRecord,
 	countOrderCardsWithoutOrderId,
 	mergeOrderItems,
+	type OrdersListEnd,
 	parseAmazonProfileDom,
 	parseOrderDate,
 	parseOrderDetailDom,
 	parseOrdersListDom,
 	parseOrdersListEnd,
-	type OrdersListEnd,
 } from "./parsers.ts";
 import { listPageOrderShape, validateRecord } from "./schemas.ts";
 import {
@@ -86,10 +87,51 @@ export interface YearState {
 	 *  year read to the end but not yet complete. Later runs read the year
 	 *  again until none are left. */
 	undated_rows?: number;
+	/** Orders Amazon counts in this year but a list page did not show, in a
+	 *  year read to the end whose short pages are still asked again (see
+	 *  `OrdersStateShape.shortListPages`). */
+	short_pages?: number;
+	/** Orders Amazon counts in this year but never showed, after their page
+	 *  was asked the last time and given up on. The year is left alone
+	 *  with this said, never recorded as if everything had been seen; a
+	 *  full refresh looks again. */
+	short_given_up?: number;
 }
 
 export interface YearsCursor {
 	[year: string]: YearState | undefined;
+}
+
+/**
+ * One list page that showed fewer orders than Amazon's own count says it
+ * holds, kept to be asked again on its own. The walk goes on past it in
+ * the sync that finds it, so the later pages are never held back by it;
+ * later syncs open only this page, at most `SHORT_LIST_PAGE_LIMIT` short
+ * syncs in all, and then it is given up on. `order_ids` are the orders
+ * the page showed: they are how the page is found again, because Amazon
+ * numbers its pages by position and new orders move the places — a page
+ * at the same place showing other orders is another page, and its count
+ * starts again. One entry per year and place, removed when the page
+ * answers in full or is given up on, so the state does not grow.
+ */
+export interface ShortListPage {
+	/** Orders Amazon counts in the year, as its page last stated. */
+	stated_orders: number;
+	/** Orders this page holds that it did not show. */
+	missing: number;
+	/** The order numbers the page showed, in order. */
+	order_ids: string[];
+	/** Short syncs in a row for this page. At the limit it is given up on. */
+	short_syncs: number;
+	/** The startIndex of the page. */
+	start_index: number;
+	/** Cards on the page that could not be read when it was last short. */
+	undated_rows: number;
+	/** The give-up has been said. Kept while the year is still re-read
+	 *  (the current and previous year), so it is not said again for the
+	 *  same page; a full answer or changed content removes it. */
+	told?: true;
+	year: number;
 }
 
 export interface OrdersStateShape {
@@ -125,6 +167,17 @@ export interface OrdersStateShape {
 	 *  record it in `hydratedOrders`, so the next walk does not put the order
 	 *  back on the waiting list. An entry leaves when its detail is read. */
 	waitingOrders?: Record<string, ListPageOrder>;
+	/** How many times an order's detail page was read and showed fewer items
+	 *  than its list card proves, keyed by order id. Absent in a cursor from
+	 *  before this was counted: no short read is remembered. At
+	 *  `SHORT_DETAIL_READ_LIMIT` the page is taken as it is, so one broken
+	 *  page does not cost a request in every sync for ever. */
+	shortDetailReads?: Record<string, number>;
+	/** List pages kept to be asked again, keyed by `year:start_index`
+	 *  (see `ShortListPage`). Absent in a cursor from before this was
+	 *  kept, and in one from the first cut-short patch: no page is kept,
+	 *  and a saved place in `resume` is read as it stands. */
+	shortListPages?: Record<string, ShortListPage>;
 	years?: YearsCursor;
 }
 
@@ -227,6 +280,82 @@ export function readPriorWaitingOrders(
 		if (parsed.success && parsed.data.orderId === id) {
 			out.set(id, parsed.data as ListPageOrder);
 		}
+	}
+	return out;
+}
+
+/** The prior cursor's `shortDetailReads`; a count that is not a positive
+ *  whole number is dropped. */
+export function readPriorShortDetailReads(
+	state: Record<string, unknown>,
+): Map<string, number> {
+	const raw = ((state.orders ?? {}) as Record<string, unknown>)
+		.shortDetailReads;
+	const out = new Map<string, number>();
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		return out;
+	}
+	for (const [id, value] of Object.entries(raw)) {
+		if (typeof value === "number" && Number.isInteger(value) && value > 0) {
+			out.set(id, value);
+		}
+	}
+	return out;
+}
+
+/** The prior cursor's `shortListPages`; an entry that is not a kept page
+ *  as `ShortListPage` describes is dropped, and its page is simply found
+ *  short again when the walk next reads it. */
+export function readPriorShortListPages(
+	state: Record<string, unknown>,
+): Map<string, ShortListPage> {
+	const raw = ((state.orders ?? {}) as Record<string, unknown>).shortListPages;
+	const out = new Map<string, ShortListPage>();
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		return out;
+	}
+	for (const [key, value] of Object.entries(raw)) {
+		if (!value || typeof value !== "object" || Array.isArray(value)) {
+			continue;
+		}
+		const page = value as Record<string, unknown>;
+		const whole = (field: string): number | null =>
+			typeof page[field] === "number" &&
+			Number.isInteger(page[field]) &&
+			(page[field] as number) >= 0
+				? (page[field] as number)
+				: null;
+		const year = whole("year");
+		const startIndex = whole("start_index");
+		const stated = whole("stated_orders");
+		const missing = whole("missing");
+		const shortSyncs = whole("short_syncs");
+		const undated = whole("undated_rows");
+		if (
+			year === null ||
+			startIndex === null ||
+			stated === null ||
+			missing === null ||
+			missing === 0 ||
+			shortSyncs === null ||
+			shortSyncs === 0 ||
+			undated === null ||
+			!Array.isArray(page.order_ids) ||
+			!page.order_ids.every((id) => typeof id === "string") ||
+			key !== `${year}:${startIndex}`
+		) {
+			continue;
+		}
+		out.set(key, {
+			missing,
+			order_ids: page.order_ids as string[],
+			short_syncs: shortSyncs,
+			stated_orders: stated,
+			start_index: startIndex,
+			undated_rows: undated,
+			...(page.told === true ? { told: true as const } : {}),
+			year,
+		});
 	}
 	return out;
 }
@@ -455,7 +584,7 @@ const RETRYABLE_ERROR_RE = /timeout|ECONN|ETIMEDOUT|net::|5\d\d/i;
 const SIGNIN_URL_RE = /\/ap\/(signin|challenge|mfa)/;
 /** Stops part way through the order walk where the orders already read are kept. */
 export const AMAZON_MID_WALK_STOP_RE =
-	/^amazon_(empty_list_page_(source_auth_or_challenge|empty_first_page_without_terminal_signal|empty_later_page_without_end_signal|selector_drift)|list_page_navigation_failed|list_page_read_failed|list_page_readiness_timeout|walk_page_budget|walk_time_budget)$/;
+	/^amazon_(empty_list_page_(source_auth_or_challenge|empty_first_page_without_terminal_signal|empty_later_page_without_end_signal|selector_drift)|list_page_navigation_failed|list_page_no_orders_shown|list_page_read_failed|list_page_readiness_timeout|walk_page_budget|walk_time_budget)$/;
 /** Our own limits: nothing went wrong at Amazon. */
 const AMAZON_OWN_LIMIT_RE = /^amazon_walk_(page|time)_budget$/;
 /** Amazon's own challenge forms: the character image, CVF and puzzle pages. */
@@ -1634,8 +1763,62 @@ export interface EmitDeps {
 	 *  `OrdersStateShape.waitingOrders`); mutated in place like
 	 *  `hydratedOrders`. */
 	waitingOrders?: Map<string, ListPageOrder> | undefined;
+	/** Short detail reads per order (see `OrdersStateShape.shortDetailReads`);
+	 *  mutated in place like `waitingOrders`. */
+	shortDetailReads?: Map<string, number> | undefined;
+	/** List pages kept to be asked again (see
+	 *  `OrdersStateShape.shortListPages`); mutated in place like
+	 *  `shortDetailReads`. `walkOrderYears` seeds it from the prior
+	 *  cursor when the caller did not. */
+	shortListPages?: Map<string, ShortListPage> | undefined;
+	/** Save the position now, because a kept page's count changed: a run
+	 *  stopped after this keeps the count it saved. Set by
+	 *  `walkOrderYears`, which owns the cursor. */
+	persistShortListPages?: (() => Promise<void>) | undefined;
+	/** This run is a full refresh: it looks again at every year, also one
+	 *  given up on, and no kept count carries into it. */
+	fullRefresh?: boolean | undefined;
+	/** The app's own rules for a missing-items notice: see `notedMissing`. */
+	collectionMode?: BrowserCollectContext["collectionMode"] | undefined;
+	replacesLists?: boolean | undefined;
 	wantsItems: boolean;
 	wantsOrders: boolean;
+}
+
+/** Short detail reads of one order before its page is taken as it is. */
+export const SHORT_DETAIL_READ_LIMIT = 3;
+
+/**
+ * Whether a detail page was cut short: it shows fewer items than the list
+ * card proves the order holds. The card proves the ASINs on its item titles
+ * and in its shipments; a detail page that never rendered some of them, or
+ * rendered no item at all for an order whose card shows items, is not the
+ * whole order. A cancelled order's page holds no items on purpose, and a
+ * page with as many items as the card proves (their ASINs unread) is not
+ * called short on a guess.
+ */
+export function detailPageCutShort(
+	listOrder: ListPageOrder,
+	detail: OrderDetail,
+): boolean {
+	if (detail.status_detail === "This order has been cancelled") {
+		return false;
+	}
+	const proven = new Set<string>();
+	for (const item of listOrder.items) {
+		if (item.asin) proven.add(item.asin);
+	}
+	for (const shipment of listOrder.shipments ?? []) {
+		for (const asin of shipment.asins) proven.add(asin);
+	}
+	if (detail.items.length === 0) {
+		return proven.size > 0 || listOrder.items.length > 0;
+	}
+	if (detail.items.length >= proven.size) {
+		return false;
+	}
+	const shown = new Set(detail.items.map((item) => item.asin).filter(Boolean));
+	return [...proven].some((asin) => !shown.has(asin));
 }
 
 /** Emit the order record + per-item records for a single list-page order.
@@ -1745,7 +1928,25 @@ export async function emitOrderAndItems(
 				orderDate,
 				deps.emittedAt,
 			);
-			if (allEmitted && deps.wantsItems) {
+			// A detail page cut short is not recorded as read in full: what it
+			// showed is stored above, the order stays waiting, and a later sync
+			// reads the page again — a limited number of times, after which
+			// the page is taken as it is.
+			const cutShort = deps.wantsItems && detailPageCutShort(listOrder, detail);
+			const shortReads = cutShort
+				? (deps.shortDetailReads?.get(listOrder.orderId) ?? 0) + 1
+				: 0;
+			if (cutShort && shortReads < SHORT_DETAIL_READ_LIMIT) {
+				deps.shortDetailReads ??= new Map();
+				deps.shortDetailReads.set(listOrder.orderId, shortReads);
+				deps.waitingOrders?.set(listOrder.orderId, listOrder);
+				itemsAccepted = false;
+				allEmitted = false;
+				connectorDiagnostic("amazon", "detail_page_cut_short", {
+					short_reads: shortReads,
+				});
+			} else if (allEmitted && deps.wantsItems) {
+				deps.shortDetailReads?.delete(listOrder.orderId);
 				deps.waitingOrders?.delete(listOrder.orderId);
 				deps.hydratedOrders?.set(
 					listOrder.orderId,
@@ -1753,6 +1954,7 @@ export async function emitOrderAndItems(
 				);
 				deps.enrichedOrders?.delete(listOrder.orderId);
 			} else if (orderEmitted) {
+				if (cutShort) deps.shortDetailReads?.delete(listOrder.orderId);
 				deps.enrichedOrders?.set(listOrder.orderId, listFingerprint);
 			}
 		}
@@ -1823,6 +2025,143 @@ export interface ListPageRead extends OrdersListEnd {
 	orders: ListPageOrder[];
 	/** Order cards on the page that gave no usable order. */
 	unreadableCards: number;
+	/** Amazon's own count says this page holds more orders than it showed,
+	 *  even after waiting and reading it once more. The orders shown are
+	 *  stored, the walk goes on past it, and the page is kept to be asked
+	 *  again on its own (see `ShortListPage`). */
+	cutShort?: boolean;
+}
+
+/**
+ * Whether a list page shows fewer order cards than Amazon's own count
+ * above the list says this page holds. Cards that cannot be read count:
+ * they were shown. A year that really has fewer orders says so in that
+ * count, and a last page that is not full holds only the remainder, so
+ * neither is cut short. Without Amazon's count nothing is claimed.
+ */
+export function listPageCutShort(
+	read: ListPageRead,
+	startIndex: number,
+): boolean {
+	if (read.statedOrders === null || read.statedOrders <= startIndex) {
+		return false;
+	}
+	const expected = Math.min(START_INDEX_STEP, read.statedOrders - startIndex);
+	return read.orders.length + read.unreadableCards < expected;
+}
+
+/** Short syncs of one list page before it is taken as it is. */
+export const SHORT_LIST_PAGE_LIMIT = 3;
+
+export function shortListPageKey(year: number, startIndex: number): string {
+	return `${year}:${startIndex}`;
+}
+
+/**
+ * Take one list page's answer into the kept pages. A page found short is
+ * kept, or counted one short sync more when it is the same page as last
+ * time: same stated count and the same orders shown, in the same order.
+ * Other orders at the same place are another page — new orders move the
+ * places — so its count starts again and the old entry is replaced, not
+ * added to. A page that answers in full, with every order on it taken,
+ * clears what was kept for its place. A page already given up on and
+ * said is left as it is while it stays the same, so the give-up is not
+ * said again. Returns whether the kept pages changed, so the caller can
+ * save the position at once. Only a page that was read and showed orders
+ * reaches here: a refused page, or one with no list at all, is not a
+ * short sync and does not count.
+ */
+export function noteShortListPage(
+	deps: EmitDeps,
+	year: number,
+	startIndex: number,
+	read: ListPageRead,
+	undatedRows: number,
+	processedAll: boolean,
+	countThisSync: boolean,
+): boolean {
+	deps.shortListPages ??= new Map();
+	const key = shortListPageKey(year, startIndex);
+	const prior = deps.shortListPages.get(key);
+	if (!read.cutShort) {
+		if (prior && processedAll && read.statedOrders !== null) {
+			deps.shortListPages.delete(key);
+			return true;
+		}
+		return false;
+	}
+	const stated = read.statedOrders ?? prior?.stated_orders ?? 0;
+	const shownIds = read.orders.map((order) => order.orderId);
+	const samePage =
+		prior !== undefined &&
+		prior.stated_orders === stated &&
+		prior.order_ids.length === shownIds.length &&
+		prior.order_ids.every((id, index) => id === shownIds[index]);
+	if (samePage && prior.short_syncs >= SHORT_LIST_PAGE_LIMIT) {
+		return false;
+	}
+	if (!countThisSync && samePage) {
+		return false;
+	}
+	const expected = Math.min(START_INDEX_STEP, stated - startIndex);
+	deps.shortListPages.set(key, {
+		missing: Math.max(1, expected - read.orders.length - read.unreadableCards),
+		order_ids: shownIds,
+		short_syncs: samePage ? prior.short_syncs + 1 : 1,
+		stated_orders: stated,
+		start_index: startIndex,
+		undated_rows: undatedRows,
+		year,
+	});
+	connectorDiagnostic("amazon", "list_page_cut_short", {
+		missing: expected - read.orders.length - read.unreadableCards,
+		short_syncs: samePage ? prior.short_syncs + 1 : 1,
+		start_index: startIndex,
+		year,
+	});
+	return true;
+}
+
+/** What a year's kept pages still owe, and what was given up on. */
+export interface ShortPageTotals {
+	/** Missing orders on pages still asked again. */
+	pendingMissing: number;
+	/** Pages still asked again. */
+	pendingPages: number;
+	/** Missing orders given up on and not yet said. */
+	givenUpMissing: number;
+	/** Missing orders given up on in all, said or not. */
+	givenUpTotal: number;
+	/** Amazon's stated count for the year, from a kept page. */
+	statedOrders: number | null;
+}
+
+export function shortPageTotals(
+	pages: ReadonlyMap<string, ShortListPage> | undefined,
+	year: number,
+): ShortPageTotals {
+	const totals: ShortPageTotals = {
+		givenUpMissing: 0,
+		givenUpTotal: 0,
+		pendingMissing: 0,
+		pendingPages: 0,
+		statedOrders: null,
+	};
+	for (const page of pages?.values() ?? []) {
+		if (page.year !== year) continue;
+		totals.statedOrders = Math.max(
+			totals.statedOrders ?? 0,
+			page.stated_orders,
+		);
+		if (page.short_syncs >= SHORT_LIST_PAGE_LIMIT) {
+			totals.givenUpTotal += page.missing;
+			if (!page.told) totals.givenUpMissing += page.missing;
+		} else {
+			totals.pendingMissing += page.missing;
+			totals.pendingPages += 1;
+		}
+	}
+	return totals;
 }
 
 /**
@@ -2245,6 +2584,24 @@ export async function scrapeListPage(
 		list.orders.length === 0 && list.unreadableCards === 0;
 
 	let read = await readOrders();
+	if (!hasNoOrders(read) && listPageCutShort(read, startIndex)) {
+		// The header rendered before every card did: wait for the last card
+		// Amazon's count promises on this page, then read the page once more.
+		const expected = Math.min(
+			START_INDEX_STEP,
+			(read.statedOrders ?? startIndex) - startIndex,
+		);
+		const cards = page.locator(LIST_PAGE_ORDER_SELECTOR);
+		const lastCard =
+			typeof cards.nth === "function" ? cards.nth(expected - 1) : cards.first();
+		await lastCard
+			.waitFor({ state: "attached", timeout: LIST_PAGE_WAIT_MS })
+			.catch(() => undefined);
+		read = await readOrders();
+		if (listPageCutShort(read, startIndex)) {
+			read = { ...read, cutShort: true };
+		}
+	}
 	if (hasNoOrders(read) && !(await endsHere(false))) {
 		// Amazon can show the top of the page first: give the orders time.
 		await page
@@ -2506,7 +2863,16 @@ export async function processResolvedListOrder(
 	{ detail, detailGapReason, detailFailureKind }: ListOrderDetailResolution,
 ): Promise<boolean> {
 	const outcome = classifyDetailOutcome(deps.skipDetail, detail);
-	if (deps.orderItemsCoverage && outcome === "gap") {
+	// A detail page cut short, still under its read limit, is a gap like a
+	// page that could not be read: a later sync reads it again.
+	const cutShortGap =
+		outcome === "hydrated" &&
+		deps.wantsItems &&
+		detail !== null &&
+		detailPageCutShort(listOrder, detail) &&
+		(deps.shortDetailReads?.get(listOrder.orderId) ?? 0) + 1 <
+			SHORT_DETAIL_READ_LIMIT;
+	if (deps.orderItemsCoverage && (outcome === "gap" || cutShortGap)) {
 		await deps.emit(
 			buildOrderDetailGap(
 				listOrder.orderId,
@@ -2528,6 +2894,10 @@ export async function processResolvedListOrder(
 
 interface YearRunResult {
 	orderCount: number;
+	/** Amazon's stated count for the year, when a page stated it. */
+	statedOrders: number | null;
+	/** What the year's kept short pages still owe (see `shortPageTotals`). */
+	short: ShortPageTotals;
 	/** True when the year's walk stopped at `PAGE_LIMIT` with orders still
 	 *  arriving, rather than because the year ran out of pages. */
 	truncated: boolean;
@@ -2547,6 +2917,16 @@ interface YearCompletionArgs {
 	unparseableDateCount: number;
 	year: number;
 	yearOrderCount: number;
+	/** What the year's kept short pages still owe. Absent: none. */
+	short?: ShortPageTotals;
+	/** The kept pages themselves, so a give-up can be marked said, and a
+	 *  closed year's given-up pages removed once the year is left alone. */
+	shortListPages?: Map<string, ShortListPage>;
+	/** Where a missing-orders notice goes, in the app's own form. Absent:
+	 *  the sentence goes out as progress, as the unreadable-rows one does. */
+	emit?: EmitFn;
+	collectionMode?: BrowserCollectContext["collectionMode"] | undefined;
+	replacesLists?: boolean | undefined;
 }
 
 /**
@@ -2558,10 +2938,15 @@ function isYearClosed(year: number, emittedAt: string): boolean {
 }
 
 export async function applyYearCompletionState({
+	collectionMode,
+	emit,
 	emittedAt,
 	newYearsState,
 	prior,
 	progress,
+	replacesLists,
+	short,
+	shortListPages,
 	truncated,
 	unparseableDateCount,
 	year,
@@ -2589,22 +2974,90 @@ export async function applyYearCompletionState({
 		);
 		return;
 	}
+	const pendingMissing = short?.pendingMissing ?? 0;
+	const givenUpMissing = short?.givenUpMissing ?? 0;
+	const givenUpTotal = short?.givenUpTotal ?? 0;
+	const stated = short?.statedOrders ?? null;
+	// A missing-orders sentence in the form the app keeps the position
+	// beside: the missing page is named in the saved state and asked
+	// again on its own, so the position may move on past it. Without an
+	// emit to send it through, it goes out as progress.
+	const sayMissing = async (
+		message: string,
+		missing: number,
+	): Promise<void> => {
+		if (!emit || stated === null) {
+			await progress(message, { stream: "orders" });
+			return;
+		}
+		for (const notice of notedMissing({
+			ctx: { collectionMode, replacesLists },
+			considered: stated,
+			covered: Math.max(0, stated - missing - unparseableDateCount),
+			message,
+			notedInState: true,
+			reason: "amazon_short_page_deferred",
+			stream: "orders",
+		})) {
+			await emit(notice);
+		}
+	};
+	// Given up on in this sync, or in a sync that stopped before it could
+	// be said: said once, in plain words, with how many orders Amazon
+	// counted but did not show and how many could be saved. The pages are
+	// marked said, so no later sync says it again for the same page.
+	if (givenUpMissing > 0 && stated !== null) {
+		const saved = Math.max(
+			0,
+			stated - pendingMissing - givenUpTotal - unparseableDateCount,
+		);
+		await sayMissing(
+			`Amazon counts ${stated} orders in ${year} but did not show ${givenUpTotal} of them, so only ${saved} could be saved.`,
+			pendingMissing + givenUpTotal,
+		);
+		for (const page of shortListPages?.values() ?? []) {
+			if (
+				page.year === year &&
+				page.short_syncs >= SHORT_LIST_PAGE_LIMIT &&
+				!page.told
+			) {
+				page.told = true;
+			}
+		}
+	}
 	// Year completion state with freeze-once-stable policy. If required
 	// list rows were dropped, do not advance `last_scraped`: the next run
 	// must be allowed to retry the year after a parser fix instead of
-	// treating the year as complete forever.
-	if (unparseableDateCount === 0) {
+	// treating the year as complete forever. A short page still asked
+	// again holds the year open the same way, and only that page is
+	// opened next time.
+	if (unparseableDateCount === 0 && pendingMissing === 0) {
 		const stableCount =
 			prior !== undefined && prior.order_count === yearOrderCount;
+		const closed = isYearClosed(year, emittedAt);
 		newYearsState[String(year)] = {
 			order_count: yearOrderCount,
-			frozen: isYearClosed(year, emittedAt) && stableCount,
+			// A year given up on is left alone once closed: its page was
+			// asked the last time, and the missing orders were said.
+			frozen: closed && (stableCount || givenUpTotal > 0),
 			last_scraped: emittedAt,
+			...(givenUpTotal > 0 ? { short_given_up: givenUpTotal } : {}),
 		};
+		if (closed && givenUpTotal > 0) {
+			// The year state now carries the missing count; the kept
+			// pages themselves are not needed to ask or say anything
+			// again, so they do not stay in the state.
+			for (const [key, page] of shortListPages ?? []) {
+				if (page.year === year && page.short_syncs >= SHORT_LIST_PAGE_LIMIT) {
+					shortListPages?.delete(key);
+				}
+			}
+		}
 	} else {
 		connectorDiagnostic("amazon", "year_cursor_not_advanced", {
 			year,
-			reason: "unparseable_order_rows",
+			reason: pendingMissing > 0 ? "short_list_page" : "unparseable_order_rows",
+			short_missing: pendingMissing,
 			unparseable_rows: unparseableDateCount,
 		});
 		// Remember that every page was read, so that reading this year again
@@ -2616,14 +3069,28 @@ export async function applyYearCompletionState({
 			frozen: false,
 			last_scraped: "",
 			tried_at: emittedAt,
-			undated_rows: unparseableDateCount,
+			...(unparseableDateCount > 0
+				? { undated_rows: unparseableDateCount }
+				: {}),
+			...(pendingMissing > 0 ? { short_pages: pendingMissing } : {}),
+			...(givenUpTotal > 0 ? { short_given_up: givenUpTotal } : {}),
 		};
-		await progress(
-			`Amazon year ${year}: ${unparseableDateCount} ${
-				unparseableDateCount === 1 ? "order" : "orders"
-			} could not be read; we will retry this year next run`,
-			{ stream: "orders" },
-		);
+		if (unparseableDateCount > 0) {
+			await progress(
+				`Amazon year ${year}: ${unparseableDateCount} ${
+					unparseableDateCount === 1 ? "order" : "orders"
+				} could not be read; we will retry this year next run`,
+				{ stream: "orders" },
+			);
+		}
+		if (pendingMissing > 0) {
+			await sayMissing(
+				`Amazon showed fewer of your ${year} orders than it says there are, so the next sync reads ${
+					(short?.pendingPages ?? 1) > 1 ? "those pages" : "that page"
+				} again.`,
+				pendingMissing + givenUpTotal,
+			);
+		}
 	}
 }
 
@@ -2639,6 +3106,7 @@ function buildAmazonOrdersStateCursor(
 	hydratedOrders: ReadonlyMap<string, string>,
 	enrichedOrders: ReadonlyMap<string, string>,
 	waitingOrders: ReadonlyMap<string, ListPageOrder>,
+	shortDetailReads?: ReadonlyMap<string, number>,
 ): OrdersStateShape {
 	const cursor: OrdersStateShape = {
 		item_price_epoch: ITEM_PRICE_EPOCH,
@@ -2646,6 +3114,9 @@ function buildAmazonOrdersStateCursor(
 	};
 	if (walked.resume && Object.keys(walked.resume).length > 0) {
 		cursor.resume = walked.resume;
+	}
+	if (walked.shortListPages && Object.keys(walked.shortListPages).length > 0) {
+		cursor.shortListPages = walked.shortListPages;
 	}
 	if (ordersFingerprintCursor && ordersFingerprintCursor.size() > 0) {
 		cursor.fingerprints = ordersFingerprintCursor.toState();
@@ -2658,6 +3129,9 @@ function buildAmazonOrdersStateCursor(
 	}
 	if (waitingOrders.size > 0) {
 		cursor.waitingOrders = Object.fromEntries(waitingOrders);
+	}
+	if (shortDetailReads && shortDetailReads.size > 0) {
+		cursor.shortDetailReads = Object.fromEntries(shortDetailReads);
 	}
 	return cursor;
 }
@@ -2674,11 +3148,13 @@ export function buildRecoveryOrdersStateCursor(
 		| "enrichedOrders"
 		| "hydratedOrders"
 		| "ordersFingerprintCursor"
+		| "shortDetailReads"
 		| "waitingOrders"
 	>,
 ): OrdersStateShape {
 	const {
 		enrichedOrders: _priorEnriched,
+		shortDetailReads: _priorShortDetailReads,
 		waitingOrders: _priorWaiting,
 		...rest
 	} = prior;
@@ -2686,6 +3162,7 @@ export function buildRecoveryOrdersStateCursor(
 		enrichedOrders,
 		hydratedOrders,
 		ordersFingerprintCursor,
+		shortDetailReads,
 		waitingOrders,
 	} = orderDeps;
 	return {
@@ -2701,6 +3178,9 @@ export function buildRecoveryOrdersStateCursor(
 			: {}),
 		...(waitingOrders?.size
 			? { waitingOrders: Object.fromEntries(waitingOrders) }
+			: {}),
+		...(shortDetailReads?.size
+			? { shortDetailReads: Object.fromEntries(shortDetailReads) }
 			: {}),
 	};
 }
@@ -2743,12 +3223,216 @@ export function priorOrdersEvidenceForYear(
 	return { hasPriorOrders: (yearsState[String(year)]?.order_count ?? 0) > 0 };
 }
 
+/** Store the orders one list page showed; returns how many could not be
+ *  read for their date. Unreadable cards are counted by the caller. */
+async function processListedOrders(
+	page: Page,
+	deps: EmitDeps,
+	flags: RunFlags,
+	year: number,
+	orders: ListPageOrder[],
+	pageNumber: number,
+	pace: (ms: number) => Promise<void>,
+): Promise<number> {
+	let undatedRows = 0;
+	await deps.progress(
+		`Amazon year ${year}: page ${pageNumber} found ${orders.length} orders`,
+		{ stream: "orders" },
+	);
+	for (const [index, order] of orders.entries()) {
+		await deps.progress(
+			`Amazon year ${year}: processing order ${index + 1}/${orders.length} on page ${pageNumber}`,
+			{ stream: "orders" },
+		);
+		const detailAttemptsBefore = flags.detailAttempts;
+		const processed = await processListOrder(page, deps, flags, order);
+		// Pace the order-detail pages: back to back they read as a bot, and
+		// live runs were stopped by Amazon after about 32 of them in 2 minutes.
+		if (flags.detailAttempts > detailAttemptsBefore) {
+			await pace(detailPaceMs());
+		}
+		if (processed) {
+			flags.ordersRead = (flags.ordersRead ?? 0) + 1;
+		} else {
+			undatedRows += 1;
+		}
+	}
+	return undatedRows;
+}
+
+/** Open one list page within the run's page and time limits. */
+async function openListPage(
+	page: Page,
+	deps: EmitDeps,
+	flags: RunFlags,
+	year: number,
+	startIndex: number,
+	priorOrdersEvidence: PriorOrdersEvidence,
+): Promise<ListPageRead> {
+	if (walkPagesSpent(flags)) {
+		throw new Error("amazon_walk_page_budget");
+	}
+	if (walkTimeSpent(flags)) {
+		throw new Error("amazon_walk_time_budget");
+	}
+	flags.listPagesRead = (flags.listPagesRead ?? 0) + 1;
+	const pageNumber = startIndex / START_INDEX_STEP + 1;
+	await deps.progress(`Amazon year ${year}: scanning page ${pageNumber}`, {
+		stream: "orders",
+	});
+	const listed = await scrapeListPage(
+		page,
+		deps.capture,
+		year,
+		startIndex,
+		deps.emit,
+		priorOrdersEvidence,
+		deps.store,
+	);
+	if (
+		listed.orders.length === 0 &&
+		listed.unreadableCards >= START_INDEX_STEP &&
+		!flags.ordersRead
+	) {
+		// A full page of orders and not one readable, before any was read:
+		// Amazon changed the page, it is not one odd order.
+		throw new Error("amazon_empty_list_page_selector_drift");
+	}
+	if (
+		listed.cutShort &&
+		listed.orders.length === 0 &&
+		listed.unreadableCards === 0
+	) {
+		// No list at all on a page Amazon counts orders on. That is not a
+		// short page and does not count as one: the walk stops here and a
+		// later sync reads the page again.
+		throw new Error("amazon_list_page_no_orders_shown");
+	}
+	return listed;
+}
+
+/**
+ * Ask only the kept short pages of a year again. Every other page of the
+ * year was read to its end by an earlier sync and its orders are stored,
+ * so this costs one page per kept page, however long the year is. A page
+ * already given up on is not opened again; it only waits to be said.
+ */
+async function runYearShortPages(
+	page: Page,
+	deps: EmitDeps,
+	flags: RunFlags,
+	year: number,
+	priorOrdersEvidence: PriorOrdersEvidence,
+	priorOrderCount: number,
+	pace: (ms: number) => Promise<void>,
+	countedThisSync: Set<string>,
+): Promise<YearRunResult> {
+	const kept = [...(deps.shortListPages?.values() ?? [])]
+		.filter((keptPage) => keptPage.year === year)
+		.sort((a, b) => a.start_index - b.start_index);
+	let statedOrders: number | null = null;
+	let undatedRows = 0;
+	for (const keptPage of kept) {
+		statedOrders = Math.max(statedOrders ?? 0, keptPage.stated_orders);
+		if (keptPage.short_syncs >= SHORT_LIST_PAGE_LIMIT) continue;
+		flags.walkPosition = {
+			year,
+			resume: {
+				last_order_ids: keptPage.order_ids,
+				orders_seen: priorOrderCount,
+				start_index: keptPage.start_index,
+				undated_rows: 0,
+			},
+		};
+		const listed = await openListPage(
+			page,
+			deps,
+			flags,
+			year,
+			keptPage.start_index,
+			priorOrdersEvidence,
+		);
+		if (listed.statedOrders !== null) {
+			statedOrders = listed.statedOrders;
+		}
+		for (let i = 0; i < listed.unreadableCards; i += 1) {
+			recordUnreadOrder(deps, "");
+		}
+		const pageUndated =
+			listed.unreadableCards +
+			(await processListedOrders(
+				page,
+				deps,
+				flags,
+				year,
+				listed.orders,
+				keptPage.start_index / START_INDEX_STEP + 1,
+				pace,
+			));
+		// Only what this page could not read before counts again: the rest
+		// was counted when the page was first kept.
+		undatedRows += Math.max(0, pageUndated - keptPage.undated_rows);
+		if (
+			noteShortListPage(
+				deps,
+				year,
+				keptPage.start_index,
+				listed,
+				pageUndated,
+				true,
+				!countedThisSync.has(shortListPageKey(year, keptPage.start_index)),
+			)
+		) {
+			countedThisSync.add(shortListPageKey(year, keptPage.start_index));
+			await deps.persistShortListPages?.();
+		}
+		await pace(POLITE_DELAY_MS);
+		if (
+			listed.statedOrders !== null &&
+			listed.statedOrders > keptPage.stated_orders
+		) {
+			// Amazon counts more orders in this closed year than when the
+			// page was kept: orders came back somewhere in the year, not
+			// only on this page, so the year is read to its end again
+			// rather than recorded from the kept page alone.
+			return runYear(
+				page,
+				deps,
+				flags,
+				year,
+				priorOrdersEvidence,
+				undefined,
+				pace,
+				{
+					countedShortPages: countedThisSync,
+				},
+			);
+		}
+	}
+	const short = shortPageTotals(deps.shortListPages, year);
+	if (short.statedOrders !== null) statedOrders = short.statedOrders;
+	return {
+		// What Amazon counts, less what its pages still do not show: the
+		// orders of this year that are stored, unreadable cards included
+		// in the count as they are in a full walk.
+		orderCount:
+			statedOrders === null
+				? priorOrderCount
+				: Math.max(0, statedOrders - short.pendingMissing - short.givenUpTotal),
+		short,
+		statedOrders,
+		truncated: false,
+		unparseableDateCount: undatedRows,
+	};
+}
+
 /**
  * Scrape every list page for one year and emit records. Returns both the total
  * order count seen for the year (used for freeze-once-stable policy) and the
  * count of orders we could not emit because their card or date was unreadable.
  * With `resumeFrom`, the walk continues after the orders that earlier runs
- * read, and both counts include those.
+ * read, and both counts include those. With `retryShortPages`, only the
+ * year's kept short pages are opened (see `runYearShortPages`).
  */
 export async function runYear(
 	page: Page,
@@ -2758,7 +3442,24 @@ export async function runYear(
 	priorOrdersEvidence: PriorOrdersEvidence = { hasPriorOrders: false },
 	resumeFrom?: YearResume,
 	pace: (ms: number) => Promise<void> = politeDelay,
+	options: {
+		countedShortPages?: Set<string>;
+		priorOrderCount?: number;
+		retryShortPages?: boolean;
+	} = {},
 ): Promise<YearRunResult> {
+	if (options.retryShortPages) {
+		return runYearShortPages(
+			page,
+			deps,
+			flags,
+			year,
+			priorOrdersEvidence,
+			options.priorOrderCount ?? 0,
+			pace,
+			options.countedShortPages ?? new Set(),
+		);
+	}
 	let position: YearResume = resumeFrom ?? {
 		last_order_ids: [],
 		orders_seen: 0,
@@ -2769,6 +3470,10 @@ export async function runYear(
 	let findPlace =
 		position.start_index > 0 && position.last_order_ids.length > 0;
 	let pageBefore: OrdersListEnd | undefined;
+	let statedOrders: number | null = null;
+	// A page is counted short at most once in one sync, however often the
+	// walk opens it while finding its place or starting the year again.
+	const countedThisSync = options.countedShortPages ?? new Set<string>();
 	const walk = await walkPagesWithCeiling({
 		maxPages: PAGE_LIMIT,
 		fetchPage: async () => {
@@ -2776,54 +3481,52 @@ export async function runYear(
 				position.start_index - (findPlace ? START_INDEX_STEP : 0);
 			// Where a stop before this page leaves the year (see walkOrderYears).
 			flags.walkPosition = { year, resume: position };
-			if (walkPagesSpent(flags)) {
-				throw new Error("amazon_walk_page_budget");
-			}
-			if (walkTimeSpent(flags)) {
-				throw new Error("amazon_walk_time_budget");
-			}
-			flags.listPagesRead = (flags.listPagesRead ?? 0) + 1;
-			const pageNumber = startIndex / START_INDEX_STEP + 1;
-			await deps.progress(`Amazon year ${year}: scanning page ${pageNumber}`, {
-				stream: "orders",
+			const listed = await openListPage(page, deps, flags, year, startIndex, {
+				...priorOrdersEvidence,
+				listEndSeen:
+					pageBefore !== undefined &&
+					(pageBefore.isLastPage ||
+						(pageBefore.statedOrders !== null &&
+							position.orders_seen >= pageBefore.statedOrders)),
 			});
-			const listed = await scrapeListPage(
-				page,
-				deps.capture,
-				year,
-				startIndex,
-				deps.emit,
-				{
-					...priorOrdersEvidence,
-					listEndSeen:
-						pageBefore !== undefined &&
-						(pageBefore.isLastPage ||
-							(pageBefore.statedOrders !== null &&
-								position.orders_seen >= pageBefore.statedOrders)),
-				},
-				deps.store,
-			);
 			pageBefore = listed;
-			if (
-				listed.orders.length === 0 &&
-				listed.unreadableCards >= START_INDEX_STEP &&
-				!flags.ordersRead
-			) {
-				// A full page of orders and not one readable, before any was read:
-				// Amazon changed the page, it is not one odd order.
-				throw new Error("amazon_empty_list_page_selector_drift");
+			if (listed.statedOrders !== null) {
+				statedOrders = listed.statedOrders;
 			}
+			const pageNumber = startIndex / START_INDEX_STEP + 1;
 			const { unreadableCards } = listed;
 			let orders = listed.orders;
 			let ordersSeen = position.orders_seen + orders.length + unreadableCards;
+			// Whether every order the page showed is taken below. A page
+			// opened only to find the place takes some of them, so a full
+			// answer there does not clear a kept page: the orders it never
+			// showed may stand before the place.
+			let processedAll = true;
 			if (findPlace) {
 				findPlace = false;
+				processedAll = false;
 				const readBefore = new Set(position.last_order_ids);
 				const lastRead = orders.findLastIndex((o) => readBefore.has(o.orderId));
 				if (!isYearClosed(year, deps.emittedAt)) {
 					// New orders move this year's list on. Later runs read it from the
 					// top again (walkOrderYears), so it never has to start over here.
-					if (lastRead < 0) return true;
+					if (lastRead < 0) {
+						if (
+							noteShortListPage(
+								deps,
+								year,
+								startIndex,
+								listed,
+								unreadableCards,
+								false,
+								!countedThisSync.has(shortListPageKey(year, startIndex)),
+							)
+						) {
+							countedThisSync.add(shortListPageKey(year, startIndex));
+							await deps.persistShortListPages?.();
+						}
+						return true;
+					}
 				} else if (
 					lastRead < 0 ||
 					orders[lastRead]?.orderId !== position.last_order_ids.at(-1)
@@ -2844,7 +3547,24 @@ export async function runYear(
 					lastRead === orders.length - 1 &&
 					position.last_order_ids.every((id) => onPage.has(id))
 				) {
-					return true; // Nothing moved.
+					// Nothing moved. The page was still read, so a short
+					// answer counts and a full one does not clear a kept
+					// page whose missing orders stand before the place.
+					if (
+						noteShortListPage(
+							deps,
+							year,
+							startIndex,
+							listed,
+							unreadableCards,
+							false,
+							!countedThisSync.has(shortListPageKey(year, startIndex)),
+						)
+					) {
+						countedThisSync.add(shortListPageKey(year, startIndex));
+						await deps.persistShortListPages?.();
+					}
+					return true;
 				}
 				// What follows moved up from the next page. As many orders left the
 				// pages before, so the number seen stays the same.
@@ -2858,37 +3578,42 @@ export async function runYear(
 				);
 				return false;
 			}
-			let undatedRows = position.undated_rows + unreadableCards;
 			for (let i = 0; i < unreadableCards; i += 1) recordUnreadOrder(deps, "");
-			await deps.progress(
-				`Amazon year ${year}: page ${pageNumber} found ${orders.length} orders`,
-				{
-					stream: "orders",
-				},
-			);
-			for (const [index, o] of orders.entries()) {
-				await deps.progress(
-					`Amazon year ${year}: processing order ${index + 1}/${orders.length} on page ${pageNumber}`,
-					{ stream: "orders" },
-				);
-				const detailAttemptsBefore = flags.detailAttempts;
-				const processed = await processListOrder(page, deps, flags, o);
-				// Pace the order-detail pages: back to back they read as a bot, and
-				// live runs were stopped by Amazon after about 32 of them in 2 minutes.
-				if (flags.detailAttempts > detailAttemptsBefore) {
-					await pace(detailPaceMs());
-				}
-				if (processed) {
-					flags.ordersRead = (flags.ordersRead ?? 0) + 1;
-				} else {
-					undatedRows += 1;
-				}
+			const pageUndated =
+				unreadableCards +
+				(await processListedOrders(
+					page,
+					deps,
+					flags,
+					year,
+					orders,
+					pageNumber,
+					pace,
+				));
+			// What the page showed is stored above. A short page is kept to
+			// be asked again on its own and the walk goes on to the later
+			// pages in this same sync, so one bad page delays nothing. The
+			// count is saved at once, so a run stopped after this page
+			// keeps it.
+			if (
+				noteShortListPage(
+					deps,
+					year,
+					startIndex,
+					listed,
+					pageUndated,
+					processedAll,
+					!countedThisSync.has(shortListPageKey(year, startIndex)),
+				)
+			) {
+				countedThisSync.add(shortListPageKey(year, startIndex));
+				await deps.persistShortListPages?.();
 			}
 			position = {
 				last_order_ids: listed.orders.map((o) => o.orderId),
 				orders_seen: ordersSeen,
 				start_index: startIndex + START_INDEX_STEP,
-				undated_rows: undatedRows,
+				undated_rows: position.undated_rows + pageUndated,
 			};
 			await pace(POLITE_DELAY_MS);
 			return true;
@@ -2919,15 +3644,24 @@ export async function runYear(
 			},
 		});
 	}
+	const short = shortPageTotals(deps.shortListPages, year);
 	return {
 		orderCount: position.orders_seen,
+		short: {
+			...short,
+			statedOrders: statedOrders ?? short.statedOrders,
+		},
+		statedOrders,
 		truncated: walk.truncated,
 		unparseableDateCount: position.undated_rows,
 	};
 }
 
 /** The year walk's part of the `orders` STATE cursor. */
-export type YearWalkProgress = Pick<OrdersStateShape, "years" | "resume">;
+export type YearWalkProgress = Pick<
+	OrdersStateShape,
+	"years" | "resume" | "shortListPages"
+>;
 
 /** What `walkOrderYears` leaves for `collect()` to finish the run with. */
 export interface YearWalkResult {
@@ -2955,26 +3689,52 @@ export async function walkOrderYears(
 	pace: (ms: number) => Promise<void> = politeDelay,
 ): Promise<YearWalkResult> {
 	const { emit, emittedAt, progress } = deps;
-	const yearsState = priorState.years ?? {};
+	// A full refresh looks again at every year, also one given up on: no
+	// year mark, saved place or kept count carries into it.
+	const yearsState = deps.fullRefresh ? {} : (priorState.years ?? {});
 	const newYearsState: YearsCursor = { ...yearsState };
 	const newResume = new Map<string, YearResume>(
-		// Without order numbers the year goes on from `start_index` alone.
-		Object.entries(priorState.resume ?? {}).map(([year, saved]) => [
-			year,
-			{ ...saved, last_order_ids: saved.last_order_ids ?? [] },
-		]),
+		deps.fullRefresh
+			? []
+			: // Without order numbers the year goes on from `start_index` alone.
+				Object.entries(priorState.resume ?? {}).map(([year, saved]) => [
+					year,
+					{ ...saved, last_order_ids: saved.last_order_ids ?? [] },
+				]),
 	);
+	deps.shortListPages ??= new Map();
+	if (deps.fullRefresh) {
+		deps.shortListPages.clear();
+	} else if (deps.shortListPages.size === 0 && priorState.shortListPages) {
+		for (const [key, keptPage] of Object.entries(priorState.shortListPages)) {
+			deps.shortListPages.set(key, { ...keptPage });
+		}
+	}
+	const shortListPages = deps.shortListPages;
+	let ordersStateEmitted = false;
 	const buildOrdersStateCursor = (): OrdersStateShape =>
 		buildStateCursor({
 			years: newYearsState,
 			...(newResume.size > 0 ? { resume: Object.fromEntries(newResume) } : {}),
+			...(shortListPages.size > 0
+				? { shortListPages: Object.fromEntries(shortListPages) }
+				: {}),
 		});
+	// A kept page's count is saved the moment it changes, so a run stopped
+	// after that page keeps the count it saved.
+	deps.persistShortListPages = async () => {
+		await emit({
+			type: "STATE",
+			stream: "orders",
+			cursor: buildOrdersStateCursor(),
+		});
+		ordersStateEmitted = true;
+	};
 
 	// Tracks whether the loop below has emitted STATE at least once, so
 	// the trailing fallback emit (below the loop) fires exactly when the
 	// loop emitted nothing — including "every planned year is frozen",
 	// which `years.length === 0` does not cover.
-	let ordersStateEmitted = false;
 	let ordersSeen = 0;
 
 	// An earlier version also froze last year: such a mark counts for nothing.
@@ -2983,26 +3743,38 @@ export async function walkOrderYears(
 	for (const year of years) {
 		if (isFrozen(year)) {
 			connectorDiagnostic("amazon", "year_skipped_frozen", { year });
-			await progress(`Skipping year ${year} (already complete)`);
+			const givenUp = yearsState[String(year)]?.short_given_up;
+			await progress(
+				givenUp
+					? `Skipping year ${year} (Amazon did not show ${givenUp} of its orders)`
+					: `Skipping year ${year} (already complete)`,
+			);
 		}
 	}
 	// Three groups, in this order:
 	//  1. The current and previous year, when some run read them to the end:
-	//     re-read from the top for changes. While another group waits this may
-	//     use only half the page budget; a re-read cut there loses nothing,
-	//     because a run read all of it before.
+	//     re-read from the top for changes. While another group waits this
+	//     may use only half the page budget, and the two years share that
+	//     allowance, so a heavy current year cannot keep last year's changes
+	//     out of every sync: each year gets its share in every sync, newest
+	//     orders first, which is where a December refund shows in January.
+	//     No place is saved for a cut re-read: the list shifts under it as
+	//     new orders arrive, and the next sync reads from the top again.
 	//  2. Years no run has read to the end. Each continues from where the last
 	//     run stopped (`resume`), so each run reads pages no run has read
 	//     before and the walk reaches every older year in time.
-	//  3. Older years read to the end that hold an order no run could read.
-	//     Their other orders are stored, so they come last. One cut by the
-	//     budget continues next run, and the one tried longest ago is next, so
-	//     every one is read to its end again in time, however many there are.
+	//  3. Older years read to the end that hold an order no run could read,
+	//     or a short page still asked again. Their other orders are stored,
+	//     so they come last. A year that only owes a short page opens only
+	//     that page; one that owes an unreadable order is read to its end
+	//     again, and the one tried longest ago is next, so every one is
+	//     read in time, however many there are.
 	const walkable = years.filter((year) => !isFrozen(year));
 	const readToTheEnd = (year: number): boolean =>
 		Boolean(
 			yearsState[String(year)]?.last_scraped ||
-				yearsState[String(year)]?.undated_rows,
+				yearsState[String(year)]?.undated_rows ||
+				yearsState[String(year)]?.short_pages,
 		);
 	const reReads = walkable.filter(
 		(year) => readToTheEnd(year) && !isYearClosed(year, emittedAt),
@@ -3016,9 +3788,12 @@ export async function walkOrderYears(
 		.filter((year) => readToTheEnd(year) && isYearClosed(year, emittedAt))
 		.sort((a, b) => triedAt(a).localeCompare(triedAt(b)));
 	const reReadPageLimit =
-		unread.length + retries.length > 0 && flags.maxListPages !== undefined
-			? Math.floor(flags.maxListPages / 2)
-			: undefined;
+		flags.maxListPages === undefined
+			? undefined
+			: unread.length + retries.length > 0
+				? Math.floor(flags.maxListPages / 2)
+				: flags.maxListPages;
+	let reReadsLeft = reReads.length;
 
 	// False once a year ends early (recognized stop, truncation, a re-read cut
 	// short, a year continued from an earlier run). Coverage below then stays
@@ -3033,13 +3808,42 @@ export async function walkOrderYears(
 		if ((resumeFrom?.start_index ?? 0) > 0) yearSweepFinished = false;
 		const pageBudget = flags.maxListPages;
 		if (reRead && reReadPageLimit !== undefined) {
-			flags.maxListPages = reReadPageLimit;
+			// This year's share of what is left of the re-read allowance, so
+			// the other re-read year still gets its turn in this sync. A year
+			// the other one does not need pages for lends them: its size is
+			// known from the run that read it to the end.
+			const pagesLeft = Math.max(
+				0,
+				reReadPageLimit - (flags.listPagesRead ?? 0),
+			);
+			const equalShare = Math.ceil(pagesLeft / Math.max(1, reReadsLeft));
+			const reserve = reReads
+				.filter(
+					(other) =>
+						other !== year && walkable.indexOf(other) > walkable.indexOf(year),
+				)
+				.reduce((sum, other) => {
+					const count = yearsState[String(other)]?.order_count ?? 0;
+					return sum + Math.ceil(count / START_INDEX_STEP) + 1;
+				}, 0);
+			const share = Math.max(equalShare, pagesLeft - reserve);
+			flags.maxListPages = (flags.listPagesRead ?? 0) + share;
 		}
+		if (reRead) reReadsLeft -= 1;
 		// A prior `years[<year>].order_count > 0` is this connection's own
 		// record that Amazon has listed orders for this account in THIS year
 		// before. It is what makes a later "no orders in <year>" page a
 		// contradiction to escalate rather than a result to trust. Read here,
 		// next to the year cursor it derives from, and passed down explicitly.
+		// A closed year that only owes kept short pages opens only those
+		// pages: the rest of the year was read to its end and is stored.
+		const retryShortPages =
+			retries.includes(year) &&
+			Boolean(prior?.short_pages) &&
+			!prior?.undated_rows &&
+			resumeFrom === undefined &&
+			[...shortListPages.values()].some((keptPage) => keptPage.year === year);
+		if (retryShortPages) yearSweepFinished = false;
 		let yearResult: Awaited<ReturnType<typeof runYear>>;
 		try {
 			yearResult = await runYear(
@@ -3050,16 +3854,26 @@ export async function walkOrderYears(
 				priorOrdersEvidenceForYear(yearsState, year),
 				resumeFrom,
 				pace,
+				{
+					priorOrderCount: prior?.order_count ?? 0,
+					retryShortPages,
+				},
 			);
 		} catch (error) {
 			const code = error instanceof Error ? error.message : "";
+			const stoppedAt =
+				flags.walkPosition?.year === year
+					? flags.walkPosition.resume
+					: undefined;
 			if (
 				reRead &&
 				reReadPageLimit !== undefined &&
 				code === "amazon_walk_page_budget" &&
 				(flags.listPagesRead ?? 0) < (pageBudget ?? 0)
 			) {
-				// The re-read used its half: the rest goes to the other years.
+				// The re-read used its share: the rest of the budget goes to
+				// the other years, and this year is read from the top again
+				// next sync.
 				flags.maxListPages = pageBudget;
 				yearSweepFinished = false;
 				connectorDiagnostic("amazon", "re_read_cut_for_unread_years", {
@@ -3079,13 +3893,9 @@ export async function walkOrderYears(
 				throw error;
 			}
 			yearSweepFinished = false;
-			// Not frozen and not marked read to the end. Only a re-read starts at
-			// the top again; any other year continues next run from the page this
-			// one stopped before.
-			const stoppedAt =
-				flags.walkPosition?.year === year
-					? flags.walkPosition.resume
-					: undefined;
+			// Not frozen and not marked read to the end. Only a re-read starts
+			// at the top again; any other year continues next run from the
+			// page this one stopped before.
 			if (!reRead && stoppedAt) newResume.set(String(year), stoppedAt);
 			connectorDiagnostic("amazon", "stopped_early_kept_orders", {
 				code,
@@ -3142,6 +3952,7 @@ export async function walkOrderYears(
 		flags.maxListPages = pageBudget;
 		const {
 			orderCount: yearOrderCount,
+			short,
 			truncated,
 			unparseableDateCount,
 		} = yearResult;
@@ -3149,14 +3960,25 @@ export async function walkOrderYears(
 		ordersSeen += yearOrderCount;
 		if (truncated) yearSweepFinished = false;
 		else if (!reRead) unreadYearFinished = true;
+		// A year with orders Amazon counts but did not show is not a
+		// complete sweep, however the walk ended.
+		if (short.pendingMissing > 0 || short.givenUpTotal > 0) {
+			yearSweepFinished = false;
+		}
 		// The walk reached the year's end: nothing is left to continue, and
 		// the year state counts every page, including those earlier runs read.
+		// A year that only owed kept pages has no place saved either.
 		newResume.delete(String(year));
 		await applyYearCompletionState({
+			collectionMode: deps.collectionMode,
+			emit,
 			emittedAt,
 			newYearsState,
 			prior,
 			progress,
+			replacesLists: deps.replacesLists,
+			short,
+			shortListPages,
 			truncated,
 			unparseableDateCount,
 			year,
@@ -3191,6 +4013,7 @@ const LIST_PAGE_ORDERS = 10;
  */
 const mayHaveEndedEarly = (year: YearState): boolean =>
 	!year.frozen &&
+	!year.short_given_up &&
 	year.order_count > 0 &&
 	year.order_count % LIST_PAGE_ORDERS === 0;
 
@@ -3335,7 +4158,7 @@ export const normalizeAmazonTerminalError: NormalizeTerminalError = plainStops(
 		{
 			hint: "retry_by_runtime",
 			match:
-				/amazon_empty_list_page_empty_first_page_without_terminal_signal|amazon_empty_list_page_empty_later_page_without_end_signal|amazon_empty_list_page_renderer_diagnostics_failed|amazon_list_page_navigation_failed|amazon_list_page_read_failed|amazon_list_page_readiness_timeout|amazon_walk_page_budget|amazon_walk_time_budget/,
+				/amazon_empty_list_page_empty_first_page_without_terminal_signal|amazon_empty_list_page_empty_later_page_without_end_signal|amazon_empty_list_page_renderer_diagnostics_failed|amazon_list_page_navigation_failed|amazon_list_page_no_orders_shown|amazon_list_page_read_failed|amazon_list_page_readiness_timeout|amazon_walk_page_budget|amazon_walk_time_budget/,
 			sentence:
 				"Amazon's order list did not finish loading, and the next sync will continue.",
 		},
@@ -3453,6 +4276,8 @@ if (isMainModule(import.meta.url)) {
 			const hydratedOrders = readPriorHydratedOrders(state);
 			const enrichedOrders = readPriorHydratedOrders(state, "enrichedOrders");
 			const waitingOrders = readPriorWaitingOrders(state);
+			const shortDetailReads = readPriorShortDetailReads(state);
+			const shortListPages = readPriorShortListPages(state);
 
 			// Per-order fingerprint cursor (excludes the run-clock `fetched_at`).
 			// One cursor for the whole orders stream — order ids are globally
@@ -3493,6 +4318,11 @@ if (isMainModule(import.meta.url)) {
 				progress,
 				sendInteraction,
 				skipDetail: process.env.PDPP_AMAZON_SKIP_DETAIL === "1",
+				collectionMode: ctx.collectionMode,
+				fullRefresh: ctx.collectionMode === "full_refresh",
+				replacesLists: ctx.replacesLists,
+				shortDetailReads,
+				shortListPages,
 				store,
 				waitingOrders,
 				wantsItems,
@@ -3560,7 +4390,10 @@ if (isMainModule(import.meta.url)) {
 				hydratedOrders,
 				ordersState.item_price_epoch,
 			);
-			const yearsState: YearsCursor = priceReplay.years;
+			// A full refresh looks again at every year, also one given up
+			// on: no year mark carries into its planning or its walk.
+			const yearsState: YearsCursor =
+				ctx.collectionMode === "full_refresh" ? {} : priceReplay.years;
 			if (priceReplay.reopened.length > 0) {
 				connectorDiagnostic("amazon", "item_price_replay_years_reopened", {
 					years: priceReplay.reopened.length,
@@ -3594,7 +4427,12 @@ if (isMainModule(import.meta.url)) {
 						year,
 						reason,
 					});
-					await progress(`Skipping year ${year} (already collected)`);
+					const givenUp = yearsState[String(year)]?.short_given_up;
+					await progress(
+						givenUp
+							? `Skipping year ${year} (Amazon did not show ${givenUp} of its orders)`
+							: `Skipping year ${year} (already collected)`,
+					);
 				}
 				years = planned;
 			}
@@ -3607,6 +4445,9 @@ if (isMainModule(import.meta.url)) {
 			const priorWalk: YearWalkProgress = {
 				years: yearsState,
 				...(ordersState.resume ? { resume: ordersState.resume } : {}),
+				...(shortListPages.size > 0
+					? { shortListPages: Object.fromEntries(shortListPages) }
+					: {}),
 			};
 			const buildOrdersStateCursor = (
 				walked: YearWalkProgress = priorWalk,
@@ -3617,6 +4458,7 @@ if (isMainModule(import.meta.url)) {
 					hydratedOrders,
 					enrichedOrders,
 					waitingOrders,
+					shortDetailReads,
 				);
 			const { ordersSeen, ordersStateEmitted, yearSweepFinished } =
 				await walkOrderYears(

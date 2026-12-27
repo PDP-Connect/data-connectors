@@ -494,8 +494,8 @@ test("collect path does not advance a year cursor after unparseable order-date d
 	const src = readFileSync(AMAZON_INDEX_PATH, "utf8");
 	assert.match(
 		src,
-		/if \(unparseableDateCount === 0\) \{[\s\S]*?last_scraped:\s*emittedAt,[\s\S]*?\} else \{[\s\S]*?year_cursor_not_advanced/,
-		"last_scraped must only advance on a year with zero required-row drops",
+		/if \(unparseableDateCount === 0 && pendingMissing === 0\) \{[\s\S]*?last_scraped:\s*emittedAt,[\s\S]*?\} else \{[\s\S]*?year_cursor_not_advanced/,
+		"last_scraped must only advance on a year with zero required-row drops and no short page still asked again",
 	);
 });
 
