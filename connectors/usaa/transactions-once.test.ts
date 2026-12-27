@@ -371,7 +371,7 @@ test("a purchase in the export and in a statement is stored once; an older one c
 		"2026-07-15 200000 EMPLOYER PAYROLL",
 	];
 	assert.deepEqual(one.rows(), once);
-	await one.sync(() => csv(PAY_CSV), [JULY, JANUARY_2025]);
+	await one.sync(() => csv(COFFEE_CSV, PAY_CSV), [JULY, JANUARY_2025]);
 	assert.deepEqual(one.rows(), once, "the next sync adds nothing");
 });
 
@@ -411,7 +411,7 @@ test("copies stored by an earlier version go away at the next sync, and older st
 		"2026-07-03 -450 COFFEE SHOP 0042 AUSTIN",
 		"2026-07-15 200000 EMPLOYER PAYROLL",
 	]);
-	const next = await one.sync(() => csv(PAY_CSV), [JULY, JANUARY_2025]);
+	const next = await one.sync(() => csv(COFFEE_CSV, PAY_CSV), [JULY, JANUARY_2025]);
 	assert.deepEqual(next.starts, ["05/31/2026"], "then only the overlap");
 	assert.equal(one.rows().length, 3);
 });
@@ -1224,7 +1224,7 @@ test("a pending charge is stored only when it posts, even much later with anothe
 	assert.equal(one.rows().length, 2);
 
 	const { starts } = await one.sync(() =>
-		csv("2026-08-01,Fuel Stop,FUEL STOP 77,Auto,-41.20,Posted", later),
+		csv(PAY_CSV, "2026-08-01,Fuel Stop,FUEL STOP 77,Auto,-41.20,Posted", later),
 	);
 	assert.deepEqual(starts, ["06/17/2026"], "reads back past the hold");
 	assert.deepEqual(one.rows(), [
@@ -1336,3 +1336,119 @@ for (const [shown, cents] of [
 		assert.equal(accounts[0]?.balance_cents, cents);
 	});
 }
+
+const LATE_CSV = "2026-08-10,Later,LATER ANCHOR,Food,-1.00,Posted";
+const LATE_ROW = "2026-08-10 -100 LATER ANCHOR";
+
+test("a corrected posted charge replaces the old export amount", async () => {
+	const one=owner();
+	await one.sync(()=>csv(PAY_CSV,"2026-08-01,Grocer,GROCER,Food,-10.00,Posted",LATE_CSV));
+	await one.sync(()=>csv(PAY_CSV,"2026-08-01,Grocer,GROCER,Food,-12.00,Posted",LATE_CSV));
+	assert.deepEqual(one.rows(),["2026-07-15 200000 EMPLOYER PAYROLL","2026-08-01 -1200 GROCER",LATE_ROW]);
+});
+
+test("an absent posted export row disappears only in a complete in-window export",async()=>{
+	const old="2026-08-01,Grocer,GROCER,Food,-10.00,Posted";
+	const same="2026-08-01,Grocer,GROCER,Food,-12.00,Posted";
+	for(const [label,exportText] of [
+		["empty",csv()],
+		["malformed",csv(PAY_CSV,"2026-08-01,GROCER,\"unterminated")],
+		["partial",csv(PAY_CSV,"bad-date,Grocer,GROCER,Food,-12.00,Posted")],
+		["outside",csv("2025-01-01,Grocer,GROCER,Food,-12.00,Posted")],
+	] as const) {
+		const one=owner();
+		await one.sync(()=>csv(PAY_CSV,old,LATE_CSV));
+		await one.sync(()=>exportText);
+		assert.ok(one.rows().includes("2026-08-01 -1000 GROCER"),label);
+	}
+	const one=owner();
+	await one.sync(()=>csv(PAY_CSV,old,old,LATE_CSV));
+	await one.sync(()=>csv(PAY_CSV,old,LATE_CSV));
+	assert.equal(one.rows().filter(row=>row.includes("GROCER")).length,1);
+	await one.sync(()=>csv(PAY_CSV,same,LATE_CSV));
+	assert.deepEqual(one.rows(),["2026-07-15 200000 EMPLOYER PAYROLL","2026-08-01 -1200 GROCER",LATE_ROW]);
+	await one.sync(()=>csv(PAY_CSV,old,LATE_CSV));
+	assert.deepEqual(one.rows(),["2026-07-15 200000 EMPLOYER PAYROLL","2026-08-01 -1000 GROCER",LATE_ROW]);
+});
+
+test("a corrected export does not remove a saved PDF-only row",async()=>{
+	const one=owner();
+	one.had(pdfRow("2026-08-01",-1000,"STATEMENT ONLY",""));
+	await one.sync(()=>csv(PAY_CSV,"2026-08-01,Grocer,GROCER,Food,-12.00,Posted",LATE_CSV));
+	assert.ok(one.rows().includes("2026-08-01 -1000 STATEMENT ONLY"));
+});
+
+test("a correction in one complete export does not reconcile the other account",async()=>{
+	const one=owner([account(),account({account_id_raw:"acct-2",account_url:"/my/checking?accountId=acct-2"})]);
+	const old="2026-08-01,Grocer,GROCER,Food,-10.00,Posted";
+	const corrected="2026-08-01,Grocer,GROCER,Food,-12.00,Posted";
+	await one.sync(()=>csv(PAY_CSV,old,LATE_CSV));
+	let n=0;
+	await one.sync(()=>csv(PAY_CSV,++n===1?corrected:old,LATE_CSV));
+	assert.deepEqual([...one.store.values()].filter(row=>row.original_description==="GROCER").map(row=>{assert.ok(typeof row.amount==="number");return row.amount;}).sort((a,b)=>a-b),[-1200,-1000]);
+});
+
+test("complete window leaves edge transactions and a later narrowed range alone",async()=>{
+	const one=owner();
+	const first="2026-07-06,Edge,EDGE ONE,Food,-1.00,Posted";
+	const last="2026-08-19,Edge,EDGE TWO,Food,-2.00,Posted";
+	await one.sync(()=>csv(PAY_CSV,first,last));
+	await one.sync(()=>csv(PAY_CSV),[],{until:"2026-07-20"});
+	assert.ok(one.rows().includes("2026-08-19 -200 EDGE TWO"),"outside request cannot be reconciled");
+	assert.ok(one.rows().includes("2026-07-06 -100 EDGE ONE"),"first edge remains");
+});
+
+const charge = (date: string, n: number) =>
+	`${date},Fixture charge,FIXTURE CHARGE ${n},Food,-1.00,Posted`;
+const chargeRows = (date: string, count: number, start = 1) =>
+	Array.from({ length: count }, (_, i) => charge(date, start + i));
+const chargesInStore = (one: ReturnType<typeof owner>) =>
+	[...one.store.values()].filter(row => String(row.original_description).startsWith("FIXTURE CHARGE "));
+
+for (const [label, present, omitted] of [
+	["ends early", ["2026-07-20", "2026-08-03"], ["2026-08-03", "2026-08-05"]],
+	["starts late", ["2026-07-25", "2026-08-10"], ["2026-07-22", "2026-07-25"]],
+] as const) {
+	test(`a syntactically whole file that ${label} preserves charges outside and on its observed edges`, async () => {
+		const one = owner();
+		const anchors = present.map((d, i) => charge(d, i + 1));
+		const other = omitted.map((d, i) => charge(d, i + 3));
+		await one.sync(() => csv(...anchors, ...other));
+		const before = one.rows();
+		await one.sync(() => csv(...anchors));
+		assert.deepEqual(one.rows(), before);
+	});
+}
+
+for (const [saved, missing, suppressed] of [
+	[4, 3, false],  // 3 removals, even >1/5, allowed.
+	[20, 4, false], // 4/20 equals one fifth, allowed.
+	[19, 4, true],  // 4/19 just exceeds one fifth, all held back.
+	[10, 4, true],  // ordinary large hole, all held back.
+] as const) {
+	test(`${missing}/${saved} missing saved inner charges: ${suppressed ? "hold all" : "reconcile"}`, async () => {
+		const one = owner();
+		const rows = chargeRows("2026-08-01", saved);
+		await one.sync(() => csv(PAY_CSV, ...rows, LATE_CSV));
+		assert.equal(chargesInStore(one).length, saved);
+		const { messages } = await one.sync(() => csv(PAY_CSV, ...rows.slice(missing), LATE_CSV));
+		assert.equal(chargesInStore(one).length, suppressed ? saved : saved - missing);
+		assert.ok(!messages.some(m => m.type === "SKIP_RESULT" || m.type === "DETAIL_GAP"));
+		if (suppressed) {
+			const prior = one.saved.transactions["acct-1"] as { exported: Record<string, unknown> };
+			for (const row of chargesInStore(one)) assert.ok(prior.exported[row.id], "retained correction evidence stays in position");
+		}
+	});
+}
+
+test("a later whole export can settle all corrections suppressed by a hole in a smaller observed span", async () => {
+	const one = owner();
+	const inner = chargeRows("2026-08-01", 10);
+	const earlier = chargeRows("2026-07-20", 15, 20);
+	const late = charge("2026-08-12", 100);
+	await one.sync(() => csv(PAY_CSV, ...earlier, ...inner, LATE_CSV, late));
+	await one.sync(() => csv(charge("2026-07-30", 101), ...inner.slice(4), LATE_CSV));
+	assert.equal(chargesInStore(one).filter(row => row.date === "2026-08-01").length, 10);
+	await one.sync(() => csv(PAY_CSV, ...earlier, charge("2026-07-30", 101), ...inner.slice(4), LATE_CSV, late));
+	assert.equal(chargesInStore(one).filter(row => row.date === "2026-08-01").length, 6);
+});

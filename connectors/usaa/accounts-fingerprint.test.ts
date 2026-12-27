@@ -383,3 +383,39 @@ test("full refresh replays unchanged account identity, not additional balance de
 	await emitAccountsStream(full.deps,accounts,RUN2_AT,openAccountsCursor(state),options);
 	assert.deepEqual(full.emitted,first.emitted);
 });
+
+test("id-less balances that normalize alike remain separate and the ambiguity survives a missing tile",async()=>{
+	const a=makeAccount({account_id_raw:null,balance_cents:10000,raw_text:"Primary Checking Ending in 1234 $100.00"});
+	const b=makeAccount({account_id_raw:null,balance_cents:9000,raw_text:"Primary Checking Ending in 1234 $90.00"});
+	const one=makeHarness();
+	await emitAccountsStream(one.deps,[a,b],RUN1_AT,openAccountsCursor({}),{emitStats:true});
+	const entityIds=one.emitted.filter(x=>x.stream==="accounts").map(x=>(x.data as {id:string}).id);
+	const statIds=one.emitted.filter(x=>x.stream==="account_stats").map(x=>(x.data as {account_id:string}).account_id);
+	assert.equal(new Set(entityIds).size,2);
+	assert.deepEqual(statIds,entityIds);
+	const state=nextStateFrom(one.messages);
+	const ambiguous=(state.accounts as {ambiguous_account_ids:string[]}).ambiguous_account_ids;
+	assert.equal(ambiguous.length,1);
+	const two=makeHarness();
+	await emitAccountsStream(two.deps,[a],RUN2_AT,openAccountsCursor(state),{emitStats:true,priorAmbiguousAccountIds:ambiguous});
+	assert.equal(two.emitted.filter(x=>x.stream==="accounts").length,0);
+	assert.equal((two.emitted.find(x=>x.stream==="account_stats")?.data as {account_id:string}).account_id,entityIds[0]);
+	assert.equal(two.emitted.some(x=>(x.data as {deleted?:boolean}).deleted),false);
+});
+
+test("an exact old raw account fingerprint binds the new stable identity to its existing record",async()=>{
+	const a=makeAccount({account_id_raw:null,balance_cents:10000,raw_text:"Primary Checking Ending in 1234 $100.00"});
+	const {hashId,buildAccountRecord}=await import("./parsers.ts");
+	const legacy=hashId(a.raw_text);
+	const prior={accounts:{fingerprints:{[legacy]:recordFingerprint(buildAccountRecord(a,RUN1_AT,legacy),["fetched_at"])}}};
+	const one=makeHarness();
+	await emitAccountsStream(one.deps,[a],RUN1_AT,openAccountsCursor(prior),{emitStats:true});
+	assert.equal(one.emitted.filter(x=>x.stream==="accounts").length,0);
+	assert.equal((one.emitted.find(x=>x.stream==="account_stats")?.data as {account_id:string}).account_id,legacy);
+	const state=nextStateFrom(one.messages);
+	const two=makeHarness();
+	await emitAccountsStream(two.deps,[{...a,balance_cents:9000,raw_text:"Primary Checking Ending in 1234 $90.00"}],RUN2_AT,openAccountsCursor(state),
+		{emitStats:true,priorAccountIdentityBindings:(state.accounts as {account_identity_bindings:Record<string,string>}).account_identity_bindings});
+	assert.equal(two.emitted.filter(x=>x.stream==="accounts").length,0);
+	assert.equal((two.emitted.find(x=>x.stream==="account_stats")?.data as {account_id:string}).account_id,legacy);
+});

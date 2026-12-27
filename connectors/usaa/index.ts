@@ -68,6 +68,7 @@ import {
 import {
 	type FingerprintCursor,
 	openFingerprintCursor,
+	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { readPlaywrightDownloadBufferDetailed } from "../../packages/polyfill-connectors/src/playwright-download.ts";
@@ -83,6 +84,7 @@ import {
 	type InboxCoverageRow,
 } from "./inbox-coverage.ts";
 import {
+	accountId,
 	buildAccountRecord,
 	buildAccountStatsRecord,
 	buildCandidateStarts,
@@ -359,6 +361,9 @@ export function buildIndexRows(
  *  `emitEntity` defaults to `true` so legacy callers (and tests that pass no
  *  options) keep emitting the entity record + STATE unchanged. */
 export interface AccountsEmitOptions {
+	priorAmbiguousAccountIds?: readonly string[];
+	priorAccountIdentityBindings?: Readonly<Record<string,string>>;
+	priorAccountFingerprints?: ReadonlyMap<string,string>;
 	collectionMode?: BrowserCollectContext["collectionMode"];
 	emitEntity?: boolean;
 	emitStats?: boolean;
@@ -405,9 +410,37 @@ export async function emitAccountsStream(
 	// the gate; a future pre-gate drop would raise `considered` (accounts.length)
 	// without raising `covered`, leaving an honest `partial`.
 	let entityCovered = 0;
+	const candidateCounts = new Map<string, number>();
 	for (const a of accounts) {
+		const id = accountId(a);
+		candidateCounts.set(id, (candidateCounts.get(id) ?? 0) + 1);
+	}
+	const ambiguous = new Set(options.priorAmbiguousAccountIds ?? []);
+	for (const [id, count] of candidateCounts) if (count > 1) ambiguous.add(id);
+	const identities = new Map(Object.entries(options.priorAccountIdentityBindings ?? {}));
+	// Reuse a known old raw-text identity, but only with exact current tile
+	// fingerprint evidence. The raw text of a past changed balance is unknown.
+	for (const a of accounts) {
+		const candidate = accountId(a), legacy = hashId(a.raw_text);
+		if (a.account_id_raw || ambiguous.has(candidate) || identities.has(candidate) || candidate === legacy) continue;
+		const prior = fingerprintCursor?.priorFingerprint(legacy) ?? options.priorAccountFingerprints?.get(legacy);
+		if (prior === recordFingerprint(buildAccountRecord(a,emittedAt,legacy),["fetched_at"])) identities.set(candidate,legacy);
+	}
+	const chosen = (a: DashboardAccount) => {
+		const candidate = accountId(a);
+		return a.account_id_raw ? candidate : ambiguous.has(candidate) ? hashId(a.raw_text) : identities.get(candidate) ?? candidate;
+	};
+	const resolvedCounts = new Map<string,number>();
+	for (const a of accounts) resolvedCounts.set(chosen(a),(resolvedCounts.get(chosen(a)) ?? 0)+1);
+	for (const a of accounts) if(!a.account_id_raw && (resolvedCounts.get(chosen(a)) ?? 0)>1) ambiguous.add(accountId(a));
+	const identityFacts = {
+		...(ambiguous.size ? {ambiguous_account_ids:[...ambiguous].sort()} : {}),
+		...(identities.size ? {account_identity_bindings:Object.fromEntries(identities)} : {}),
+	};
+	for (const a of accounts) {
+		const id = chosen(a);
 		if (emitEntity) {
-			const rec = buildAccountRecord(a, emittedAt);
+			const rec = buildAccountRecord(a, emittedAt, id);
 			if (!fingerprintCursor || fingerprintCursor.shouldEmit(rec)) {
 				await deps.emitRecord("accounts", rec);
 			}
@@ -425,7 +458,7 @@ export async function emitAccountsStream(
 		if (emitStats) {
 			await deps.emitRecord(
 				"account_stats",
-				buildAccountStatsRecord(a, observedOn),
+				buildAccountStatsRecord(a, observedOn, id),
 			);
 		}
 	}
@@ -433,7 +466,7 @@ export async function emitAccountsStream(
 		await deps.emit({
 			type: "STATE",
 			stream: "account_stats",
-			cursor: { observed_on: observedOn, fetched_at: nowIso() },
+			cursor: { observed_on: observedOn, fetched_at: nowIso(), ...identityFacts },
 		});
 		// `account_stats` is `singleton_presence`: a daily snapshot re-derived
 		// from the same full account-dashboard scan every run. buildAccountStatsRecord
@@ -459,7 +492,7 @@ export async function emitAccountsStream(
 		await deps.emit({
 			type: "STATE",
 			stream: "accounts",
-			cursor: { fetched_at: nowIso() },
+			cursor: { fetched_at: nowIso(), ...identityFacts },
 		});
 		return;
 	}
@@ -484,7 +517,7 @@ export async function emitAccountsStream(
 	// Accounts enumeration is a full dashboard scan: prune fingerprints for
 	// accounts no longer present so a re-added account re-emits.
 	fingerprintCursor.dropUnseenIds();
-	const cursor: Record<string, unknown> = { fetched_at: nowIso() };
+	const cursor: Record<string, unknown> = { fetched_at: nowIso(), ...identityFacts };
 	if (fingerprintCursor.size() > 0) {
 		cursor.fingerprints = fingerprintCursor.toState();
 	}
@@ -528,6 +561,17 @@ async function maybeRunAccountsStreams(
 			emitEntity: wantsAccounts,
 			emitStats: wantsAccountStats,
 			collectionMode,
+			priorAccountFingerprints: readPriorAccountFingerprints(state),
+			priorAccountIdentityBindings: Object.fromEntries([state.accounts,state.account_stats].flatMap(value => {
+				const bindings=value && typeof value === "object" ? (value as Record<string,unknown>).account_identity_bindings : null;
+				return bindings && typeof bindings === "object" && !Array.isArray(bindings)
+					? Object.entries(bindings).filter(([k,v]): boolean => /^[0-9a-f]{32}$/.test(k) && typeof v === "string" && /^[0-9a-f]{32}$/.test(v)) as [string,string][]
+					: [];
+			})),
+			priorAmbiguousAccountIds: [state.accounts, state.account_stats].flatMap(value => {
+				const ids = value && typeof value === "object" ? (value as Record<string,unknown>).ambiguous_account_ids : null;
+				return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+			}),
 		},
 	);
 }
@@ -1152,6 +1196,8 @@ export function readPriorTransactionFingerprints(
 export interface TransactionFingerprintCursor extends FingerprintCursor {
 	/** Whether an earlier run stored this record, as far as its position says. */
 	isStored: (id: string) => boolean;
+	/** Whether the current request covers a reconciliation date. */
+	coversExportDate?: (date: string) => boolean;
 	/** Whether the owner has this record after this run: the request covers its
 	 *  date, or an earlier run stored it. */
 	isKept: (id: string, date: string) => boolean;
@@ -1187,6 +1233,7 @@ export function openTransactionFingerprintCursor(
 	return {
 		...cursor,
 		isStored,
+		coversExportDate: date => !isWithheld(date) && (until === undefined || date < until),
 		isKept: (id, date) =>
 			isStored(id) ||
 			!(isWithheld(date) || (until !== undefined && date >= until)),
@@ -2720,6 +2767,7 @@ export async function emitCsvTransactions(
 	/** The export rows in the saved position. */
 	priorExported: TransactionsAccountCursor["exported"] = {},
 	period?: PendingExportWindow,
+	completeWindow?: PendingExportWindow,
 ): Promise<CsvTransactionEmitResult> {
 	const text = await readFile(csvPath, "utf8");
 	const { rows, malformed: malformedQuotes } = parseCsvWithIntegrity(text);
@@ -2832,6 +2880,48 @@ export async function emitCsvTransactions(
 	for (const t of pendingTxns) {
 		if (fingerprintCursor?.isStored(t.id)) {
 			await deleteTransaction(deps, fingerprintCursor, t);
+		}
+	}
+	// Reconcile only a fully readable, nonempty export of the complete
+	// requested window for an unambiguous account. Keep five days at both
+	// edges because a bank correction can move the transaction date. A file
+	// can also end early: neither its first nor last observed date proves
+	// that all the rows of that day were returned.
+	if (completeWindow && a.account_id_raw && !malformed && txns.length === dataRows &&
+		txns.some(t => t.account_id === txnAccountId && t.date >= completeWindow.since && t.date <= completeWindow.until)) {
+		const present = new Set([...txns, ...pendingTxns].map(t => t.id));
+		let observedFirst = Infinity;
+		let observedLast = -Infinity;
+		for (const t of txns) {
+			if (t.account_id !== txnAccountId) continue;
+			const at = Date.parse(t.date);
+			observedFirst = Math.min(observedFirst, at);
+			observedLast = Math.max(observedLast, at);
+		}
+		const first = Math.max(Date.parse(completeWindow.since) + 5 * 86400000, observedFirst);
+		const last = Math.min(Date.parse(completeWindow.until) - 5 * 86400000, observedLast);
+		let eligible = 0;
+		const absent: {id: string; date: string; account_id: string}[] = [];
+		for (const [id, entry] of Object.entries(priorExported)) {
+			if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string" ||
+				!/^[0-9a-f]{32}$/.test(id) || !Number.isSafeInteger(entry[1])) continue;
+			const [date] = entry;
+			const at = Date.parse(date);
+			if (/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(at) &&
+				new Date(at).toISOString().slice(0,10) === date && at > first && at < last &&
+				fingerprintCursor?.isStored(id) && fingerprintCursor.coversExportDate?.(date)) {
+				eligible += 1;
+				if (!present.has(id)) absent.push({id,date,account_id:txnAccountId});
+			}
+		}
+		// A large hole can be a truncated file rather than bank corrections.
+		// Keep the entire candidate set and its stored fingerprints for later.
+		if (absent.length > 3 && absent.length * 5 > eligible) {
+			await deps.emit({type:"PROGRESS",stream:"transactions",message:`Deferred ${absent.length} possible transaction corrections; the export may be incomplete.`});
+		} else {
+			for (const record of absent) {
+				await deleteTransaction(deps, fingerprintCursor, record);
+			}
 		}
 	}
 	const [pendingSince] = pendingTxns.map((t) => t.date).sort();
@@ -3373,6 +3463,7 @@ export async function processAccountTransactions(
 		fingerprintCursor,
 		prior?.exported,
 		!incompleteWindow && usedSince !== null ? continuation : undefined,
+		!incompleteWindow && usedSince !== null ? {since:usedSince,until:untilDate} : undefined,
 	);
 	const result = classifyCsvTransactionResult(
 		accountId,
