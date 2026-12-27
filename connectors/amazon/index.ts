@@ -3660,6 +3660,15 @@ export async function runYear(
 			},
 		});
 	}
+	if (!walk.truncated && statedOrders !== null) {
+		// The year ends before these pages now, so they owe nothing, also
+		// one that was given up on.
+		for (const [key, kept] of deps.shortListPages ?? []) {
+			if (kept.year === year && kept.start_index >= statedOrders) {
+				deps.shortListPages?.delete(key);
+			}
+		}
+	}
 	const short = shortPageTotals(deps.shortListPages, year);
 	return {
 		orderCount: position.orders_seen,

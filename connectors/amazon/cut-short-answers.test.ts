@@ -1244,3 +1244,27 @@ test("a kept page past the end of a year that shrank goes away", async () => {
 	await h.sync(listPages({ 2024: shrunk }, visits), [2024]);
 	assert.deepEqual(visits, [], "the settled year is not opened again");
 });
+
+test("a page given up on says nothing once the year ends before it", async () => {
+	const h = syncHarness();
+	const visits: Array<{ index: number; year: number }> = [];
+	const shown = (first: number[]): YearPages => ({
+		stated: 22,
+		pages: { 0: first, 10: range(11, 20), 20: [21] },
+	});
+	// The last page is given up on while the first, short with other orders
+	// each time, is still asked again.
+	for (const first of [range(1, 8), range(2, 9), range(3, 10)]) {
+		await h.sync(listPages({ 2024: shown(first) }, visits), [2024]);
+	}
+	const whole: YearPages = {
+		stated: 20,
+		pages: { 0: range(1, 10), 10: range(11, 20) },
+	};
+	for (let n = 0; n < 3; n += 1) {
+		await h.sync(listPages({ 2024: whole }, visits), [2024]);
+	}
+	assert.deepEqual(h.state.shortListPages ?? {}, {});
+	assert.equal(h.state.years?.["2024"]?.short_given_up, undefined);
+	assert.equal(h.state.years?.["2024"]?.order_count, 20);
+});
