@@ -530,7 +530,8 @@ interface ActivityReplay {
 	year?: string;
 	deep?: string;
 	deep_done?: true;
-	pending?: Window & { days: number };
+	/** `tries` counts the requests for this piece that gave no answer to use. */
+	pending?: Window & { days: number; tries?: number };
 }
 export interface DayCursor {
 	next_day?: string;
@@ -697,10 +698,10 @@ export function readCursor(value: unknown): DayCursor {
 			for (const [tier, day] of [["recent", recent], ["year", year], ["deep", deep]] as const)
 				if (isDay(day)) cursor.activity_replay[tier] = day;
 			if (typeof pending === "object" && pending !== null) {
-				const { from, to, days } = pending as Record<string, unknown>;
+				const { from, to, days, tries } = pending as Record<string, unknown>;
 				if (isDay(from) && isDay(to) && from <= to && spanDays({from,to}) <= WINDOW_DAYS &&
 					typeof days === "number" && Number.isInteger(days) && days >= 1 && days <= WINDOW_DAYS)
-					cursor.activity_replay.pending = { from, to, days };
+					cursor.activity_replay.pending = { from, to, days, ...(tries === 1 ? { tries } : {}) };
 			}
 		}
 	}
@@ -1731,29 +1732,44 @@ async function replayActivities(s: StreamRun, grant: DayRange): Promise<void> {
 	// window is retried at the same place on the next ordinary run.
 	plan.cursor.activity_replay=round;
 	const pending=round.pending;
+	const tries=(pending.tries??0)+1;
 	const piece={from:laterDay(pending.from,addDays(pending.to,1-pending.days)),to:pending.to};
-	// If the normal or kept-day walk already read this piece, let its state
-	// settle before the optional round tries it, rather than read it twice.
-	if(plan.segments.some(segment=>intersects(segment,piece))) return;
+	// A kept window that was read again here and is settled now: do not read it
+	// twice in one sync. One that stays kept must not hold the round.
+	if(plan.segments.some(segment=>intersects(segment,piece))&&
+		!plan.cursor.retry?.some(span=>intersects(span,piece))) return;
 	await p.sleep(p.requestDelayMs);
 	const answer=classify(await pageFetch(ctx.page,windowPath("activities",piece)));
-	if(!answer.ok) return;
-	const rows=windowRows("activities",answer.json);
-	if(rows===null) return;
-	if(rows.length>=PAGE_SIZE) {
+	if(!answer.ok&&stopsRequests(answer)) return;
+	const rows=answer.ok?windowRows("activities",answer.json):null;
+	if(rows!==null&&rows.length>=PAGE_SIZE&&piece.from<piece.to) {
 		// A full answer may omit rows. Shrink the next request and retain the
-		// whole unread remainder. A full single day stays pending.
+		// whole unread remainder.
 		pending.days=Math.max(1,Math.floor(spanDays(piece)/2));
 		return;
 	}
+	// The same place is tried twice. After that, and at a single day that holds
+	// more than one page, the round goes on: a place that never answers must not
+	// hide the late activities of all others. The next round comes back to it.
+	pending.tries=tries;
+	if(rows===null&&tries<2) return;
 	// A row that cannot be read is reported by deliver. It must not hold the
-	// round at this window, or no other late activity is ever found.
-	for(const row of rows)
-		await deliver(ctx,"activities",rowRecord("activities",row,piece),s.range);
+	// round at this window either.
+	try {
+		for(const row of rows??[])
+			await deliver(ctx,"activities",rowRecord("activities",row,piece),s.range);
+	} catch(error) {
+		if(tries>=2) goOn(round,pending,piece,lower);
+		throw error;
+	}
+	goOn(round,pending,piece,lower);
+}
+
+/** Moves the round to the place below `piece`. */
+function goOn(round: ActivityReplay, pending: Window, piece: Window, lower: string): void {
 	const next=addDays(piece.from,-1);
 	if(next>=pending.from) {
-		pending.to=next;
-		pending.days=WINDOW_DAYS;
+		round.pending={from:pending.from,to:next,days:WINDOW_DAYS};
 		return;
 	}
 	const tier=REPLAY_TURNS[round.turn]!;
@@ -1764,6 +1780,10 @@ async function replayActivities(s: StreamRun, grant: DayRange): Promise<void> {
 	round.turn=(round.turn+1)%REPLAY_TURNS.length;
 	delete round.pending;
 }
+
+/** Garmin wants a new sign-in or fewer requests: no optional request then. */
+const stopsRequests = (failure: Failure): boolean =>
+	failure.reason === "sign_in_required" || "retryAfterMs" in failure;
 
 const isDayStream = (stream: Stream): stream is DayStream =>
 	stream === "daily_summaries" ||
@@ -1792,9 +1812,9 @@ export async function collectGarminBrowser(
 	);
 	// A failure every later stream shares.
 	let stop: Failure | null = settings.ok ? null : settings;
-	let activityState: (()=>Promise<void>) | undefined;
-	let normalFailed = stop !== null;
-	for (const stream of streams) {
+	let activityState: ((replay:boolean)=>Promise<void>) | undefined;
+	let noMoreRequests = stop !== null;
+	const readStreams = async () => { for (const stream of streams) {
 		const range = ctx.requested.get(stream)?.time_range;
 		const grant=grantDays(stream,range);
 		const prior=readCursor(ctx.state[stream]);
@@ -1897,8 +1917,9 @@ export async function collectGarminBrowser(
 			);
 		}
 		if (saved) {
-			const save=()=>ctx.emit({type:"STATE",stream,cursor:{...plan.cursor,
-				...(fingerprints?{activity_fingerprint_scope:fingerprintScope,...(fingerprints.size()?{fingerprints:fingerprints.toState()}: {})}:{}),
+			const delivered=()=>fingerprints?.size()?{fingerprints:fingerprints.toState()}:{};
+			const save=(known=delivered())=>ctx.emit({type:"STATE",stream,cursor:{...plan.cursor,
+				...(fingerprints?{activity_fingerprint_scope:fingerprintScope,...known}:{}),
 			}});
 			// A bounded grant has no history_exhausted marker; its completed
 			// forward/backfill walk is equivalent for the days it contains.
@@ -1907,19 +1928,35 @@ export async function collectGarminBrowser(
 				plan.cursor.floor!==undefined&&plan.cursor.floor<=grant.since;
 			const previouslyComplete=prior.history_exhausted===true&&plan.cursor.history_exhausted===true||boundedComplete;
 			if(stream==="activities"&&ctx.collectionMode!=="full_refresh"&&!scopeChanged&&previouslyComplete&&walk.complete&&
-				!walk.failure&&!walk.deferred&&!plan.historyHeld&&walk.unreadable===0) {
+				!walk.failure&&!walk.deferred&&!plan.historyHeld) {
 				// No activity extra request can consume another stream's ordinary
 				// budget; save the single activity STATE after its optional read.
-				activityState=async()=>{
-					if(!normalFailed) await replayActivities(s,grant);
+				activityState=async(replay)=>{
+					// If a record of the optional read is not taken, the position still
+					// names what the ordinary read delivered, and counts the try.
+					const known=structuredClone(delivered());
+					try {
+						if(replay&&!noMoreRequests) await replayActivities(s,grant);
+					} catch(error) {
+						await save(known);
+						throw error;
+					}
 					await save();
 				};
 			} else await save();
 		}
-		if (walk.failure) normalFailed=true;
+		if (walk.failure&&stopsRequests(walk.failure)) noMoreRequests=true;
 		if (walk.failure?.reason === "sign_in_required") stop = walk.failure;
 	}
-	await activityState?.();
+	};
+	try {
+		await readStreams();
+	} catch (error) {
+		// Another stream stopped the sync: what the activities read is still saved.
+		await activityState?.(false).catch((): undefined => undefined);
+		throw error;
+	}
+	await activityState?.(true);
 }
 
 if (isMainModule(import.meta.url)) {
