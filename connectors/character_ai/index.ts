@@ -1287,11 +1287,11 @@ async function processChatByDetail(
 		if (
 			deps.scope.wantMessages &&
 			detail.sameIdMalformed &&
-			(listedMalformed || deps.pending.has(chatId)) &&
-			!messagesNarrowed(deps.scope) &&
+			(listedMalformed || deps.pending.has(chatId) || deps.scope.chatIds?.includes(chatId)) &&
+			!messagesBounded(deps.scope) &&
 			deps.scope.chatsRange === null
 		) {
-			// This is an identified, listed (or previously pending) chat in
+			// This is an identified, listed, named or previously pending chat in
 			// an ordinary unbounded read. Unknown time/selection membership
 			// must keep the old behavior. Keep its messages incomplete; do not
 			// emit the malformed parent or read any child from this answer.

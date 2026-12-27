@@ -176,13 +176,13 @@ class Journey {
 		this.account = account;
 	}
 
-	async sync(recoveryOnly = false) {
+	async sync(recoveryOnly = false, streams: SyncPlan["streams"] = ["chats", "messages"]) {
 		const run = await runOnce(
 			{
 				host: server,
 				manifest: MANIFEST,
 				validateRecord,
-				streams: ["chats", "messages"],
+				streams, timeRangeFieldFor: () => ({ field: "create_time", format: "date-time" }),
 				collect: (ctx) =>
 					collectCharacterAi({
 						...ctx,
@@ -339,4 +339,38 @@ test("an in-progress replacement keeps the earlier final body and sends later fi
 	);
 	assert.ok(journey.stored.get("messages")?.has(uuid(102)));
 	assert.ok(!partial.decision.complete.includes("messages"));
+});
+
+test("a named malformed chat leaves a messages gap until the same chat is readable", async (t) => {
+	noPauses(t);
+	const account = new Account();
+	const journey = new Journey(account);
+	const streams = [{ name: "chats", resources: [uuid(2)] }, "messages"];
+	await journey.sync(false, streams);
+	assert.ok(journey.stored.get("messages")?.has(uuid(201)));
+	account.unreadable = uuid(2);
+	const partial = await journey.sync(false, streams);
+	assert.ok(!partial.decision.complete.includes("messages"));
+	assert.equal(partial.messages.filter(m => m.type === "DETAIL_GAP" && m.record_key === uuid(2)).length, 1);
+	const stillPartial = await journey.sync(false, streams);
+	assert.ok(!stillPartial.decision.complete.includes("messages"));
+	assert.equal(stillPartial.messages.filter(m => m.type === "DETAIL_GAP" && m.record_key === uuid(2)).length, 1);
+	account.unreadable = null;
+	const repaired = await journey.sync(false, streams);
+	assert.ok(repaired.messages.some(m => m.type === "DETAIL_GAP_RECOVERED" && m.record_key === uuid(2)));
+	assert.ok(repaired.decision.complete.includes("messages"));
+});
+
+test("named malformed chat does not invent a whole-chat gap for a bounded messages read", async (t) => {
+	noPauses(t);
+	const account = new Account();
+	const journey = new Journey(account);
+	account.unreadable = uuid(2);
+	const chats = { name: "chats", resources: [uuid(2)] };
+	const byDate = await journey.sync(false, [chats, { name: "messages", time_range: { since: day(9) } }]);
+	assert.ok(!byDate.messages.some(m => m.type === "DETAIL_GAP"));
+	const byMessage = await journey.sync(false, [chats, { name: "messages", resources: [uuid(201)] }]);
+	assert.ok(!byMessage.messages.some(m => m.type === "DETAIL_GAP"));
+	const byChatDate = await journey.sync(false, [{ ...chats, time_range: { since: day(9) } }, "messages"]);
+	assert.ok(!byChatDate.messages.some(m => m.type === "DETAIL_GAP"));
 });
