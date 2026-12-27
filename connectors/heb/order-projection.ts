@@ -78,6 +78,11 @@ export class OrderProjectionCursor {
 		}
 	}
 
+	/** Whether the position holds what the visible page cannot say of an order. */
+	holds(id: string): boolean {
+		return this.candidates.has(id);
+	}
+
 	/** Fills what the visible page cannot say from the order as it was sent. A
 	 * position of an earlier version holds no such values: the order is then
 	 * sent as the page shows it, because a change must never be held back. */

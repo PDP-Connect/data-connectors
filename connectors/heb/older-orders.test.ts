@@ -72,14 +72,15 @@ async function sync(
 	state: Position,
 	day: number,
 	broken?: "refused" | "signed out",
-	brokenFrom = 5,
+	brokenPages: { from?: number; to?: number } = {},
+	html: typeof listHtml = listHtml,
 ) {
 	const pages: number[] = [];
 	const sent: string[] = [];
 	const skips: unknown[] = [];
 	let position = state;
 	let url = "";
-	let html = "";
+	let shownHtml = "";
 	await hebConnector.collect({
 		collectionMode: "incremental",
 		detailGaps: [],
@@ -94,16 +95,17 @@ async function sync(
 		},
 		emittedAt: new Date(START + day * DAY_MS).toISOString(),
 		page: {
-			content: () => Promise.resolve(html),
+			content: () => Promise.resolve(shownHtml),
 			goto: (target: string) => {
 				const pageNum = Number(new URL(target).searchParams.get("page"));
 				pages.push(pageNum);
-				const breaks = broken !== undefined && pageNum >= brokenFrom;
+				const { from = 5, to = Number.POSITIVE_INFINITY } = brokenPages;
+				const breaks = broken !== undefined && pageNum >= from && pageNum <= to;
 				url =
 					breaks && broken === "signed out"
 						? "https://www.heb.com/sign-in"
 						: target;
-				html = breaks ? "" : listHtml(source, pageNum);
+				shownHtml = breaks ? "" : html(source, pageNum);
 				return Promise.resolve({ ok: () => broken !== "refused" || !breaks });
 			},
 			url: () => url,
@@ -119,7 +121,9 @@ async function sync(
 }
 
 const refund = (source: readonly Order[], index: number): Order[] =>
-	source.map((order, i) => (i === index ? { ...order, total: "$7.50" } : order));
+	source.map((order, i) =>
+		i === index ? { ...order, total: "$7.50" } : order,
+	);
 
 test("a refund on an old order arrives a month after the whole list was read", async () => {
 	const source = orders(20);
@@ -167,15 +171,82 @@ for (const broken of ["refused", "signed out"] as const) {
 		assert.deepEqual(second.pages, [1, 2, 3, 4, 5]);
 		assert.deepEqual(second.skips, []);
 		assert.equal(second.position.recheck?.page, 4);
-		// It is tried once more, and then again in a month.
+		// It is tried once more. Then the pages after it get their turn.
 		const third = await sync(source, second.position, 32, broken);
-		assert.deepEqual(third.pages, [1, 2, 3, 4, 5]);
+		assert.deepEqual(third.pages, [1, 2, 3, 4, 5, 6]);
 		assert.deepEqual(third.skips, []);
-		const fourth = await sync(source, third.position, 33, broken);
-		assert.deepEqual(fourth.pages, [1, 2, 3]);
+		assert.equal(third.position.recheck?.page, 5);
 		// A place that was saved before the page broke is still used.
 		const recovered = await sync(refund(source, 9), second.position, 33);
 		assert.deepEqual(recovered.pages, [1, 2, 3, 4, 5, 6]);
 		assert.deepEqual(recovered.sent, ["10 $7.50"]);
 	});
 }
+
+/** Syncs on days 31 to 40 and says what they read beyond page 3 and sent. */
+async function month(source: readonly Order[], start: Position, ...rest: Rest) {
+	let position = start;
+	const sent: string[] = [];
+	const older = new Set<number>();
+	for (let day = 31; day <= 40; day += 1) {
+		// biome-ignore lint/performance/noAwaitInLoops: each sync starts from the position before it
+		const run = await sync(source, position, day, ...rest);
+		position = run.position;
+		sent.push(...run.sent);
+		for (const pageNum of run.pages) if (pageNum > 3) older.add(pageNum);
+	}
+	return { older: [...older], position, sent };
+}
+type Rest = [
+	broken?: "refused" | "signed out",
+	brokenPages?: { from?: number; to?: number },
+	html?: typeof listHtml,
+];
+
+test("a page that never loads does not hide the pages after it", async () => {
+	const source = orders(20);
+	const first = await sync(source, {}, 0);
+	const run = await month(refund(source, 19), first.position, "refused", {
+		from: 5,
+		to: 5,
+	});
+	assert.deepEqual(run.sent, ["20 $7.50"]);
+	assert.deepEqual(run.older, [4, 5, 6, 7, 8, 9, 10]);
+	assert.equal(run.position.recheck?.page, undefined);
+	// Also when all older pages are refused, the month ends.
+	const refused = await month(source, first.position, "refused");
+	assert.equal(refused.position.recheck?.page, undefined);
+	assert.deepEqual(refused.sent, []);
+});
+
+test("an answer that says less does not replace what is stored", async () => {
+	const source = orders(20);
+	const { position } = await sync(source, {}, 0);
+	// The cards do not show the item count and the total any more.
+	const noTotal: typeof listHtml = (rows, pageNum) => {
+		const html = listHtml(rows, pageNum);
+		return pageNum > 3 ? html.replaceAll(" $10.00, 1 items", "") : html;
+	};
+	assert.deepEqual(
+		(await month(source, position, undefined, {}, noTotal)).sent,
+		[],
+	);
+	// A visible card alone cannot say all, and an old position cannot fill it.
+	const { order_projections: _none, ...old } = position as Position & {
+		order_projections: unknown;
+	};
+	assert.deepEqual((await month(refund(source, 9), old)).sent, []);
+});
+
+test("an order that is owed stays owed, and is not counted twice", async () => {
+	const source = orders(20);
+	const { position } = await sync(source, {}, 0);
+	const debt = [{ id: "HEB1000000012", page: 6, phase: "sweep" }];
+	const owed = { ...position, order_list_debt: debt };
+	const plain = await sync(source, owed, 29);
+	const rechecked = await sync(source, owed, 31);
+	const { recheck: _a, ...before } = plain.position;
+	const { recheck: _b, ...after } = rechecked.position;
+	assert.deepEqual(after, before);
+	assert.deepEqual(rechecked.sent, plain.sent);
+});

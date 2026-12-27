@@ -3035,7 +3035,7 @@ export interface OrdersStateShape {
 interface OrderRecheck {
 	/** When the whole list was last read, or when this count began. */
 	since: string;
-	/** The last older page that was read. Absent while no recheck is under way. */
+	/** The last older page that is done. Absent while no recheck is under way. */
 	page?: number;
 	/** The page after it could not be read in the last sync. */
 	failed?: true;
@@ -3063,18 +3063,27 @@ async function recheckOlderOrders(
 	flags: RunFlags,
 	prior: PriorOrdersEvidence,
 	saved: OrderRecheck | null,
-	pagesRead: number,
+	{ pagesRead, lastPage }: { pagesRead: number; lastPage: number },
 ): Promise<OrderRecheck> {
 	const finished = { since: deps.emittedAt };
 	if (!saved) return finished;
 	const age = Date.parse(deps.emittedAt) - Date.parse(saved.since);
 	if (saved.page === undefined && age < RECHECK_AFTER_DAYS * MS_PER_DAY) return saved;
 
-	// Such an order was reported when it was new. Its stored record stays.
-	const isReadable = (order: ListPageOrder): boolean => {
+	// An answer that says less than the stored record must not replace it: one
+	// without the total or the item count, or a visible card alone when the
+	// position does not hold what such a card cannot say.
+	const saysAll = (order: ListPageOrder): boolean => {
 		const date = parseOrderDate(order.orderDateRaw);
 		return date !== null &&
+			order.total !== null && order.itemCount !== null &&
+			(order.source !== "dom" || deps.orderProjectionCursor?.holds(order.orderId) === true) &&
 			ordersSchema.safeParse(buildOrderRecord(order, date, deps.emittedAt)).success;
+	};
+	// Only the ordinary read settles what is owed, and counts.
+	const recheckDeps: EmitDeps = {
+		...deps, detailGaps: [], orderListDebt: new Map(),
+		ordersCoverage: undefined, wantsItems: false,
 	};
 	const first = Math.max(saved.page ?? 0, pagesRead + 1);
 	let place: OrderRecheck = saved;
@@ -3090,12 +3099,23 @@ async function recheckOlderOrders(
 		if (list === "terminal") return finished;
 		if (!list?.paginationResolved || list.evidence.responseSucceeded !== true) {
 			connectorDiagnostic("heb", "older_orders_page_unread", { page: pageNum });
-			// A page that fails in two syncs waits for the next month.
-			return place.failed ? finished : { ...place, failed: true };
+			// This page was done before; only the one after it is owed.
+			if (pageNum === saved.page) continue;
+			if (!place.failed) return { ...place, failed: true };
+			// A page that fails in two syncs waits for the next month. It must not
+			// keep the pages after it from being read.
+			if (pageNum >= lastPage) return finished;
+			place = { since: saved.since, page: pageNum };
+			continue;
 		}
-		for (const order of list.orders.filter(isReadable)) {
-			await processListOrder(page,
-				{ ...deps, ordersCoverage: undefined, wantsItems: false }, flags, order);
+		const orders = list.orders.filter(saysAll);
+		if (list.readFailure !== null || orders.length < list.orders.length) {
+			connectorDiagnostic("heb", "older_orders_kept_as_stored", {
+				page: pageNum, orders: list.orders.length - orders.length,
+			});
+		}
+		for (const order of orders) {
+			await processListOrder(page, recheckDeps, flags, order);
 		}
 		if (pageNum >= list.maxPage) return finished;
 		// Reading the last page again is no progress: a failure stays noted.
@@ -3863,7 +3883,8 @@ export const hebConnector: BrowserConnectorConfig = {
 		let recheck = readOrderRecheck(ordersState.recheck);
 		if (canRecoverOrderList && scan.readFailure === null && scan.end.kind === "proven") {
 			recheck = scan.end.proof === "joined_to_proven_read"
-				? await recheckOlderOrders(page, deps, flags, priorOrders, recheck, scan.pages.length)
+				? await recheckOlderOrders(page, deps, flags, priorOrders, recheck,
+					{ pagesRead: scan.pages.length, lastPage: scan.maxPage })
 				: { since: emittedAt };
 		}
 		// An order whose search has ended was reported for good. It must not keep
