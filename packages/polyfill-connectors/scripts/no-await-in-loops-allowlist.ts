@@ -3458,10 +3458,24 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/garmin_browser/index.ts",
-			line: 1774,
+			line: 1776,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "Emit each validated older activity before advancing the durable replay place.",
+		},
+		{
+			path: "connectors/garmin_browser/ordinary-late-import-proof.test.ts",
+			line: 338,
+			column: 43,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync starts from the position that the sync before it saved.",
+		},
+		{
+			path: "connectors/garmin_browser/ordinary-late-import-proof.test.ts",
+			line: 336,
+			column: 35,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync starts from the position that the sync before it saved.",
 		},
 		{
 			path: "connectors/garmin_browser/ordinary-late-import-proof.test.ts",
@@ -3640,7 +3654,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/garmin_browser/index.ts",
-			line: 1863,
+			line: 1868,
 			column: 7,
 			category: "ordered_protocol_emission",
 			note: "collectGarminBrowser(): each stream's records, PROGRESS, SKIP and STATE in turn on the one page; a lost sign-in skips the streams after it.",

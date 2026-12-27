@@ -329,3 +329,12 @@ test("a deeper year that did not answer in the single pass is read again after i
   assert.equal(state.activity_replay?.deep_failed,undefined);
   for(let i=0;i<8;i++) assert.ok((await f.sync()).requests.at(-1)!.to>"2025-01-01","nothing is owed any more");
 });
+test("an activity of the single pass that the host did not take twice arrives later",async()=>{
+  const f=rolling({...legacy,activity_replay:{turn:3,deep:"2008-01-28"}});
+  f.data.activities=[activity(99401,"2008-01-10")];
+  f.setRefuse(()=>true);
+  for(let i=0;i<2;i++) assert.ok((await f.sync()).error);
+  f.setRefuse(undefined);
+  for(let i=0;i<8&&f.stored.size===0;i++) await f.sync();
+  assert.deepEqual([...f.stored.keys()],["99401"]);
+});
