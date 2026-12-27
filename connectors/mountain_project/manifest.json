@@ -9,7 +9,7 @@
 	},
 	"connector_key": "mountain-project",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-	"version": "0.1.21",
+	"version": "0.1.22",
 	"display_name": "Mountain Project",
 	"brand": {
 		"icon": "icon.svg",
@@ -19,10 +19,7 @@
 		"bindings": {
 			"network": {
 				"required": true,
-				"features": ["same_origin_page_fetch"],
-				"constraints": {
-					"hosts": ["https://www.mountainproject.com"]
-				}
+				"features": ["same_origin_page_fetch"]
 			},
 			"browser": {
 				"required": true,

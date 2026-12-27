@@ -4162,7 +4162,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.28",
+				"version": "0.1.29",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -4172,10 +4172,7 @@
 					"bindings": {
 						"network": {
 							"required": true,
-							"features": ["same_origin_page_fetch"],
-							"constraints": {
-								"hosts": ["https://character.ai", "https://neo.character.ai"]
-							}
+							"features": ["same_origin_page_fetch"]
 						},
 						"browser": {
 							"required": true,
@@ -20389,7 +20386,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -20399,10 +20396,7 @@
 					"bindings": {
 						"network": {
 							"required": true,
-							"features": ["same_origin_page_fetch"],
-							"constraints": {
-								"hosts": ["https://www.mountainproject.com"]
-							}
+							"features": ["same_origin_page_fetch"]
 						},
 						"browser": {
 							"required": true,
@@ -22500,7 +22494,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.29",
+				"version": "0.1.30",
 				"display_name": "Perplexity",
 				"brand": {
 					"icon": "icon.svg",
@@ -22510,17 +22504,11 @@
 					"bindings": {
 						"network": {
 							"required": true,
-							"features": ["same_origin_page_fetch"],
-							"constraints": {
-								"hosts": ["https://www.perplexity.ai"]
-							}
+							"features": ["same_origin_page_fetch"]
 						},
 						"browser": {
 							"required": true,
-							"features": ["page_navigation", "page_script_evaluation"],
-							"constraints": {
-								"navigate": ["https://www.perplexity.ai"]
-							}
+							"features": ["page_navigation", "page_script_evaluation"]
 						}
 					}
 				},
@@ -22904,7 +22892,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.24",
+				"version": "0.1.25",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -22914,13 +22902,7 @@
 					"bindings": {
 						"network": {
 							"required": true,
-							"features": ["same_origin_page_fetch"],
-							"constraints": {
-								"hosts": [
-									"https://flow.polar.com",
-									"https://sleep-api.flow.polar.com"
-								]
-							}
+							"features": ["same_origin_page_fetch"]
 						},
 						"browser": {
 							"required": true,
@@ -23705,7 +23687,7 @@
 				},
 				"connector_key": "readwise",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/readwise",
-				"version": "0.1.10",
+				"version": "0.1.11",
 				"display_name": "Readwise",
 				"brand": {
 					"icon": "icon.svg",
@@ -23714,10 +23696,7 @@
 				"runtime_requirements": {
 					"bindings": {
 						"network": {
-							"required": true,
-							"constraints": {
-								"hosts": ["readwise.io"]
-							}
+							"required": true
 						}
 					}
 				},

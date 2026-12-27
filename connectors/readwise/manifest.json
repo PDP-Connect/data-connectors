@@ -9,7 +9,7 @@
 	},
 	"connector_key": "readwise",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/readwise",
-	"version": "0.1.10",
+	"version": "0.1.11",
 	"display_name": "Readwise",
 	"brand": {
 		"icon": "icon.svg",
@@ -18,10 +18,7 @@
 	"runtime_requirements": {
 		"bindings": {
 			"network": {
-				"required": true,
-				"constraints": {
-					"hosts": ["readwise.io"]
-				}
+				"required": true
 			}
 		}
 	},
