@@ -531,7 +531,9 @@ interface ActivityReplay {
 	deep?: string;
 	deep_done?: true;
 	/** `tries` counts the requests for this piece that gave no answer to use. */
-	pending?: Window & { days: number; tries?: number };
+	pending?: Window & { days: number; tries?: number; again?: true };
+	/** Windows of the single pass that gave no answer, read again in its turns. */
+	deep_failed?: Window[];
 }
 export interface DayCursor {
 	next_day?: string;
@@ -691,17 +693,19 @@ export function readCursor(value: unknown): DayCursor {
 	}
 	const cursor: DayCursor = { next_day, floor, ...kept };
 	if (typeof activity_replay === "object" && activity_replay !== null) {
-		const { turn, recent, year, deep, deep_done, pending } = activity_replay as Record<string, unknown>;
+		const { turn, recent, year, deep, deep_done, deep_failed, pending } = activity_replay as Record<string, unknown>;
 		if (typeof turn === "number" && Number.isInteger(turn) && turn >= 0 && turn < 4) {
 			cursor.activity_replay = { turn };
 			if(deep_done===true) cursor.activity_replay.deep_done=true;
+			const failed=Array.isArray(deep_failed)?deep_failed.flatMap(readSpan):[];
+			if(failed.length>0) cursor.activity_replay.deep_failed=failed;
 			for (const [tier, day] of [["recent", recent], ["year", year], ["deep", deep]] as const)
 				if (isDay(day)) cursor.activity_replay[tier] = day;
 			if (typeof pending === "object" && pending !== null) {
-				const { from, to, days, tries } = pending as Record<string, unknown>;
+				const { from, to, days, tries, again } = pending as Record<string, unknown>;
 				if (isDay(from) && isDay(to) && from <= to && spanDays({from,to}) <= WINDOW_DAYS &&
 					typeof days === "number" && Number.isInteger(days) && days >= 1 && days <= WINDOW_DAYS)
-					cursor.activity_replay.pending = { from, to, days, ...(tries === 1 ? { tries } : {}) };
+					cursor.activity_replay.pending = { from, to, days, ...(tries === 1 ? { tries } : {}), ...(again === true ? { again } : {}) };
 			}
 		}
 	}
@@ -1713,6 +1717,13 @@ async function replayActivities(s: StreamRun, grant: DayRange): Promise<void> {
 	for(let i=0; !round.pending && i<REPLAY_TURNS.length; i++) {
 		const tier=REPLAY_TURNS[round.turn]!;
 		if(tier==="deep"&&round.deep_done) {
+			const [failed,...rest]=round.deep_failed??[];
+			if(failed) {
+				round.pending={...failed,days:WINDOW_DAYS,again:true};
+				if(rest.length>0) round.deep_failed=rest;
+				else delete round.deep_failed;
+				break;
+			}
 			round.turn=(round.turn+1)%REPLAY_TURNS.length;
 			continue;
 		}
@@ -1750,9 +1761,12 @@ async function replayActivities(s: StreamRun, grant: DayRange): Promise<void> {
 	}
 	// The same place is tried twice. After that, and at a single day that holds
 	// more than one page, the round goes on: a place that never answers must not
-	// hide the late activities of all others. The next round comes back to it.
+	// hide the late activities of all others. The next round comes back to it, and
+	// the single pass through the deeper years remembers it.
 	pending.tries=tries;
 	if(rows===null&&tries<2) return;
+	if(rows===null&&REPLAY_TURNS[round.turn]==="deep")
+		round.deep_failed=[...(round.deep_failed??[]),piece];
 	// A row that cannot be read is reported by deliver. It must not hold the
 	// round at this window either.
 	try {
@@ -1766,14 +1780,16 @@ async function replayActivities(s: StreamRun, grant: DayRange): Promise<void> {
 }
 
 /** Moves the round to the place below `piece`. */
-function goOn(round: ActivityReplay, pending: Window, piece: Window, lower: string): void {
+function goOn(round: ActivityReplay, pending: Window & { again?: true }, piece: Window, lower: string): void {
 	const next=addDays(piece.from,-1);
 	if(next>=pending.from) {
-		round.pending={from:pending.from,to:next,days:WINDOW_DAYS};
+		round.pending={from:pending.from,to:next,days:WINDOW_DAYS,...(pending.again?{again:true}:{})};
 		return;
 	}
 	const tier=REPLAY_TURNS[round.turn]!;
-	if(tier==="deep"&&next<lower) {
+	if(pending.again) {
+		// Read again after the single pass, which stays done.
+	} else if(tier==="deep"&&next<lower) {
 		round.deep_done=true;
 		delete round.deep;
 	} else round[tier]=next;

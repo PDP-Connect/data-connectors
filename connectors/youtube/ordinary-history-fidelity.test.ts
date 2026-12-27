@@ -231,5 +231,7 @@ test("a private video held from an older position stays held after that position
     const next=openVideoMetadataMemory({head_anchor_ids:["fictional02|2026-12-21"],...first.fields()},mode);
     assert.equal(next.hold(id,gone,mode==="phone_history"?"fictional01":key),true,mode);
     assert.equal(next.hold(id,{...invented,video_title:"Back again"},key),false,mode);
+    // A video that never shows details, marked once: it is sent when it is back.
+    assert.equal(next.hold(id,{...gone,unavailable:false},key),false,mode);
   }
 });
