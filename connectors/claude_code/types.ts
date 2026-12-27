@@ -176,9 +176,10 @@ export interface ClaudeSessionsCursorV1 {
 	file_mtimes: Record<string, number>;
 	/**
 	 * 2 once given names, and messages typed while Claude works, were read;
-	 * 3 once a given name stayed with its own session.
+	 * 3 once a given name stayed with its own session;
+	 * 4 once an automatic title did; 5 once every summary was sent.
 	 */
-	local_jsonl_cursor_version: 1 | 2 | 3 | 4;
+	local_jsonl_cursor_version: 1 | 2 | 3 | 4 | 5;
 	/** Start date the runtime applied to the sessions sent so far. */
 	read_since?: string;
 	session_aggregates: Record<string, SessionAccumulator>;

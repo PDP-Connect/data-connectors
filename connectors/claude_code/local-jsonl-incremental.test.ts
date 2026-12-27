@@ -515,7 +515,7 @@ test("M17: matching legacy mtimes establish rich state without transcript replay
 			},
 		},
 	});
-	assert.equal(migrated.records.length, 0);
+	assert.deepEqual(recordIds(migrated.records, "messages"), []);
 	assert.equal(
 		(migrated.states.messages as { local_jsonl_cursor_version: number })
 			.local_jsonl_cursor_version,
@@ -591,10 +591,8 @@ test("M17 live legacy shape: 11,378 mtime entries baseline matching sources whil
 	);
 	assert.equal(
 		migrated.records.filter((record) => record.stream === "sessions").length,
-		58,
-		"only the 58 forensic-changed subagent files are mtime-mismatched; each is " +
-			"now its own session record. The top-level session and the pre-existing " +
-			"worker.jsonl subagent session are both correctly baselined and do not replay",
+		60,
+		"a change time does not say that a summary was sent, so each is sent once",
 	);
 	for (const stream of ["messages", "sessions"] as const) {
 		const cursor = migrated.states[stream] as {
@@ -604,7 +602,7 @@ test("M17 live legacy shape: 11,378 mtime entries baseline matching sources whil
 		};
 		assert.equal(
 			cursor.local_jsonl_cursor_version,
-			stream === "messages" ? 5 : 4,
+			5,
 			`${stream} writes its current cursor version`,
 		);
 		assert.equal(
@@ -1032,9 +1030,9 @@ test("legacy baseline migration writes bounded private rich state", async () => 
 		},
 	};
 	const migrated = await run({ ...source, state: legacyState });
-	assert.equal(
-		migrated.records.length,
-		0,
+	assert.deepEqual(
+		recordIds(migrated.records, "messages"),
+		[],
 		"M17: matching legacy mtimes baseline without replay",
 	);
 	const childCursor = migrated.states.messages as {
@@ -1366,7 +1364,7 @@ test("M24: Claude mtime touch queues no transcript records while advancing its d
 		assert.equal(
 			(persistedState.sessions as { local_jsonl_cursor_version?: number })
 				.local_jsonl_cursor_version,
-			4,
+			5,
 			"first migration commits the current session cursor",
 		);
 		assert.ok(
@@ -3232,10 +3230,9 @@ test("a history that 0.3.46 stored and 0.3.47 read again keeps its messages and 
 	const after = await run({ ...source, state });
 	assert.equal(recordIds(after.records, "messages").length, 0);
 	assert.deepEqual(store(after.records, stored), before);
-	assert.deepEqual(
-		after.records.map((record) => [record.data.id, record.data.title]),
-		[[THIRD_SESSION, "Title of the third"]],
-		"only the session with the wrong name is sent again",
+	assert.equal(
+		sessionRow(after.records, THIRD_SESSION)?.title,
+		"Title of the third",
 	);
 	const steady = await run({ ...source, state: after.states });
 	assert.equal(steady.records.length, 0);
@@ -3275,6 +3272,21 @@ test("a place that 0.3.57 saved is read without a repeat, and saved without its 
 		state: { ...next.states, ...only.states },
 	});
 	assert.deepEqual(all.records, []);
+});
+
+test("a summary that an older version marked as sent, but never sent, comes with the next sync", async () => {
+	const source = await makeSource();
+	const first = await run(source);
+	const all = recordIds(first.records, "sessions");
+	assert.equal(all.length, 2, "the session and its sub-agent");
+	const state = structuredClone(first.states) as Record<string, SavedMessages>;
+	assert.ok(state.sessions);
+	state.sessions.local_jsonl_cursor_version = 4;
+	const next = await run({ ...source, state });
+	assert.deepEqual(recordIds(next.records, "sessions"), all);
+	assert.deepEqual(recordIds(next.records, "messages"), []);
+	const steady = await run({ ...source, state: next.states });
+	assert.deepEqual(steady.records, []);
 });
 
 test("an attachments-only sync saves its place under its own name, and a later sync of both goes on from it", async () => {

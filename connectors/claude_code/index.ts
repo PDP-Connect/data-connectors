@@ -365,14 +365,21 @@ const MESSAGES_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
  * the messages typed while Claude works, but a given name could also reach
  * another session of the same file; 3 = the same for an automatic title; 4 =
  * first format without that fault. Older sessions are built from their files
- * once more, and only the changed ones are sent.
+ * once more. 5 = first format whose summaries were all sent: a place made from
+ * the first format, change times alone, could hold some that never were. So
+ * each summary beside an older format is sent once, without reading its files.
  */
-const SESSIONS_CURSOR_VERSION = 4 as const;
+const SESSIONS_CURSOR_VERSION = 5 as const;
+/** Formats whose list of the summaries to make again can be believed. */
+const SOUND_SESSIONS_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
+	4,
+	SESSIONS_CURSOR_VERSION,
+]);
 const SESSIONS_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
 	1,
 	2,
 	3,
-	SESSIONS_CURSOR_VERSION,
+	...SOUND_SESSIONS_CURSOR_VERSIONS,
 ]);
 
 export function isMessageType(type: string | undefined): boolean {
@@ -2058,7 +2065,9 @@ function readStaleSessionIds(
 	saved: ClaudeCodeState["sessions"],
 ): readonly string[] | null {
 	const ids: unknown = saved?.stale_session_ids;
-	return saved?.local_jsonl_cursor_version === SESSIONS_CURSOR_VERSION &&
+	return SOUND_SESSIONS_CURSOR_VERSIONS.has(
+		saved?.local_jsonl_cursor_version,
+	) &&
 		Array.isArray(ids) &&
 		ids.every((id) => typeof id === "string")
 		? ids
@@ -2669,7 +2678,6 @@ async function foldSessions(input: {
 	isRemoved: (path: string) => boolean;
 	limitBytes: number;
 	sizes: ReadonlyMap<string, number>;
-	onScanned: (path: string, mtimeMs: number, ids: Set<string>) => void;
 	sourceGaps: Record<string, ClaudeSourceGap>;
 	sources: readonly ClaudeJsonlSource[];
 	staleIds: Set<string>;
@@ -2687,19 +2695,13 @@ async function foldSessions(input: {
 		sessionAccumulators: Map<string, SessionAccumulator>,
 	) =>
 		tryScanTranscript(source.path, input.sourceGaps, async () => {
-			const scanned = await scanSessionSource({
+			return await scanSessionSource({
 				cursor,
 				projectDir: source.projectDir,
 				sessionAccumulators,
 				source,
 				telemetry,
 			});
-			input.onScanned(
-				source.path,
-				scanned.cursor.observed_mtime_ms,
-				scanned.sessionIds,
-			);
-			return scanned;
 		});
 
 	const sourceOrder = new Map(sources.map((source, i) => [source.path, i]));
@@ -4062,7 +4064,6 @@ if (isMainModule(import.meta.url)) {
 								for (const id of sessionIdsOf(cursor)) staleSessionIds.add(id);
 							}
 						}
-						const changedLegacySessionIds = new Set<string>();
 						const folded = await foldSessions({
 							aggregates: sessionAccumulators,
 							cursors: nextSessionCursors,
@@ -4071,18 +4072,6 @@ if (isMainModule(import.meta.url)) {
 								sessionLegacyJsonlMtimes.size > 0
 									? Number.POSITIVE_INFINITY
 									: RUN_LIMIT_BYTES,
-							onScanned: (path, mtimeMs, ids) => {
-								if (
-									sessionsUsesLegacyJsonlMtimes &&
-									!matchesLegacyJsonlMtime(
-										sessionLegacyJsonlMtimes,
-										path,
-										mtimeMs,
-									)
-								) {
-									for (const id of ids) changedLegacySessionIds.add(id);
-								}
-							},
 							sizes: fileSizes,
 							sourceGaps: sessionSourceGaps,
 							sources,
@@ -4141,18 +4130,11 @@ if (isMainModule(import.meta.url)) {
 							coverage,
 							emitRecord,
 							next: sessionAccumulators,
-							// A legacy checkpoint has no aggregate snapshot. Treat only the
-							// session ids contributed by an mtime-mismatched/new source as
-							// changed; matching sources were fully scanned to establish their
-							// cursors and aggregate contribution, not replayed from an
-							// all-or-nothing migration switch.
-							prior: sessionsUsesLegacyJsonlMtimes
-								? Object.fromEntries(
-										[...sessionAccumulators].filter(
-											([sessionId]) => !changedLegacySessionIds.has(sessionId),
-										),
-									)
-								: sentSessionAggregates,
+							prior:
+								sessionsRaw?.local_jsonl_cursor_version ===
+								SESSIONS_CURSOR_VERSION
+									? sentSessionAggregates
+									: {},
 							requested,
 						});
 						const sessionAggregates = Object.fromEntries(sessionAccumulators);
