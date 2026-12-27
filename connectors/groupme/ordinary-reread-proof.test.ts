@@ -38,15 +38,20 @@ function row(i: number) {
 	};
 }
 
-type Failure = "network" | 408 | 429 | 503;
+type Failure = "network" | "malformed" | 408 | 429 | 503;
 async function journey(
 	host: Host,
 	failedRounds: number,
 	failure: Failure = 503,
 	absentOnce = false,
 	fullAtRecovery = false,
+	olderUnavailable = false,
+	multipleGroups = false,
 ) {
 	const source = Array.from({ length: 101 }, (_, i) => row(i));
+	const secondGroup = "invented-second-group";
+	const groupIds = multipleGroups ? [GROUP, secondGroup] : [GROUP];
+	const secondId = (id: string) => `second-${id}`;
 	const kept = {
 		positions: {} as Record<string, unknown>,
 		gaps: new Map<string, DetailGapStartEntry>(),
@@ -57,6 +62,7 @@ async function journey(
 	const progress: string[] = [];
 	const failedReads: number[] = [];
 	const rereadAnchors: (string | null)[][] = [];
+	const secondRereadAnchors: (string | null)[][] = [];
 	try {
 		__setZeroDelayHttpGovernorForTests();
 		for (const step of Array.from(
@@ -81,6 +87,7 @@ async function journey(
 				source.splice(51, 0, late);
 			}
 			const anchors: (string | null)[] = [];
+			const secondAnchors: (string | null)[] = [];
 			let failures = 0;
 			globalThis.fetch = async (input) => {
 				const url = new URL(
@@ -96,48 +103,67 @@ async function journey(
 						response:
 							Number(url.searchParams.get("page")) === 1 &&
 							!(absentOnce && step === 2)
-								? [
-										{
-											id: GROUP,
-											name: "Invented group",
-											description: null,
-											avatar_url: null,
-											created_at: BASE,
-											updated_at: BASE,
-											members_count: 3,
-											messages_count: source.length,
-										},
-									]
+								? groupIds.map((id) => ({
+										id,
+										name: "Invented group",
+										description: null,
+										avatar_url: null,
+										created_at: BASE,
+										updated_at: BASE,
+										members_count: 3,
+										messages_count: source.length,
+									}))
 								: [],
 					});
 				}
-				assert.equal(url.pathname, "/v3/groups/" + GROUP + "/messages");
+				const groupId = groupIds.find(
+					(id) => url.pathname === `/v3/groups/${id}/messages`,
+				);
+				assert.ok(groupId);
+				const second = groupId === secondGroup;
+				const groupSource = second
+					? source.map((r) => ({ ...r, id: secondId(r.id) }))
+					: source;
 				const after = url.searchParams.get("after_id"),
 					before = url.searchParams.get("before_id"),
 					anchor = after ?? before;
 				const index =
 					anchor === null
-						? source.length
-						: source.findIndex((r) => r.id === anchor);
+						? groupSource.length
+						: groupSource.findIndex((r) => r.id === anchor);
 				assert.ok(index >= 0);
 				assert.equal(Number(url.searchParams.get("limit")), 100);
-				if (!after) anchors.push(before);
+				if (!after) (second ? secondAnchors : anchors).push(before);
 				// This is the prior 100-message window advertised in the manifest.
 				// Other requests in this run succeed. A temporary 503 on any retry
 				// of this single page is consistent with the random-sync fixture.
 				if (step > 0 && step <= failedRounds && before !== null && !after) {
-					failures++;
+					if (!second) failures++;
 					if (failure === "network")
 						throw new TypeError("Invented temporary transport error");
+					if (failure === "malformed")
+						return new Response('{"response":', {
+							status: 200,
+							headers: { "Content-Type": "application/json" },
+						});
 					return new Response("Temporary invented read failure", {
 						status: failure,
 					});
 				}
+				if (
+					olderUnavailable &&
+					step === 2 &&
+					before === (second ? secondId("fictional-101") : "fictional-101")
+				)
+					return Response.json(
+						{ meta: { code: 404, errors: ["Not found"] }, response: null },
+						{ status: 404 },
+					);
 				const page = after
-					? source.slice(index + 1, index + 101)
-					: source.slice(0, index).reverse().slice(0, 100);
+					? groupSource.slice(index + 1, index + 101)
+					: groupSource.slice(0, index).reverse().slice(0, 100);
 				return Response.json({
-					response: { count: source.length, messages: page },
+					response: { count: groupSource.length, messages: page },
 				});
 			};
 			const run = await runOnce(
@@ -174,12 +200,14 @@ async function journey(
 			}
 			assert.equal(
 				stored.size,
-				source.length -
-					(failedRounds === 1 && step >= 2 && !fullAtRecovery ? 1 : 0),
+				groupIds.length *
+					(source.length -
+						(failedRounds === 1 && step >= 2 && !fullAtRecovery ? 1 : 0)),
 				"all original and burst rows are still present, with no extra history import",
 			);
 			failedReads.push(failures);
 			rereadAnchors.push(anchors);
+			secondRereadAnchors.push(secondAnchors);
 			const state = kept.positions[STREAM] as {
 				cursors?: Record<string, string>;
 				recent_like_rereads?: Record<string, string[]>;
@@ -190,6 +218,14 @@ async function journey(
 				"the forward position advances despite failed rereads",
 			);
 			const owed = state.recent_like_rereads?.[GROUP] ?? [];
+			if (multipleGroups) {
+				assert.equal(state.cursors?.[secondGroup], secondId(source.at(-1)!.id));
+				assert.deepEqual(
+					state.recent_like_rereads?.[secondGroup] ?? [],
+					owed.map(secondId),
+				);
+				assert.equal(stored.get(secondId(priorHead.id))?.like_count, 0);
+			}
 			if (failedRounds === 1 && step >= 2 && !fullAtRecovery)
 				assert.ok(
 					!stored.has("fictional-99999"),
@@ -235,8 +271,10 @@ async function journey(
 				);
 				assert.equal(
 					stored.get(priorHead.id)?.like_count,
-					1,
-					"old like is recovered as soon as the service answers",
+					olderUnavailable ? 0 : 1,
+					olderUnavailable
+						? "an unavailable older read cannot claim a fresh like count"
+						: "old like is recovered as soon as the service answers",
 				);
 			}
 		}
@@ -253,8 +291,8 @@ async function journey(
 			for (let step = 1; step <= failedRounds; step++)
 				assert.equal(
 					failedReads[step],
-					3,
-					"one failed ordinary request uses the existing three-attempt budget, no extra while it fails",
+					failure === "malformed" ? 1 : 3,
+					"the failed ordinary request uses its existing request budget, no extra while it fails",
 				);
 			assert.ok(
 				progress.some((s) => s.includes("The next sync checks them again")),
@@ -288,6 +326,33 @@ async function journey(
 			[null],
 			"a later ordinary sync does not retry a cleared debt",
 		);
+		if (olderUnavailable) {
+			const notices = progress.filter((s) =>
+				s.startsWith("Some older likes in "),
+			);
+			assert.deepEqual(notices, [
+				multipleGroups
+					? "Some older likes in multiple groups could not be checked and may be out of date."
+					: "Some older likes in one group could not be checked and may be out of date.",
+			]);
+			if (multipleGroups) {
+				assert.deepEqual(secondRereadAnchors[recoveryStep], [
+					null,
+					secondId("fictional-101"),
+				]);
+				assert.deepEqual(secondRereadAnchors[recoveryStep + 1], [null]);
+			}
+			assert.equal(
+				notices.length,
+				1,
+				"one neutral notice for the unavailable old window",
+			);
+			assert.equal(
+				progress.filter((s) => s === "The next sync checks them again").length,
+				1,
+				"only the original temporary failure promises another check",
+			);
+		}
 		return stored.get(priorHead.id)?.like_count;
 	} finally {
 		globalThis.fetch = originalFetch;
@@ -326,4 +391,30 @@ test("a temporarily absent group keeps its debt inert until it appears again", a
 
 test("a full history read keeps the like debt until its own reread succeeds", async () => {
 	assert.equal(await journey(HOSTS[0]!, 1, 503, false, true), 1);
+});
+
+test("a malformed successful reread keeps the same ordinary window for a later healthy sync", async () => {
+	assert.deepEqual(
+		[
+			await journey(HOSTS[0]!, 1, "malformed"),
+			await journey(HOSTS[1]!, 1, "malformed"),
+			await journey(HOSTS[2]!, 1, "malformed"),
+		],
+		[1, 1, 1],
+	);
+});
+
+test("an unavailable owed older reread clears as before but explains the unproven likes once", async () => {
+	assert.deepEqual(
+		[
+			await journey(HOSTS[0]!, 1, 503, false, false, true),
+			await journey(HOSTS[1]!, 1, 503, false, false, true),
+			await journey(HOSTS[2]!, 1, 503, false, false, true),
+		],
+		[0, 0, 0],
+	);
+});
+
+test("unavailable older reads in two groups yield one accurate plural notice", async () => {
+	assert.equal(await journey(HOSTS[0]!, 1, 503, false, false, true, true), 0);
 });

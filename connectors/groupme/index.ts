@@ -1708,6 +1708,8 @@ function beforeMessage(id: string | undefined): { before_id?: string } {
 	return id === undefined ? {} : { before_id: id };
 }
 
+type RecentLikeRereadResult = number | "retry" | "failed" | "unavailable";
+
 /**
  * Read the 100 messages before the new ones once more and emit those that
  * changed. The forward walk never sees a stored message again, but people
@@ -1732,7 +1734,7 @@ async function rereadRecentGroupMessages(
 	uploader: BlobUploader | undefined,
 	emitAttachmentRecord: AttachmentRecordEmitter | undefined,
 	seen: Set<string>,
-): Promise<number | "retry" | "failed"> {
+): Promise<RecentLikeRereadResult> {
 	let resp: GroupMessagesResponse;
 	try {
 		resp = await fetchMessagesPage(token, groupId, {
@@ -1755,6 +1757,13 @@ async function rereadRecentGroupMessages(
 		// explicitly, and protocol RetryExhaustedError carries the response
 		// or a fetch transport exception.
 		if (error instanceof ConnectorRateLimitedError) return "retry";
+		// A malformed successful response is also an uncompleted read.
+		// Keep the existing debt; do not make an extra request here.
+		if (error instanceof SyntaxError) return "retry";
+		// A generic not-found response proves no reason or replacement anchor.
+		// Distinguish it solely to report an unavailable previously owed read.
+		if (error instanceof GroupMeHttpError && error.status === 404)
+			return "unavailable";
 		const cause =
 			error instanceof RetryExhaustedError ? error.originalCause : undefined;
 		if (cause instanceof TypeError) return "retry";
@@ -2807,7 +2816,7 @@ export function groupMessageShortfall(
 interface NewGroupMessages extends PerConversationWalkResult {
 	/** Stored messages looked at once more. */
 	readAgain: number;
-	rereadResult: number | "retry" | "failed";
+	rereadResult: RecentLikeRereadResult;
 	rereadSeen: Set<string>;
 }
 
@@ -3049,6 +3058,7 @@ export async function collectGroupMessages(
 			// are like updates to stored records, not a new history import.
 			let rereadOwed = false;
 			let rereadOverflow = false;
+			const olderRereadUnavailable = new Set<string>();
 			for (const [groupId, walk] of newMessages) {
 				const next: string[] = [];
 				const anchor = walk.firstNewMessageId;
@@ -3081,6 +3091,8 @@ export async function collectGroupMessages(
 								);
 					if (previous !== anchor) extraRead = true;
 					if (result === "retry") next.push(previous);
+					else if (result === "unavailable")
+						olderRereadUnavailable.add(groupId);
 					else if (typeof result === "number" && previous !== anchor)
 						considered += walk.rereadSeen.size - seenBefore;
 				}
@@ -3101,6 +3113,14 @@ export async function collectGroupMessages(
 					stream: "group_messages",
 					phase: "reread_failed",
 				});
+			}
+			if (olderRereadUnavailable.size > 0) {
+				await progressWithSignals(
+					olderRereadUnavailable.size === 1
+						? "Some older likes in one group could not be checked and may be out of date."
+						: "Some older likes in multiple groups could not be checked and may be out of date.",
+					{ stream: "group_messages", phase: "reread_failed" },
+				);
 			}
 			if (rereadOverflow) {
 				await progressWithSignals(
