@@ -296,12 +296,11 @@ const listPages = (visits: readonly string[]) =>
 
 for (const host of HOSTS) {
 	test(`orders without a position are read to the end once: ${host.name}`, async () => {
-		// Every sync of 0.6.43 ended as failed, and of a failed sync the desktop
-		// app keeps nothing.
+		// Every sync of 0.6.43 ended as failed, but its rows stay.
 		const person = updated(
 			host,
 			["orders"],
-			host.name === "desktop" ? [] : ALL,
+			ALL,
 		);
 		change(person, 8, 7);
 		const first = await person.sync();
@@ -360,9 +359,8 @@ for (const host of HOSTS) {
 	});
 }
 
-// No order's items are ever proven complete, in both versions, so a sync that
-// asks for items ends as failed and the desktop app holds nothing of it.
-for (const host of HOSTS.filter(({ name }) => name !== "desktop"))
+// No order's items are ever proven complete, in both versions.
+for (const host of HOSTS)
 	test(`items that were still missing arrive: ${host.name}`, async () => {
 		const person = updated(host, ["orders", "order_items"], ALL);
 		for (const n of ALL) {

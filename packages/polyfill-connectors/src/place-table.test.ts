@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
 import {
-	desktop,
 	HOSTS,
 	type Host,
 	type Kept,
@@ -128,14 +127,8 @@ test("every pair of endings: the place is kept when something moved, and nothing
 										const place = aWent || bMoved || !unfinished;
 
 										assert.equal(decision.place !== null, place, name);
-										// The old desktop app loses the place beside any notice.
-										if (host !== desktop)
-											assert.equal(
-												kept.positions.includes("notes"),
-												place,
-												name,
-											);
-										if (host !== desktop && (unfinished || owed > 0))
+										assert.equal(kept.positions.includes("notes"), place, name);
+										if (unfinished || owed > 0)
 											assert.equal(
 												kept.complete.includes("notes"),
 												false,
@@ -190,7 +183,7 @@ test("every pair of endings: the place is kept when something moved, and nothing
 										if (unfinished || owed > 0)
 											assert.notEqual(decision.say, "nothing", name);
 									}
-	assert.equal(cases, 3 * 4 * 4 * 2 ** 6);
+	assert.equal(cases, HOSTS.length * 4 * 4 * 2 ** 6);
 });
 
 test("one refused calendar at every sync: the others keep theirs", () => {

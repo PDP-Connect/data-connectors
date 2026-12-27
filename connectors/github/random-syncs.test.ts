@@ -9,7 +9,7 @@ import {
 	type DetailGapStartEntry,
 	type RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { desktop, HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
+import { HOSTS, phone, type Host } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { __setMaxGithubListPages, collectGithub, createGithubHttpGovernor } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
@@ -302,13 +302,13 @@ for (const host of HOSTS) {
 	});
 }
 
-test("a full refresh on the desktop app does not take away a pull request that failed", async (t) => {
+test("a full refresh on the phone does not take away a pull request that failed", async (t) => {
 	const source = new FictionalSource();
 	const sync = async (step: Step, fullRefresh: boolean, positions: Record<string, unknown>) => {
 		const mocked = t.mock.method(globalThis, "fetch", source.fakeFetch(step, () => {}));
 		try {
 			const run = await runOnce({
-				host: desktop, manifest: MANIFEST,
+				host: phone, manifest: MANIFEST,
 				streams: [{ name: "pull_requests" }],
 				validateRecord,
 				timeRangeFieldFor: consentTimeFieldResolver("github"),
@@ -317,9 +317,9 @@ test("a full refresh on the desktop app does not take away a pull request that f
 					createGithubHttpGovernor({ now: () => 0, sleep: () => {}, retrySleep: () => {} }),
 				),
 			}, { positions, gaps: new Map() }, fullRefresh);
-			return desktop.decide(run);
+			return phone.decide(run);
 		} finally { mocked.mock.restore(); }
 	};
 	assert.deepEqual((await sync({ fault: "detail" }, true, {})).replaced, []);
-	assert.deepEqual((await sync({}, true, {})).replaced, ["pull_requests"]);
+	assert.deepEqual((await sync({}, true, {})).replaced, []);
 });

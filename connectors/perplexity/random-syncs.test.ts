@@ -196,7 +196,7 @@ async function smallestFailing(host: Host, steps: Step[]): Promise<Step[]> {
 	return current;
 }
 
-test("random synthetic Perplexity series converge against the three host decisions", async () => {
+test("random synthetic Perplexity series converge against both host decisions", async () => {
 	for (let seed = 1; seed <= 200; seed++) {
 		const steps = stepsFor(seed);
 		for (const host of HOSTS) {
@@ -239,7 +239,7 @@ for (const host of HOSTS) {
 				(message.type === "SKIP_RESULT" || message.type === "PROGRESS") &&
 				message.stream === "messages" &&
 				/could not be read/.test(message.message ?? "")));
-			if (host.name !== "desktop") assert.ok(!decision.complete.includes("messages"));
+			assert.ok(!decision.complete.includes("messages"));
 		}
 		assert.equal(kept.stored.get("messages")!.size, 6);
 	});
@@ -255,6 +255,6 @@ for (const host of HOSTS) {
 		detailReads = 0;
 		const { decision } = await sync(host, source, kept, { threadBudget: 1 });
 		assert.equal(detailReads, 0);
-		if (host.name !== "desktop") assert.ok(!decision.complete.includes("messages"));
+		assert.ok(!decision.complete.includes("messages"));
 	});
 }

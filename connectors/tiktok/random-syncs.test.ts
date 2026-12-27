@@ -203,7 +203,7 @@ for (const host of HOSTS) {
 
 // Synthetic page-budget accounting only: never execute page scripts or
 // contact any source. Existing provider and per-run caps remain unchanged.
-for (const host of HOSTS.filter(candidate => candidate.name !== "desktop")) {
+for (const host of HOSTS) {
 	test(`a capped local fixture reserves a third of the existing pages for old debt on ${host.name}`, async () => {
 		const source = Array.from({ length: 40 }, (_, i) => ({ id: 901000 + i, day: i, text: "Fictional old " + i, collection: A }));
 		const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
@@ -255,7 +255,6 @@ for (const host of HOSTS.filter(candidate => candidate.name !== "desktop")) {
 type Place = { cursor: string; headResume?: { cursor: string } };
 type LongStream = Exclude<Stream, "collection_items">;
 const LONG = ["likes", "favorites", "videos", "following", "followers"] as const;
-const LIVE_HOSTS = HOSTS.filter(host => host.name !== "desktop"); // the desktop app keeps no place of a list cut short
 const placeOf = (positions: Record<string, unknown>, stream: LongStream) =>
 	(positions[stream] as { resume?: Place } | undefined)?.resume;
 
@@ -343,8 +342,8 @@ function longList(host: Host, stream: LongStream, length: number, maxPages: numb
 }
 
 test("300 seeded long lists with removed top rows, broken entries and refused places are read to the end", { timeout: 60_000 }, async () => {
-	for (const host of LIVE_HOSTS) for (const stream of LONG) for (let i = 0; i < 30; i++) {
-		const rng = random(0x71c70c + i * 10 + LONG.indexOf(stream) * 2 + LIVE_HOSTS.indexOf(host));
+	for (const host of HOSTS) for (const stream of LONG) for (let i = 0; i < 30; i++) {
+		const rng = random(0x71c70c + i * 10 + LONG.indexOf(stream) * 2 + HOSTS.indexOf(host));
 		const list = longList(host, stream, 30 + rng(50), 3 + rng(5));
 		// Drawn apart, so that the series stay the same.
 		const how = random(i + 7);
@@ -379,7 +378,7 @@ test("300 seeded long lists with removed top rows, broken entries and refused pl
 	}
 });
 
-for (const host of LIVE_HOSTS) for (const stream of ["likes", "followers"] as const) {
+for (const host of HOSTS) for (const stream of ["likes", "followers"] as const) {
 	test(`${stream}: the newest part passes the old place when the known top rows are gone, ${host.name}`, async () => {
 		const list = longList(host, stream, 80, 6);
 		await list.sync();
@@ -543,8 +542,8 @@ function manyCollections(host: Host, sizes: readonly number[], limits: { maxPage
 }
 
 test("240 seeded series of long collections: one bad entry, collection or place costs the others nothing", { timeout: 60_000 }, async () => {
-	for (const host of LIVE_HOSTS) for (let i = 0; i < 120; i++) {
-		const rng = random(0x5e1ec7 + i * 2 + LIVE_HOSTS.indexOf(host));
+	for (const host of HOSTS) for (let i = 0; i < 120; i++) {
+		const rng = random(0x5e1ec7 + i * 2 + HOSTS.indexOf(host));
 		const world = manyCollections(host, [rng(30), 4 + rng(40), 4 + rng(40)], { maxPages: 4 + rng(4), maxRequests: 12 + rng(12) });
 		const done: string[] = [];
 		try {
@@ -576,7 +575,7 @@ test("240 seeded series of long collections: one bad entry, collection or place 
 	}
 });
 
-for (const host of LIVE_HOSTS) {
+for (const host of HOSTS) {
 	test(`collections that use up a sync's requests go on with the next one, ${host.name}`, async () => {
 		const world = manyCollections(host, [20, 20, 20, 20], { maxPages: 50, maxRequests: 14 });
 		let syncs = 0;

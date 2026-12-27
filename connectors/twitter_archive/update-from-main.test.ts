@@ -311,11 +311,10 @@ for (const host of HOSTS) {
 		["finished syncs", POSITION, ROWS],
 		// A post without a readable date held back the position of the posts.
 		["syncs with an unreadable post", { direct_messages: LAST }, ROWS],
-		// The desktop app stores nothing of a sync that stopped.
 		[
 			"a first sync that stopped",
 			{},
-			host.name === "desktop" ? {} : { tweets: ROWS.tweets.slice(0, 2) },
+			{ tweets: ROWS.tweets.slice(0, 2) },
 		],
 	] as const) {
 		test(`the same archive again, then a newer one, after ${name}, ${host.name}`, async (t) => {

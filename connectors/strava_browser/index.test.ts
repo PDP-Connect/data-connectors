@@ -2186,7 +2186,7 @@ test("detail backfill updates the keyed inventory in batches of 100", async () =
 	);
 });
 
-for (const host of HOSTS.filter(({ name }) => name !== "desktop")) {
+for (const host of HOSTS) {
 	test(`an unreadable detail stays owed without losing the place on ${host.name}`, async () => {
 		const unavailable = "91000000001";
 		const source = [unavailable, "91000000002", "91000000003"];

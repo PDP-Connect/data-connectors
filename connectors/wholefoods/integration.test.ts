@@ -3841,14 +3841,3 @@ for (const host of HOSTS) {
 		assert.equal(stored.size, 40);
 	});
 }
-
-test("a robot check in a full refresh does not empty the nutrition list of the desktop app", async () => {
-	const desktop = HOSTS.find(({ name }) => name === "desktop")!;
-	const refresh = async (blocked?: string) =>
-		desktop.decide(await runOnce({
-			host: desktop, manifest: { streams: [{ name: "nutrition" }] }, streams: ["nutrition"], validateRecord,
-			collect: (ctx) => collectRequested({ ...ctx, page: fortyProductSite(new Set(), [], blocked) } as BrowserCollectContext),
-		}, { positions: {}, gaps: new Map() }, true));
-	assert.deepEqual((await refresh(fortyProducts[2])).replaced, []);
-	assert.deepEqual((await refresh()).replaced, ["nutrition"]);
-});

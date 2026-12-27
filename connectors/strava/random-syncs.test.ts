@@ -185,7 +185,7 @@ async function shortest(host: Host, dir: string, steps: Step[]): Promise<Step[]>
 	return steps;
 }
 
-test("200 seeded Strava manual-export journeys across the three hosts", { timeout: 60_000 }, async () => {
+test("200 seeded Strava manual-export journeys across both hosts", { timeout: 60_000 }, async () => {
 	const dir = await mkdtemp(join(tmpdir(), "strava-random-"));
 	try {
 		for (let seed = 1; seed <= 200; seed++) {

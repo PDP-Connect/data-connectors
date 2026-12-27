@@ -502,9 +502,7 @@ for (const host of HOSTS) {
 	});
 }
 
-// The desktop app keeps no position beside the notice that 0.2.45 sends when it
-// stops in the middle, so a person there cannot have this one.
-for (const host of HOSTS.filter(({ name }) => name !== "desktop")) {
+for (const host of HOSTS) {
 	test(`a first read that stopped in an old year goes on in it: ${host.name}`, async () => {
 		const unread = new Set([
 			orderId(2024, 1),

@@ -16,7 +16,6 @@ import {
 	type DetailGapStartEntry,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
-	desktop,
 	HOSTS,
 	type Host,
 	phone,
@@ -227,8 +226,6 @@ function app(host: Host, ynab: Ynab, streams = STREAMS) {
 					: [],
 			);
 			return {
-				// The desktop app would drop the place for a notice, so there only
-				// the words of the sync tell that months are missing.
 				complete:
 					decision.complete.includes("month_categories") &&
 					!said.some((words) => /the next syncs? /.test(words ?? "")),
@@ -410,12 +407,17 @@ test("a place saved by the version before causes no second full read", async () 
 	}
 });
 
-test("a full refresh on the desktop app replaces the list only with every month", async () => {
+test("a full refresh on the phone reads every month over bounded syncs", async () => {
 	const ynab = madeUpYnab([A]);
-	const one = app(desktop, ynab);
+	const one = app(phone, ynab);
 	await one.finish(4);
+	const before = ynab.read.length;
 	const refresh = await one.sync(undefined, { fullRefresh: true });
-	assert.equal(refresh.read.length, MONTHS);
+	assert.equal(refresh.read.length, MONTHS_PER_SYNC);
+	assert.equal(refresh.complete, false);
+	one.assertAll();
+	await one.finish(4);
+	assert.deepEqual([...new Set(ynab.read.slice(before))].sort(), CALENDAR.map(day => `${A}:${day}`).sort());
 	one.assertAll();
 });
 

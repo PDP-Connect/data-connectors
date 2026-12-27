@@ -3,14 +3,13 @@
 
 /**
  * "Read everything again" while one calendar cannot be read, on the models of
- * the three hosts. Everything here is made up.
+ * the two hosts. Everything here is made up.
  */
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import {
-	desktop,
 	HOSTS,
 	type Host,
 	server,
@@ -131,21 +130,6 @@ for (const host of HOSTS)
 			for (const { stored } of syncs)
 				assert.deepEqual(stored, { calendars: 2, events: 2 });
 		});
-
-test("the desktop app is told which list did not come whole, and only then", async () => {
-	const account = new Account();
-	const whole = desktop.decide(await one(desktop, account, true));
-	assert.deepEqual(whole.replaced, ["calendars", "events"]);
-	account.status = 403;
-	assert.deepEqual(desktop.decide(await one(desktop, account, true)).replaced, [
-		"calendars",
-	]);
-	account.status = undefined;
-	account.badRow = true;
-	assert.deepEqual(desktop.decide(await one(desktop, account, true)).replaced, [
-		"events",
-	]);
-});
 
 test("the server still saves the place beside a calendar that Google refuses", async () => {
 	const account = new Account();

@@ -267,11 +267,7 @@ for (const host of HOSTS)
 			const last = await once();
 			assert.equal(last.error, undefined);
 
-			// The desktop app keeps no position beside a notice, so there a list
-			// above the page limit ends where it ended before the update.
-			const reach =
-				host.name === "desktop" ? Math.min(100, source.length) : source.length;
-			const read = [...source].sort((a, b) => b.hour - a.hour).slice(0, reach);
+			const read = [...source].sort((a, b) => b.hour - a.hour);
 			const wanted = read.filter((p) => !since || isoOf(p) >= since);
 			for (const p of wanted)
 				assert.deepEqual(
@@ -296,8 +292,7 @@ for (const host of HOSTS)
 				app.rows.post_likes?.size,
 				new Set([...read, ...newestFirst.slice(0, Math.min(count, 100))]).size,
 			);
-			if (reach === source.length)
-				assert.ok(last.complete.includes("posts"), "the list comes to an end");
+			assert.ok(last.complete.includes("posts"), "the list comes to an end");
 		});
 
 // ─── Following and profile, through the whole collector ─────────────────
@@ -478,9 +473,7 @@ for (const host of HOSTS)
 			for (let i = 0; i < 3; i += 1)
 				assert.equal((await once()).error, undefined);
 
-			const reach =
-				host.name === "desktop" ? Math.min(400, source.length) : source.length;
-			for (const a of source.slice(0, reach))
+			for (const a of source)
 				assert.deepEqual(app.rows.following?.get(a.id), accountRow(a), a.id);
 			for (let n = 1; n <= stored; n += 1)
 				assert.ok(app.rows.following?.has(`f${n}`), `f${n} is still stored`);

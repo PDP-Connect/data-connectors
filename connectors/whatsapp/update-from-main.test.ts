@@ -641,10 +641,6 @@ for (const host of HOSTS) {
 	test(`a first sync that stopped before the update, ${host.name}`, async (t) => {
 		const dir = await importFolder(t);
 		const kept = memory(STOPPED);
-		// The desktop app stores nothing of a failed sync.
-		if (host.name === "desktop") {
-			for (const rows of kept.rows.values()) rows.clear();
-		}
 		for (let i = 0; i < 2; i += 1) {
 			await sync(host, dir, kept, STOPPED.files);
 			assert.deepEqual(shown(kept), CHAT_SHOWN);

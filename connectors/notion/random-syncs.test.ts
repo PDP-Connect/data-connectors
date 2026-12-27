@@ -231,9 +231,7 @@ for (const stream of ["pages", "databases"] as const) {
 					if (message.type === "STATE" && decision.positions.includes(message.stream)) kept.positions[message.stream] = message.cursor;
 				}
 				done = stored.size === source.length;
-				// The desktop app from before December does not read the counts of a
-				// stop, so it shows the list as complete until the rest is read.
-				if (!done && host.name !== "desktop") assert.ok(!decision.complete.includes(stream), "an unfinished list is not complete");
+				if (!done) assert.ok(!decision.complete.includes(stream), "an unfinished list is not complete");
 			}
 			assert.ok(syncs <= 5);
 		});

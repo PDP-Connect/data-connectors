@@ -13,7 +13,7 @@ import type {
 	DetailGapStartEntry,
 	RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { desktop, HOSTS, type Host, phone, server } from "../_conformance/host-model/hosts.ts";
+import { HOSTS, type Host, phone, server } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { collectNotion, type NotionIO } from "./collect.ts";
 import { validateRecord } from "./schemas.ts";
@@ -122,12 +122,9 @@ function app(host: Host, source: Workspace) {
 				gaps.set(key, { ...message, gap_id: key } as DetailGapStartEntry);
 			}
 		}
-		// The desktop app from before December does not read the counts of a stop:
-		// it shows the list as complete until the next syncs have read the rest.
-		if (host !== desktop)
-			for (const stream of STREAMS)
-				if (rows[stream].size < source[stream].length)
-					assert.ok(!decision.complete.includes(stream), `unfinished ${stream} are not complete`);
+		for (const stream of STREAMS)
+			if (rows[stream].size < source[stream].length)
+				assert.ok(!decision.complete.includes(stream), `unfinished ${stream} are not complete`);
 		return run;
 	};
 	return { positions, rows, sync };
@@ -242,23 +239,25 @@ for (const [where, requests, unfinished] of [
 	["at the first request for the databases", ALL_PAGES + 1, ["databases"]],
 	["in the databases", ALL_PAGES + 1 + LISTS + 1, ["databases"]],
 ] as const)
-	test(`a full refresh that is stopped ${where} takes nothing away, on desktop`, async () => {
-		const source = workspace();
-		const kept = app(desktop, source);
-		await kept.sync(Number.POSITIVE_INFINITY);
-		// Changed long ago, so a stopped refresh does not get to it.
-		source.pages.push({ n: 50, edit: 0, text: "late" });
-		const had = STREAMS.map((stream) => [...kept.rows[stream].keys()]);
-		const run = await kept.sync(requests, true);
-		assert.equal(run.done.status, "succeeded", String(run.error));
-		assert.deepEqual(run.messages.flatMap((m) => (m.type === "SKIP_RESULT" ? [m.stream] : [])), unfinished);
-		for (const [i, stream] of STREAMS.entries())
-			for (const key of had[i] ?? []) assert.ok(kept.rows[stream].has(key), `${stream} ${key} is still there`);
-		source.given.clear();
-		assert.equal(await syncAll(source, kept, 1), 1);
-		// The position from before the refresh is still good for all other pages.
-		assert.deepEqual([...source.given], requests === FOUR_PAGES ? [[50, 1]] : []);
-	});
+	for (const host of HOSTS)
+		test(`a full refresh that is stopped ${where} takes nothing away, ${host.name}`, async () => {
+			const source = workspace();
+			const kept = app(host, source);
+			await kept.sync(Number.POSITIVE_INFINITY);
+			// Changed long ago, so a stopped refresh does not get to it.
+			source.pages.push({ n: 50, edit: 0, text: "late" });
+			const had = STREAMS.map((stream) => [...kept.rows[stream].keys()]);
+			const run = await kept.sync(requests, true);
+			assert.equal(run.done.status, "succeeded", String(run.error));
+			assert.deepEqual(run.messages.flatMap((m) => (m.type === "SKIP_RESULT" ? [m.stream] : [])), unfinished);
+			for (const [i, stream] of STREAMS.entries())
+				for (const key of had[i] ?? []) assert.ok(kept.rows[stream].has(key), `${stream} ${key} is still there`);
+			source.given.clear();
+			assert.equal(await syncAll(source, kept, 1), 1);
+			// A surviving host saves the partial refresh place, so the rest of that
+			// page and the late entry arrive on the next sync.
+			assert.deepEqual([...source.given], requests === FOUR_PAGES ? [[3, 1], [2, 1], [1, 1], [50, 1]] : []);
+		});
 
 test("a server full refresh rereads complete unchanged pages and databases", async () => {
 	const source = workspace();
@@ -338,24 +337,4 @@ test("server keeps its pause messages and phone saves an empty deferred database
 			},
 		]);
 	}
-});
-
-test("the desktop app gets a line and short counts for a pause, and no notice", async () => {
-	const source = workspace();
-	const kept = app(desktop, source);
-	const ofPages = endOf(await kept.sync(FOUR_PAGES)).filter((m) => "stream" in m && m.stream === "pages");
-	assert.deepEqual(ofPages, [
-		{ type: "STATE", stream: "pages", cursor: placeOf(kept, "pages") },
-		{ type: "PROGRESS", stream: "pages", message: "Notion asked for a pause, so a later sync reads the rest of your pages." },
-		{
-			type: "DETAIL_COVERAGE",
-			reference_only: true,
-			stream: "pages",
-			state_stream: "pages",
-			required_keys: [],
-			hydrated_keys: [],
-			considered: PAGES,
-			covered: 4,
-		},
-	]);
 });

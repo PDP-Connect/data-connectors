@@ -11,7 +11,6 @@ import type {
 	StreamScope,
 } from "@pdpp/connector-protocol";
 import {
-	desktop,
 	type Host,
 	phone,
 	server,
@@ -161,7 +160,6 @@ async function page(part: PlacePart, records: readonly RecordData[]) {
 	return taken;
 }
 
-// The old desktop app drops the place beside any notice; it is tested below.
 const HOSTS = [server, phone];
 
 test("an entry that cannot be read is counted and noted, the place moves on, and it is told until it is stored", async () => {
@@ -248,7 +246,7 @@ test("an entry on or after the end date does not cost the place", async () => {
 });
 
 test("deletions go out with the place, and never without it", async () => {
-	for (const host of [server, desktop]) {
+	for (const host of [server]) {
 		const w = syncs(host);
 		const gone = { ...note("a"), deleted: true };
 		const failed = await w.sync((part) => {

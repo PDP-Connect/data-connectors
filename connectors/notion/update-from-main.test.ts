@@ -442,8 +442,6 @@ for (const host of HOSTS)
 			}
 		});
 
-// The desktop app keeps no position beside a notice, with and without an
-// update, so there the pages after the pause wait for a sync without one.
 for (const host of HOSTS)
 	test(`a rate limit while every page comes again, ${host.name}`, async () => {
 		const source = workspace();

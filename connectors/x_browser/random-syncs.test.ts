@@ -152,8 +152,6 @@ export function registerRandomSyncs(make: Factory) {
 	for (const [name, steps] of Object.entries(written))
 		test(name, async () => {
 			for (const host of HOSTS) {
-				// The desktop app keeps no place after a stop at the limit, so it reads the first posts again.
-				if (host.name === "desktop" && steps.every((step) => step.cap)) continue;
 				const { actual, expected } = await journey(make, host, "posts", steps);
 				assert.deepEqual(actual, expected, host.name);
 			}

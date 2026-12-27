@@ -3,7 +3,7 @@
 
 /**
  * "Read everything again" while single chats cannot be read, on the models of
- * the three hosts. Everything here is made up; the fake page answers from memory.
+ * the two hosts. Everything here is made up; the fake page answers from memory.
  */
 
 import assert from "node:assert/strict";
@@ -14,7 +14,7 @@ import type {
 	EmittedMessage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
-	desktop,
+	phone,
 	HOSTS,
 	server,
 	type Host,
@@ -176,17 +176,11 @@ for (const host of HOSTS)
 				assert.deepEqual(stored, { chats: 4, messages: 8 });
 		});
 
-test("the desktop app still replaces a list that came whole", async (t) => {
+test("a phone refresh of chats alone has no message notice", async (t) => {
 	noPauses(t);
 	const source = new Account(3);
-	const whole = desktop.decide(await one(desktop, source, true));
-	assert.deepEqual(whole.replaced, ["chats", "messages"]);
-	// Every chat record came, and one message did not.
 	source.broken.set(uuid(2), "one turn");
-	const run = await one(desktop, source, true);
-	assert.deepEqual(notices(run.messages), ["messages"]);
-	assert.deepEqual(desktop.decide(run).replaced, ["chats"]);
-	const chatsOnly = await one(desktop, source, true, ["chats"]);
+	const chatsOnly = await one(phone, source, true, ["chats"]);
 	assert.deepEqual(notices(chatsOnly.messages), []);
 });
 
@@ -226,13 +220,13 @@ test("server: a full refresh over several syncs moves its place past a chat that
 	assert.equal(syncs.at(-1)?.stored.chats, 8);
 });
 
-test("desktop: a full refresh that stops at its time limit beside a failing chat clears nothing", async (t) => {
+test("phone: a full refresh that stops at its time limit beside a failing chat clears nothing", async (t) => {
 	noPauses(t);
 	const source = new Account(9);
 	// The first sync reads all, the second four chats, the others all.
 	const perRun = [1000, 4];
 	const { faults, syncs } = await runSyncs({
-		host: desktop,
+		host: phone,
 		manifest: MANIFEST,
 		validateRecord,
 		streams: STREAMS,

@@ -97,7 +97,7 @@ async function journey(host:Host,dir:string,seed:number,steps:readonly Step[]){
 	const ids=new Set([...records.values()].filter(r=>String(r.content).startsWith("fictional line ")&&Number(String(r.content).split(" ").at(-1))<300).map(r=>r.chat_id));
 	assert.equal(ids.size,1,"earlier/later main export keeps its chat identity");
 }
-test("200 seeded six-sync synthetic chat exports across server, desktop and phone models",async t=>{
+test("200 seeded six-sync synthetic chat exports across server and phone models",async t=>{
 	const dir=await mkdtemp(join(tmpdir(),"whatsapp-random-fixture-"));
 	t.after(()=>rm(dir,{recursive:true,force:true}));
 	for(let i=0;i<200;i++){

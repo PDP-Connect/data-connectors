@@ -313,7 +313,7 @@ async function shortest(
 }
 
 test("216 seeded Garmin sync series retain the latest source rows once per key", async () => {
-	// Balance six streams and three hosts; seed and shortest failing series in the assertion.
+	// Balance six streams and both hosts; seed and shortest failing series in the assertion.
 	for (let i = 0; i < 216; i++) {
 		const seed = SEED + i;
 		const host = HOSTS[i % HOSTS.length]!;

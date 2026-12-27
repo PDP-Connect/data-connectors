@@ -173,7 +173,7 @@ for (const host of HOSTS) {
 			assert.deepEqual(decision.positions, []);
 			const emitted = run.messages.flatMap(m => m.type === "RECORD" && m.stream === "orders" ? [m.key] : []);
 			assert.deepEqual(emitted.sort(), [id(1), id(3)]);
-			assert.equal(decision.rows, host.name !== "desktop", "host's failed-run retention rule");
+			assert.equal(decision.rows, true, "host's failed-run retention rule");
 		}
 	});
 	test(`${host.name}: a product without nutrition does not strand a healthy product`, async () => {

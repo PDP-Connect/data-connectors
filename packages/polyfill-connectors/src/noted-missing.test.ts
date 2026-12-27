@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-	desktop,
 	HOSTS,
 	phone,
 	type SyncRun,
@@ -12,7 +11,10 @@ import {
 import { type ItemNotRead, itemNotRead } from "./connector-runtime.ts";
 import { notedMissing } from "./noted-missing.ts";
 
-const say = (ctx: Parameters<typeof notedMissing>[0]["ctx"]): SyncRun => ({
+const say = (
+	ctx: Parameters<typeof notedMissing>[0]["ctx"],
+	fullRefresh = false,
+): SyncRun => ({
 	messages: [
 		{ type: "STATE", stream: "items", cursor: { at: 9, unread: ["4"] } },
 		...notedMissing({
@@ -26,9 +28,9 @@ const say = (ctx: Parameters<typeof notedMissing>[0]["ctx"]): SyncRun => ({
 		}),
 	],
 	done: { status: "succeeded", threw: false },
-	fullRefresh: ctx.replacesLists ?? false,
+	fullRefresh,
 	knownGaps: [],
-	manifest: [{ name: "items" }],
+	manifest: [{ name: "items", coverage_strategy: "full_inventory" }],
 	requested: new Map([["items", { name: "items" }]]),
 	withheldAtOrAfterUntil: new Set(),
 });
@@ -40,8 +42,8 @@ for (const host of HOSTS)
 	});
 
 test("an app that replaces lists keeps the missing item after a full refresh", () => {
-	const run = say({ collectionMode: "full_refresh", replacesLists: true });
-	assert.deepEqual(desktop.decide(run).replaced, []);
+	const run = say({}, true);
+	assert.deepEqual(phone.decide(run).replaced, []);
 });
 
 test("itemNotRead for an item in the position: a gap where the host stores it, else no plain skip", () => {

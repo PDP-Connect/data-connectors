@@ -192,7 +192,7 @@ test("first-page budget keeps a real head checkpoint before the next token exist
 });
 
 // A round must actually end even if its budget is smaller than a page.
-for (const host of HOSTS.filter(h => h.name !== "desktop")) {
+for (const host of HOSTS) {
 	for (const stream of ["trips", "receipts", "both"] as const) {
 		for (const business of ["present", "empty", "refused"] as const) {
 			test(`finite rounds (${business}, ${stream}, ${host.name})`, async () => {

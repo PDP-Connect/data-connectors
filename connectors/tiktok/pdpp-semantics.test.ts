@@ -1069,13 +1069,8 @@ for (const stream of ["likes", "favorites", "following", "followers"]) {
 				changes: Object.fromEntries(Array.from({ length: 12 }, (_, i) => [i + 2, () => source.prepend()])),
 				maxSyncs: 35, work: { used: source.used, perSync: 3 },
 			});
-			// Desktop's actual documented host decision drops every deferred
-			// position. Do not fake a green result or remove its incomplete notice.
-			const known = host.name === "desktop" ? [{ check: "stuck" as const, stream,
-				why: "desktop discards deferred STATE (host-model/README.md)" }] : [];
-			assertSyncs(report, known);
-			if (host.name !== "desktop") assert.equal(report.syncs.at(-1)?.stored[stream], source.ids().length);
-			else assert.equal(report.syncs[0]?.positions[stream], undefined);
+			assertSyncs(report);
+			assert.equal(report.syncs.at(-1)?.stored[stream], source.ids().length);
 		});
 	}
 }
@@ -1090,8 +1085,6 @@ for (const host of HOSTS) {
 		const first = await runOnce(plan, kept);
 		const state = first.messages.find((m) => m.type === "STATE" && m.stream === "likes");
 		assert.ok(state?.type === "STATE");
-		// Even the desktop can receive an already-existing synthetic checkpoint.
-		// Its own decision will not store a new deferred one.
 		kept.positions.likes = state.cursor;
 		const previous = structuredClone(state.cursor);
 		const scoped = await runOnce({ ...plan, streams: [{ name: "likes", resources: [source.ids()[0]!] }] }, kept);
@@ -1110,7 +1103,7 @@ for (const host of HOSTS) {
 		assert.notEqual(resume.cursor, tail);
 		assert.deepEqual(resume.headIds, asRecord(asRecord(previous).resume).headIds);
 		assert.ok(resume.headResume);
-		assert.equal(host.decide(next).positions.includes("likes"), host.name !== "desktop");
+		assert.equal(host.decide(next).positions.includes("likes"), true);
 	});
 }
 

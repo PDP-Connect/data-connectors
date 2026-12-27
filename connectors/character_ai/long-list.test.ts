@@ -18,8 +18,6 @@ import { type ApiChat, type ApiTurn, validateRecord } from "./schemas.ts";
 const MANIFEST = JSON.parse(
 	readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
 ) as SyncPlan["manifest"];
-/** The desktop app from before December drops the place beside any notice. */
-const KEEPS_PLACES = HOSTS.filter(({ name }) => name !== "desktop");
 /** The first 16 digits tell the chats apart, as in a real random id. */
 const uuid = (n: number): string => {
 	const hex = n.toString(16).padStart(8, "0");
@@ -114,7 +112,7 @@ const collecting = (account: () => Account, perRun: number, stopAt?: number) => 
 	};
 };
 
-for (const host of KEEPS_PLACES) {
+for (const host of HOSTS) {
 	test(`${host.name}: more chats than one run reads, one run cut, all arrive`, async (t) => {
 		noPauses(t);
 		const source = new Account();

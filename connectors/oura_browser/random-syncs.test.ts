@@ -123,7 +123,7 @@ async function shortestFailing(host: Host, steps: readonly Step[]): Promise<read
   return steps;
 }
 test("seeded synthetic readiness syncs on every host", async () => {
-  // 201 deterministic schedules, evenly assigned to the three hosts.
+  // 201 deterministic schedules, evenly assigned to both hosts.
   for (let seed = 1; seed <= 201; seed++) {
     const host = HOSTS[(seed - 1) % HOSTS.length]!;
     const steps = stepsFor(seed);

@@ -23,8 +23,6 @@ const MANIFEST = JSON.parse(
 const BASE = 1_767_225_600;
 const iso = (second: number): string =>
 	new Date((BASE + second) * 1000).toISOString();
-/** The desktop app drops a position beside any notice; see hosts.ts. */
-const KEEPING = HOSTS.filter((host) => host.name !== "desktop");
 const WINDOW = 4;
 
 interface Event {
@@ -224,7 +222,7 @@ async function untilDone(
 	throw new Error("it never ended");
 }
 
-for (const host of KEEPING) {
+for (const host of HOSTS) {
 	test(`${host.name}: histories longer than one run arrive once each, with new events in between`, async () => {
 		const account = {
 			chats: { main: events("m", 0, 61), other: events("o", 0, 33) },
@@ -338,11 +336,10 @@ for (const host of KEEPING) {
 	});
 }
 
-test("desktop: stores what each part brings and says that there is more", async () => {
-	const desktop = HOSTS.find((host) => host.name === "desktop");
-	assert.ok(desktop);
-	const account = { chats: { main: events("m", 0, 50) }, user: "one" };
-	const kept = nothing();
-	const ran = await sync(desktop, account, kept, { windows: 3 });
-	assert.deepEqual([ran.more, ran.gaps, kept.rows.size], [2, 0, 16]);
-});
+for (const host of HOSTS)
+	test(`stores what each part brings and says that there is more: ${host.name}`, async () => {
+		const account = { chats: { main: events("m", 0, 50) }, user: "one" };
+		const kept = nothing();
+		const ran = await sync(host, account, kept, { windows: 3 });
+		assert.deepEqual([ran.more, ran.gaps, kept.rows.size], [2, 0, 16]);
+	});

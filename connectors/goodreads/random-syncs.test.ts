@@ -12,7 +12,7 @@ import {
 import { skipPoliteDelays } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { assertPlaceMoves } from "../_conformance/host-model/moves-on.ts";
-import { assertSyncs, type KnownFault, runOnce, runSyncs, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
+import { assertSyncs, runOnce, runSyncs, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { type Answer, apiFixture, CHALLENGE, invent, NOTES_PAGES, notesBookOf, readGoodreads, USER_ID, type Pages } from "./fake-goodreads.ts";
 import { CONNECTOR_CONFIG } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
@@ -295,10 +295,6 @@ const from = (n: number, answer: Answer, page: Pages["library"]): Pages["library
 	let asked = 0;
 	return (path, call) => (++asked >= n ? answer : page(path, call));
 };
-/** The desktop app from before December does not read the counts of a stop. */
-const oldDesktop = (stream: string, host: Host): KnownFault[] => host.name === "desktop"
-	? [{ check: "false_complete", stream, why: "it shows the stream as complete until the next syncs have read the rest" }]
-	: [];
 const movesOn = (stream: "books" | "highlights", rows: string[], options: () => Parameters<typeof readGoodreads>[1], host: Host) =>
 	runSyncs({
 		host, manifest: MANIFEST, streams: [stream], validateRecord,
@@ -318,7 +314,7 @@ for (const [label, answer] of Object.entries(TROUBLE)) {
 		const site = invent(MANY);
 		for (const host of HOSTS) assertSyncs(await movesOn("books", MANY.map(reviewId), () => ({
 			...site, pages: { ...site.pages, library: from(3, answer, site.pages.library!) },
-		}), host), oldDesktop("books", host));
+		}), host));
 	});
 	test(`${label} at the third notes page of every sync does not stop the highlights`, async () => {
 		const source = { ...initial(), notes: new Map(NOTED.map((n) => [n, 0])) };
@@ -326,7 +322,7 @@ for (const [label, answer] of Object.entries(TROUBLE)) {
 			NOTED.flatMap((n) => [highlightId(n), otherHighlightId(n)]), () => {
 				const site = fake(source, {});
 				return { ...site, pages: { ...site.pages, notes: from(3, answer, site.pages.notes!) } };
-			}, host), oldDesktop("highlights", host));
+			}, host));
 	});
 }
 
@@ -340,8 +336,7 @@ test("a refused book and dates that move do not cost the place of a long library
 			if (node.book.legacyId === Number(bookId(449))) node.book.details = { publisher: "x".repeat(2001) };
 		return { ...answer, body: JSON.stringify(body) };
 	};
-	// The desktop app from before December drops the place at every planned pause.
-	for (const host of HOSTS.filter(({ name }) => name !== "desktop")) await assertPlaceMoves({
+	for (const host of HOSTS) await assertPlaceMoves({
 		host, manifest: MANIFEST, validateRecord, isTombstone: CONNECTOR_CONFIG.isTombstone,
 		timeRangeFieldFor: consentTimeFieldResolver("goodreads"),
 		stream: { name: "books", time_range: { since: date(2), until: date(450) } },
