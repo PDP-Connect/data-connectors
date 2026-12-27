@@ -506,6 +506,7 @@ async function fetchData(
 // ── Days and cursors ───────────────────────────────────────────────────────
 const CURSOR_VERSION = 2;
 const DATE_CURSOR_VERSION = 3;
+const DAILY_HISTORY_RECHECK_DAYS = 30;
 /**
  * One cursor per day stream: every record whose day lies in [history_from, next_day) has been
  * delivered under the stream's grant, and `floor` is how far back delivery must still reach.
@@ -518,6 +519,10 @@ export interface DayCursor {
 	floor: string;
 	history_from: string;
 	next_day: string;
+	/** Daily metrics: date the last complete walk finished, not when it began. */
+	last_whole_walk?: string;
+	/** The backward walk reached its floor, but still has unfinished work. */
+	whole_walk_pending?: true;
 	/** Windows whose rows were not all readable, though the walk moved past them. */
 	history_debt?: HistoryDebt[];
 	/** The COROS user the position is of. Absent from a position saved before it was kept. */
@@ -588,7 +593,7 @@ export function readCursor(
 		!isDay(history_from)
 	) return null;
 	if (history_from < floor || history_from > next_day) return null;
-	const { account, history_debt, planned, planned_missing, retry } =
+	const { account, history_debt, planned, planned_missing, retry, last_whole_walk, whole_walk_pending } =
 		value as Record<string, unknown>;
 	if (history_debt !== undefined && !Array.isArray(history_debt)) return null;
 	const windows = [
@@ -607,6 +612,8 @@ export function readCursor(
 		floor,
 		history_from,
 		next_day,
+		...(stream === "daily_metrics" && isDay(last_whole_walk) ? { last_whole_walk } : {}),
+		...(stream === "daily_metrics" && whole_walk_pending === true ? { whole_walk_pending: true as const } : {}),
 		...(debt.size > 0 ? { history_debt: [...debt.values()] } : {}),
 		...(typeof account === "string" ? { account } : {}),
 		...(planned && typeof planned === "object" && !Array.isArray(planned)
@@ -651,6 +658,8 @@ export interface DayPlan {
 	kept?: string;
 	/** Oldest day already delivered before this run's history windows, when it builds on one. */
 	history_from: string;
+	/** This run starts or extends a whole daily history walk. */
+	wholeWalk?: true;
 	windows: PlanWindow[];
 }
 /**
@@ -747,16 +756,36 @@ export function planDays(
 		previous.history_from <= addDays(to, 1)
 			? { ...previous, next_day: previous.next_day < end ? previous.next_day : end }
 			: null;
-	const historyFrom = usable
-		? usable.history_from > floor
-			? usable.history_from
-			: floor
-		: recentFrom;
+	const overlapFrom = usable && addDays(usable.next_day, -OVERLAP_DAYS[stream]);
+	// A completed legacy position has no date, so its first monthly recheck is due.
+	// An unfinished backward walk already has a saved place: do not restart it.
+	const monthlyDue =
+		stream === "daily_metrics" &&
+		usable &&
+		usable.history_from <= floor &&
+		!usable.whole_walk_pending &&
+		(!usable.last_whole_walk ||
+			usable.last_whole_walk <= addDays(today, -DAILY_HISTORY_RECHECK_DAYS));
+	// Reuse the ordinary gap windows first, then walk backward below them.
+	// A pause must not make the days since the previous run wait behind history.
+	const historyFrom = monthlyDue
+		? overlapFrom && overlapFrom < recentFrom
+			? overlapFrom > floor
+				? overlapFrom
+				: floor
+			: recentFrom
+		: usable
+			? usable.history_from > floor
+				? usable.history_from
+				: floor
+			: recentFrom;
+	const wholeWalk =
+		stream === "daily_metrics" &&
+		(!usable || monthlyDue || usable.history_from > floor || usable.whole_walk_pending);
 	const windows: PlanWindow[] = windowsOf(recentFrom, to, size).map((w) => ({
 		...w,
 		kind: "recent" as const,
 	}));
-	const overlapFrom = usable && addDays(usable.next_day, -OVERLAP_DAYS[stream]);
 	if (overlapFrom && overlapFrom < recentFrom) {
 		// The overlap counts from the last run, not from today: after a pause its days lie before
 		// the newest window. Read after the newest, oldest first, so the cursor only advances over
@@ -787,6 +816,7 @@ export function planDays(
 		floor,
 		...(usable ? { kept: usable.next_day } : {}),
 		history_from: historyFrom,
+		...(wholeWalk ? { wholeWalk: true as const } : {}),
 		windows,
 	};
 }
@@ -1234,11 +1264,27 @@ async function collectDays(
 						othersHold.has(id) ||
 						(saved.has(id) && !checked(id))),
 			);
+			const finishedWalk =
+				plan.wholeWalk &&
+				historyFrom <= plan.floor &&
+				nextDay >= addDays(plan.to, 1) &&
+				failure === null &&
+				debt.size === 0;
+			const lastWalk = finishedWalk
+				? today
+				: ctx.collectionMode !== "full_refresh"
+					? previousCursor?.last_whole_walk
+					: undefined;
 			cursor = {
 				v: DATE_CURSOR_VERSION,
 				floor: plan.floor,
 				history_from: historyFrom,
 				next_day: nextDay,
+				...(stream === "daily_metrics" && lastWalk ? { last_whole_walk: lastWalk } : {}),
+				// At the floor the position alone no longer distinguishes an unfinished walk
+				// from a completed legacy one. Keep that distinction until the debts are paid.
+				...(stream === "daily_metrics" && plan.wholeWalk && !finishedWalk && historyFrom <= plan.floor
+					? { whole_walk_pending: true as const } : {}),
 				...(debt.size > 0 ? { history_debt: [...debt.values()] } : {}),
 				...(owner !== undefined ? { account: owner } : {}),
 				...(stream === "planned_workouts" && account !== null

@@ -531,6 +531,7 @@ test("collect: a first run delivers every stream and a cursor for each day strea
 			floor: "2016-01-01",
 			history_from: "2016-01-01",
 			next_day: "2026-11-12",
+			last_whole_walk: TODAY,
 			account: ACCOUNT,
 		},
 		planned_workouts: {
@@ -1610,6 +1611,7 @@ test("collect: a cut daily-metrics history walk reads newest first, skips, and r
 		floor: "2016-01-01",
 		history_from: "2016-01-01",
 		next_day: "2026-11-12",
+		last_whole_walk: TODAY,
 		account: ACCOUNT,
 	});
 });
