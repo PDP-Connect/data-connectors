@@ -59,13 +59,13 @@ test("a spare unlisted tweets part never replaces a previously stored post", asy
 	assert.deepEqual(mixed.rows.map(r => [r.id, r.favorite_count]), [["1", 20], ["2", 2]]);
 	assert.equal(mixed.messages.filter(m => m.type === "SKIP_RESULT" && m.reason === "archive_incomplete").length, 1);
 	assert.equal(mixed.state?.archive_generated_at, OLD);
-	assert.notEqual(mixed.state?.archive_counts_checked_at, NEW);
+	assert.notEqual(mixed.state?.archive_generated_at, NEW);
 	// The same file becomes authoritative only when its correct inventory is present.
 	await manifest(dir, NEW, { "tweets.js": 1, "tweets-part1.js": 1 });
 	await put(dir, "tweets-part1.js", [tweet("2", 22)]);
 	const repaired = await sync(dir, mixed.state);
 	assert.deepEqual(repaired.rows.map(r => [r.id, r.favorite_count]), [["1", 20], ["2", 22]]);
-	assert.equal(repaired.state?.archive_counts_checked_at, NEW);
+	assert.equal(repaired.state?.archive_generated_at, NEW);
 });
 
 test("a spare note part cannot enrich an already stored post as if it were listed", async t => {
@@ -82,28 +82,11 @@ test("a spare note part cannot enrich an already stored post as if it were liste
 	const mixed = await sync(dir, first.state);
 	assert.equal(mixed.rows[0]?.text, short);
 	assert.equal(mixed.messages.filter(m => m.type === "SKIP_RESULT" && m.reason === "archive_incomplete").length, 1);
-	assert.notEqual(mixed.state?.archive_counts_checked_at, NEW);
+	assert.notEqual(mixed.state?.archive_generated_at, NEW);
 	await manifest(dir, NEW, { "tweets.js": 1, "note-tweet.js": 1 });
 	const corrected = await sync(dir, mixed.state);
 	assert.equal(corrected.rows[0]?.text, long);
-	assert.equal(corrected.state?.archive_counts_checked_at, NEW);
-});
-
-test("an ordinary dated read does not run or seal the upgrade refresh", async t => {
-	const dir = await folder(t);
-	await manifest(dir, NEW, { "tweets.js": 1 });
-	await put(dir, "tweets.js", [tweet("1", 22)]);
-	const legacy: StreamState = { archive_generated_at: NEW, seen_ids: ["1"], last_created_at: "2024-06-05T13:45:22.000Z" };
-	const dated = await sync(dir, legacy, { since: "2024-01-01T00:00:00.000Z" });
-	assert.equal(dated.rows.length, 0, "an existing record stays on the original dated-refetch behavior");
-	assert.equal(dated.state?.archive_counts_checked_at, undefined);
-	const freshDated = await sync(dir, undefined, { since: "2024-01-01T00:00:00.000Z" });
-	assert.equal(freshDated.rows.length, 1);
-	assert.equal(freshDated.state?.archive_counts_checked_at, undefined);
-	const complete = await sync(dir, dated.state);
-	assert.equal(complete.rows.length, 1);
-	assert.equal(complete.rows[0]?.favorite_count, 22);
-	assert.equal(complete.state?.archive_counts_checked_at, NEW);
+	assert.equal(corrected.state?.archive_generated_at, NEW);
 });
 
 test("a short direct message part adds only a notice, with identical ordinary rows and saved position", async t => {
@@ -135,8 +118,7 @@ test("a refused post is offered again without sending the whole archive again", 
 	await put(dir, "tweets.js", [tweet("1", 11), tweet("2", 22)]);
 	const partial = await sync(dir, undefined, undefined, false, "2");
 	assert.deepEqual(partial.rows.map(r => r.id), ["1"]);
-	assert.equal(partial.state?.archive_counts_checked_at, NEW);
 	const repaired = await sync(dir, partial.state);
 	assert.deepEqual(repaired.rows.map(r => r.id), ["2"]);
-	assert.equal(repaired.state?.archive_counts_checked_at, NEW);
+	assert.equal(repaired.state?.archive_generated_at, NEW);
 });

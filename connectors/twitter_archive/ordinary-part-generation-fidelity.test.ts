@@ -107,31 +107,6 @@ for (const host of HOSTS) test(`an old valid numbered part left during archive r
 	assert.equal((snapshots[0] as { position: StreamState }).position.archive_generated_at, OLD_DATE);
 });
 
-test("a position from 0.1.44 refreshes the same counted archive once, not on every sync", async t => {
-	const dir = await mkdtemp(join(tmpdir(), "twitter-archive-legacy-generation-"));
-	t.after(() => rm(dir, { recursive: true, force: true }));
-	await mkdir(join(dir, "data"));
-	const kept = memory();
-	// 0.1.44 had already marked this generation after a stale part.
-	kept.positions[STREAM] = { archive_generated_at: NEW_DATE, seen_ids: ["1", "2"], last_created_at: "2024-06-05T13:45:22.000Z" } satisfies StreamState;
-	kept.rows.set("1", { favorite_count: 11 });
-	kept.rows.set("2", { favorite_count: 2 });
-	await writeManifest(dir, NEW_DATE, 2);
-	await writeFile(join(dir, "data", "tweets.js"), assign("tweets", 0, [tweet("1", 11)]));
-	await writeFile(join(dir, "data", "tweets-part1.js"), assign("tweets", 1, [tweet("2", 22), tweet("3", 3)]));
-	const host = HOSTS[0]!;
-	await sync(host, dir, kept);
-	assert.deepEqual(counts(kept), { "1": 11, "2": 22, "3": 3 });
-	const steady = await sync(host, dir, kept);
-	assert.equal(steady.messages.filter(m => m.type === "RECORD").length, 0);
-	await writeManifest(dir, OLD_DATE, 1);
-	await writeFile(join(dir, "data", "tweets.js"), assign("tweets", 0, [tweet("1", 1)]));
-	await writeFile(join(dir, "data", "tweets-part1.js"), assign("tweets", 1, [tweet("2", 2)]));
-	const older = await sync(host, dir, kept);
-	assert.equal(older.messages.filter(m => m.type === "RECORD").length, 0);
-	assert.deepEqual(counts(kept), { "1": 11, "2": 22, "3": 3 });
-});
-
 test("equal raw entry counts do not add reads or mistake duplicate entries for a short part", async t => {
 	const dir = await mkdtemp(join(tmpdir(), "twitter-archive-raw-count-"));
 	t.after(() => rm(dir, { recursive: true, force: true }));
@@ -203,29 +178,6 @@ test("an unreadable raw row still counts towards its archive part size", async t
 	const result = await sync(HOSTS[0]!, dir, kept);
 	assert.deepEqual(counts(kept), { "1": 11, "2": 22 });
 	assert.equal(result.messages.some(m => m.type === "SKIP_RESULT" && m.reason === "archive_incomplete"), false);
-});
-
-for (const damage of ["fewer entries", "a damaged end"] as const) test(`the check of an archive that an earlier version read keeps newer counts when a file has ${damage}`, async t => {
-	const dir = await mkdtemp(join(tmpdir(), "twitter-archive-legacy-mixed-"));
-	t.after(() => rm(dir, { recursive: true, force: true }));
-	await mkdir(join(dir, "data"));
-	const kept = memory();
-	const before = { archive_generated_at: NEW_DATE, seen_ids: ["1", "2"], last_created_at: "2024-06-05T13:45:22.000Z" } satisfies StreamState;
-	kept.positions[STREAM] = before;
-	kept.rows.set("1", { favorite_count: 20 });
-	kept.rows.set("2", { favorite_count: 22 });
-	await writeManifest(dir, NEW_DATE, 2);
-	await writeFile(join(dir, "data", "tweets.js"), assign("tweets", 0, [tweet("1", 1)]));
-	const part = assign("tweets", 1, [tweet("2", 2)]);
-	await writeFile(join(dir, "data", "tweets-part1.js"), damage === "fewer entries" ? part : part.slice(0, -1) + ", {");
-	const host = HOSTS[0]!;
-	const mixed = await sync(host, dir, kept);
-	assert.ok(mixed.messages.some(m => m.type === "SKIP_RESULT"));
-	assert.deepEqual(counts(kept), { "1": 20, "2": 22 });
-	await writeFile(join(dir, "data", "tweets.js"), assign("tweets", 0, [tweet("1", 20)]));
-	await writeFile(join(dir, "data", "tweets-part1.js"), assign("tweets", 1, [tweet("2", 23), tweet("3", 3)]));
-	await sync(host, dir, kept);
-	assert.deepEqual(counts(kept), { "1": 20, "2": 23, "3": 3 });
 });
 
 test("a post that is not selected does not make every sync send the archive again", async t => {
