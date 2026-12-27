@@ -622,7 +622,7 @@ test("collectAllStreams: zero observed orders reports SKIP_RESULT doordash_order
 	}
 });
 
-test("collectAllStreams: never emits a STATE message (full refresh only, no incremental cursor)", async () => {
+test("collectAllStreams: saves no position when every order was delivered", async () => {
 	const harness = await runCollectAllStreamsWithNodes(
 		[makeOrderNode("order-1")],
 		["orders", "order_items"],

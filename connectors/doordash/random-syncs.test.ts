@@ -13,7 +13,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
-import { collectAllStreams } from "./index.ts";
+import { collectAllStreams, isDoorDashTombstone } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 import type { DoorDashOrderNode } from "./types.ts";
 
@@ -25,7 +25,10 @@ const order = (id: number, offset: number): DoorDashOrderNode => ({
 	store: { name: "Fixture store" },
 	deliveryStatus: "in_progress",
 	totalCharged: { unitAmount: 1000 + id, currency: "USD" },
-	orderItems: [{ name: "Fixture item", quantity: 1, price: { unitAmount: 500 } }],
+	orderItems: [
+		{ name: "Fixture item", quantity: 1, price: { unitAmount: 500 } },
+		{ name: "Fixture side", quantity: 1, price: { unitAmount: 200 } },
+	],
 });
 const envelope = (orders: DoorDashOrderNode[]) => ({ data: { consumer: { ordersWithDetails: { orders } } } });
 type Fault = "page" | "row" | "stop" | "stall" | "persistent";
@@ -85,6 +88,7 @@ async function journey(host: Host, steps: readonly Step[], permanent = false): P
 			edited.totalCharged = { unitAmount: 2000 + n * 17, currency: "USD" };
 			edited.orderItems = [{ name: "Fixture item", quantity: n + 1, price: { unitAmount: 500 } }];
 		}
+		// The edited order above also lost an item before it was delivered.
 		// Permanent omission is an old, previously readable order's item list;
 		// the order and healthy siblings are still returned.
 		const missed = step.fault === "persistent" ? rows[0]?.orderUuid : rows.at(-2)?.orderUuid;
@@ -96,7 +100,7 @@ async function journey(host: Host, steps: readonly Step[], permanent = false): P
 		const run = await runOnce({
 			host, manifest: MANIFEST,
 			streams: [{ name: "orders", ...scope }, "order_items"],
-			validateRecord, timeRangeFieldFor: consentTimeFieldResolver("doordash"),
+			validateRecord, isTombstone: isDoorDashTombstone, timeRangeFieldFor: consentTimeFieldResolver("doordash"),
 			collect: (ctx) => collectAllStreams({
 				...ctx, page, context: {} as BrowserCollectContext["context"],
 				emitRecord: async (stream, data) => {
@@ -116,7 +120,7 @@ async function journey(host: Host, steps: readonly Step[], permanent = false): P
 				(m.type === "DETAIL_GAP" && m.stream === "order_items" && m.record_key === "unread-orders") ||
 				(m.type === "SKIP_RESULT" && m.stream === "order_items" && m.reason === "doordash_order_unreadable")));
 		}
-		assert.equal(run.messages.some((m) => m.type === "STATE"), false, "no unsupported resumable cursor");
+		assert.ok(run.messages.every((m) => m.type !== "STATE" || m.stream === "order_items"), "only the open orders are remembered");
 		const decision = host.decide(run);
 		for (const stream of decision.replaced) if (decision.rows) stored.get(stream)?.clear();
 		for (const m of run.messages) {
@@ -140,7 +144,10 @@ async function journey(host: Host, steps: readonly Step[], permanent = false): P
 		assert.equal(kept.gaps.size, 1, "one durable unresolved gap, not one per walk");
 	const orders = stored.get("orders")!, items = stored.get("order_items")!;
 	assert.equal(orders.size, rows.length, "every source order stored exactly once");
-	assert.equal(items.size, rows.length, "every source item stored exactly once, including previously read item");
+	const source = rows.flatMap((row) => (row.orderItems ?? []).map((_, i) => `${row.orderUuid}-item-${i}`));
+	for (const id of source) assert.ok(items.has(id), `item stored: ${id}`);
+	// The phone takes no deletions.
+	if (host.name === "server") assert.equal(items.size, source.length, "an item taken out of an order goes away");
 	for (const row of rows) {
 		const id = row.orderUuid!;
 		assert.equal(orders.get(id)?.status, row.deliveryStatus, `latest status: ${id}`);
@@ -148,7 +155,7 @@ async function journey(host: Host, steps: readonly Step[], permanent = false): P
 		assert.equal(orders.get(id)?.order_date, row.createdAt, `old/new order date: ${id}`);
 		assert.equal(items.get(`${id}-item-0`)?.quantity, row.orderItems?.[0]?.quantity, `latest item quantity: ${id}`);
 		if (permanent && id === rows[0]?.orderUuid) continue;
-		assert.equal(orders.get(id)?.item_count, 1, `latest item count: ${id}`);
+		assert.equal(orders.get(id)?.item_count, row.orderItems?.length, `latest item count: ${id}`);
 	}
 }
 
@@ -174,7 +181,7 @@ async function shortest(host: Host, steps: Step[]): Promise<Step[]> {
 	return steps;
 }
 
-test("200 seeded DoorDash journeys retain newest order and item values across three hosts", { timeout: 60_000 }, async () => {
+test("200 seeded DoorDash journeys retain newest order and item values across both hosts", { timeout: 60_000 }, async () => {
 	for (let seed = 1; seed <= 200; seed++) {
 		const host = HOSTS[(seed - 1) % HOSTS.length]!;
 		const steps = stepsFor(seed);
@@ -188,4 +195,32 @@ test("a stall in history recovers on a clean later sync", async () => {
 });
 test("unread item list beside new orders never replaces a previously read item on full refresh", async () => {
 	for (const host of HOSTS) await journey(host, [{ full: true }, { mutate: 1, fault: "persistent", full: true }, { fault: "persistent", full: true }], true);
+});
+test("an item removed by the same short list twice comes back with the next full list", async () => {
+	const host = HOSTS.find((candidate) => candidate.name === "server")!;
+	const row = { ...order(1, 1), cancelledAt: null };
+	const [first, second] = row.orderItems ?? [];
+	const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
+	const items = new Set<string>();
+	const sizes: number[] = [];
+	for (const [status, list] of [
+		["in_progress", [first!, second!]],
+		["delivered", [first!]],
+		["delivered", [first!]],
+		["delivered", [first!, second!]],
+		["delivered", [first!, second!]],
+	] as const) {
+		const page = fixturePage([{ ...row, deliveryStatus: status, orderItems: [...list] }], undefined);
+		const run = await runOnce({
+			host, manifest: MANIFEST, streams: ["orders", "order_items"], validateRecord, isTombstone: isDoorDashTombstone,
+			collect: (ctx) => collectAllStreams({ ...ctx, page, context: {} as BrowserCollectContext["context"] }, async () => undefined),
+		}, kept, false);
+		const decision = host.decide(run);
+		for (const m of run.messages) {
+			if (m.type === "RECORD" && m.stream === "order_items") items[m.op === "delete" ? "delete" : "add"](String(m.key));
+			if (m.type === "STATE" && decision.positions.includes(m.stream)) kept.positions[m.stream] = m.cursor;
+		}
+		sizes.push(items.size);
+	}
+	assert.deepEqual(sizes, [2, 2, 1, 2, 2]);
 });
