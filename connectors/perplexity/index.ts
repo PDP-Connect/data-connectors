@@ -2408,8 +2408,9 @@ export async function collectPerplexity(
 		// it, but does not forget it), so it is carried forward; a walk that
 		// reached the end drops threads no longer listed. A thread listed
 		// this run is never carried: it was remembered above, or on purpose
-		// not.
-		if (truncated) {
+		// not. The same holds for a walk that went on from a saved place: it never
+		// saw the threads before that place.
+		if (truncated || storedEarly.listResume !== undefined) {
 			const listedIds = new Set(listed.map((thread) => thread.id));
 			for (const [id, kept] of stored) {
 				if (!listedIds.has(id)) {
