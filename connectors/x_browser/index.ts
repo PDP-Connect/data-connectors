@@ -1180,8 +1180,12 @@ async function drain(run: Run): Promise<Drained> {
 		}
 		run.pageReadFailures = 0;
 		atBottom = reading.atBottom;
+		// Bookmarks names no account. Answers read while another account is
+		// signed in may be theirs, so none is kept; checkSession then stops.
+		const otherAccount =
+			reading.userId !== null && reading.userId !== run.ownerId;
 		for (const entry of reading.entries) {
-			if (run.stop !== null) {
+			if (run.stop !== null || otherAccount) {
 				// The posts count, but none is saved and no place moves.
 				run.postsSeen += entry.postCount;
 				if (refused && isTrustedPage(run, reading) && isProfileAnswer(entry)) {
