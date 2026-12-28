@@ -397,10 +397,10 @@ test("fresh link: without a handoff in this run the steady-state budget is kept"
 /**
  * The profile still knows its own user while the app starts, then the app
  * learns that its phone unlinked it and reloads to the QR code. A phone links
- * it again a few reads later. `collections` says whether the app's chats were
- * there before that reload.
+ * it again a few reads later. Before that reload either the app's stream does
+ * not run yet, or it says that it runs while its chats are missing.
  */
-function unlinkedPage(collections: boolean) {
+function unlinkedPage(before: "OPENING" | "MAIN") {
 	let reads = 0;
 	const stage = () => (reads <= 4 ? "stale" : reads <= 10 ? "qr" : "linked");
 	const sandbox = vm.createContext({
@@ -418,11 +418,11 @@ function unlinkedPage(collections: boolean) {
 				if (name === "WAWebStreamModel")
 					return {
 						Stream: {
-							mode: { stale: "OPENING", qr: "QR", linked: "MAIN" }[at],
+							mode: { stale: before, qr: "QR", linked: "MAIN" }[at],
 						},
 					};
 				if (name === "WAWebCollections")
-					return at === "linked" || (at === "stale" && collections)
+					return at === "linked" || (at === "stale" && before === "OPENING")
 						? { Chat: { getModelsArray: () => [] } }
 						: undefined;
 				throw new Error(`no module ${name}`);
@@ -439,9 +439,9 @@ function unlinkedPage(collections: boolean) {
 	};
 }
 
-for (const collections of [false, true])
-	test(`signin handoff: a profile that its phone unlinked gets the QR code, chats loaded before: ${String(collections)}`, async () => {
-		const page = unlinkedPage(collections);
+for (const before of ["OPENING", "MAIN"] as const)
+	test(`signin handoff: a profile that its phone unlinked gets the QR code, stream before: ${before}`, async () => {
+		const page = unlinkedPage(before);
 		const live = await probeSession({ page } as never);
 		assert.equal(live, false, "a client that does not run yet is not live");
 		const h = handoff();
