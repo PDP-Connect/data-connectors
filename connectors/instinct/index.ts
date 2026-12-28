@@ -325,8 +325,16 @@ const PROGRESS_EVERY_WINDOWS = 50;
 export interface GraphqlEvaluateArgs {
 	readonly apiUrl: string;
 	readonly document: string;
+	readonly silenceMs: number;
 	readonly vars: Readonly<Record<string, unknown>>;
 }
+
+/**
+ * How long the in-page request waits while nothing arrives. The desktop host
+ * has no limit of its own: there, an answer that never comes would hold the
+ * whole sync until the host ends it. A slow answer that still arrives goes on.
+ */
+const REQUEST_SILENCE_MS = 25_000;
 
 /**
  * The exact request descriptor handed into the page. Split out so the URL and
@@ -336,7 +344,12 @@ export function graphqlEvaluateArgs(
 	query: string,
 	variables: Readonly<Record<string, unknown>> = {},
 ): GraphqlEvaluateArgs {
-	return { apiUrl: API_URL, document: query, vars: variables };
+	return {
+		apiUrl: API_URL,
+		document: query,
+		silenceMs: REQUEST_SILENCE_MS,
+		vars: variables,
+	};
 }
 
 /**
@@ -354,11 +367,12 @@ export function graphqlEvaluateArgs(
  * an evaluation that answered nothing (the host turns a page error into
  * null), which the host adapter reports as an invalid transfer marker, or
  * as a failed transfer when the page moved while a large answer was being
- * read back in chunks.
+ * read back in chunks. That host also ends an evaluation after 30 seconds, so
+ * a slow answer can be cut off there.
  */
 export function isPageInterruption(error: unknown): boolean {
 	const message = error instanceof Error ? error.message : String(error);
-	return /Execution context was destroyed|context or browser has been closed|Target (?:page, context or browser )?(?:has been )?closed|frame was detached|Navigating frame was detached|navigation|PageShim evaluation (?:returned an invalid transfer marker|transfer failed)/i.test(
+	return /Execution context was destroyed|context or browser has been closed|Target (?:page, context or browser )?(?:has been )?closed|frame was detached|Navigating frame was detached|navigation|PageShim bridge call evaluate timed out|PageShim evaluation (?:returned an invalid transfer marker|transfer failed)/i.test(
 		message,
 	);
 }
@@ -387,11 +401,15 @@ async function evaluateGraphql(
 		async ({
 			apiUrl,
 			document,
+			silenceMs,
 			vars,
 		}: GraphqlEvaluateArgs): Promise<GraphqlFetchResult> => {
-			let response: Response;
+			const controller = new AbortController();
+			let silence = setTimeout(() => controller.abort(), silenceMs);
+			let status: number;
+			let text: string;
 			try {
-				response = await fetch(apiUrl, {
+				const response = await fetch(apiUrl, {
 					body: JSON.stringify({ query: document, variables: vars }),
 					credentials: "include",
 					headers: {
@@ -399,15 +417,26 @@ async function evaluateGraphql(
 						"content-type": "application/json",
 					},
 					method: "POST",
+					signal: controller.signal,
 				});
+				status = response.status;
+				const heard = new TransformStream<Uint8Array, Uint8Array>({
+					transform(part, out) {
+						clearTimeout(silence);
+						silence = setTimeout(() => controller.abort(), silenceMs);
+						out.enqueue(part);
+					},
+				});
+				text = await new Response(response.body?.pipeThrough(heard)).text();
 			} catch {
 				return { json: null, status: 0 };
+			} finally {
+				clearTimeout(silence);
 			}
-			const text = await response.text();
 			try {
-				return { json: JSON.parse(text) as unknown, status: response.status };
+				return { json: JSON.parse(text) as unknown, status };
 			} catch {
-				return { invalidJson: true, json: null, status: response.status };
+				return { invalidJson: true, json: null, status };
 			}
 		},
 		graphqlEvaluateArgs(query, variables),
@@ -990,6 +1019,19 @@ async function emitProvenList(
 	stream: string,
 	records: readonly RecordData[],
 ): Promise<void> {
+	if (await emitCheckedRecords(args, stream, records)) {
+		await args.emit(buildFullScanCoverageMessage(stream, records.length));
+		await checkpoint(args.emit, stream, args.observedAt);
+	}
+}
+
+/** Emit the records, or fail the stream and answer false when one of them
+ *  could not be stored. */
+async function emitCheckedRecords(
+	args: CollectInstinctArgs,
+	stream: string,
+	records: readonly RecordData[],
+): Promise<boolean> {
 	const problems =
 		schemaProblems(stream, records) ?? duplicateKeys(stream, records);
 	if (problems !== null) {
@@ -998,13 +1040,12 @@ async function emitProvenList(
 			[stream],
 			new StreamIncomplete(problems, false, "retry_on_connector_upgrade"),
 		);
-		return;
+		return false;
 	}
 	for (const record of records) {
 		await args.emitRecord(stream, record);
 	}
-	await args.emit(buildFullScanCoverageMessage(stream, records.length));
-	await checkpoint(args.emit, stream, args.observedAt);
+	return true;
 }
 
 interface ProfileRead {
@@ -1282,11 +1323,12 @@ const TRUSTED_LISTS: readonly TrustedList[] = [
  * since its cursor goes back to null); its items and cursor are ignored from
  * then on, which keeps a short list from restarting while a longer one is
  * still paging. Sent requests have no cursor at all: the first page's are
- * kept, and a full page of them cannot be proven to be all of them.
+ * kept, and a full page of them cannot be proven to be all of them. `sentFull`
+ * is then their number, else 0.
  */
 async function readTrustedPeople(
 	args: CollectInstinctArgs,
-): Promise<RecordData[]> {
+): Promise<{ people: RecordData[]; sentFull: number }> {
 	const cursors: Record<TrustedList, string | null> = {
 		blocked: null,
 		contacts: null,
@@ -1296,6 +1338,7 @@ async function readTrustedPeople(
 	const seenCursors = new Set<string>();
 	const records = new Map<string, RecordData>();
 
+	let sentFull = 0;
 	let stalledPages = 0;
 	for (let page = 0; mayReadOn(page, stalledPages); page += 1) {
 		const readBefore = records.size;
@@ -1329,11 +1372,7 @@ async function readTrustedPeople(
 			);
 		}
 		if (sent.length >= TRUSTED_PAGE_SIZE) {
-			throw new StreamIncomplete(
-				`Instinct returned a full page of ${String(TRUSTED_PAGE_SIZE)} sent trust requests and offers no way to read past it, so the list may be longer than what was read.`,
-				false,
-				"not_retriable",
-			);
+			sentFull = sent.length;
 		}
 		const open: NonNullable<TrustedNetworkResponse["data"]> = {
 			...data,
@@ -1382,7 +1421,7 @@ async function readTrustedPeople(
 			cursors[list] = next;
 		}
 		if (ended.size === TRUSTED_LISTS.length) {
-			return [...records.values()];
+			return { people: [...records.values()], sentFull };
 		}
 	}
 	throw new StreamIncomplete(
@@ -1395,8 +1434,25 @@ async function collectTrustedPeople(args: CollectInstinctArgs): Promise<void> {
 	const read = await readOrFail(args, ["trusted_people"], () =>
 		readTrustedPeople(args),
 	);
-	if (read !== null) {
-		await emitProvenList(args, "trusted_people", read.value);
+	if (read === null) {
+		return;
+	}
+	const { people, sentFull } = read.value;
+	if (sentFull === 0) {
+		await emitProvenList(args, "trusted_people", people);
+		return;
+	}
+	// The other three lists were read to their end, so they arrive. The stream as
+	// a whole is not proven: no coverage and no position, or a host would take
+	// what is missing here for removed.
+	if (await emitCheckedRecords(args, "trusted_people", people)) {
+		await args.emit({
+			message: `Instinct showed ${String(sentFull)} sent trust requests and no way to read past them, so there may be more.`,
+			reason: INSTINCT_STREAM_INCOMPLETE,
+			recovery_hint: { action: "not_retriable", retryable: false },
+			stream: "trusted_people",
+			type: "SKIP_RESULT",
+		});
 	}
 }
 

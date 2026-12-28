@@ -898,29 +898,6 @@ test("an answer this connector cannot read asks for a connector upgrade", async 
 	]);
 });
 
-test("a full page of sent trust requests is not retriable", async () => {
-	const trusted = (await fixture("trusted-network")) as {
-		data: { trustedNetworkSentRequests: unknown[] };
-	};
-	trusted.data.trustedNetworkSentRequests = Array.from(
-		{ length: 20 },
-		(_, index) => ({
-			createdAt: T0,
-			expiresAt: null,
-			id: `sent-${String(index)}`,
-			phoneNumber: "+15555550100",
-		}),
-	);
-	const result = await run({
-		overrides: { InstinctTrustedNetwork: trusted },
-		scopes: { trusted_people: {} },
-	});
-	assert.deepEqual(result.failures[0]?.hint, {
-		action: "not_retriable",
-		retryable: false,
-	});
-});
-
 test("a retryable failure keeps the runtime's default hint", async () => {
 	const result = await run({
 		overrides: { InstinctDevices: { data: { devices: null } } },
