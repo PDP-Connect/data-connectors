@@ -1263,3 +1263,43 @@ test("review 2: a count re-read the request budget cannot cover fails only that 
 	assert.ok(stateOf(h, "following"));
 	assert.equal(stateOf(h, "likes"), undefined);
 });
+
+test("collections: a full refresh that could not read one collection does not replace its stored videos", async () => {
+	const list = COLLECTIONS.collectionList as Json[];
+	const unreadableOne = (call: Call) =>
+		call.path === "/api/collection/item_list/" && call.params.collectionId === COLLECTION_B
+			? ok({ unexpected: true })
+			: standardAnswer(call);
+	// An entry of the collection list itself that cannot be read.
+	const unreadableEntry = (call: Call) =>
+		call.path === "/api/user/collection_list/"
+			? ok({ ...COLLECTIONS, collectionList: [...list, { name: "no id" }], total: list.length + 1 })
+			: standardAnswer(call);
+	const run = async (answer: (call: Call) => unknown, collectionMode: "full_refresh" | "incremental") => {
+		const h = harness(BOTH, fakePage(answer).page, { collectionMode });
+		await collectTikTok(h.ctx, noDelay);
+		return ofType(h, "SKIP_RESULT").filter((m) => m.stream === "collection_items");
+	};
+	for (const answer of [unreadableOne, unreadableEntry]) {
+		assert.deepEqual((await run(answer, "full_refresh")).map((m) => m.reason), ["tiktok_list_deferred"]);
+		// An ordinary sync only adds: the saved gap or notice is enough.
+		assert.deepEqual(await run(answer, "incremental"), []);
+	}
+	assert.deepEqual(await run(standardAnswer, "full_refresh"), []);
+});
+
+test("collections: a full refresh of only chosen collections or a time range does not replace the other stored videos", async () => {
+	const scopes: StreamScope[][] = [
+		[{ name: "favorite_collections" }, { name: "collection_items", resources: [`${COLLECTION_B}:300001`] }] as StreamScope[],
+		[{ name: "favorite_collections" }, { name: "collection_items", time_range: { since: SINCE } }] as StreamScope[],
+	];
+	for (const scope of scopes) {
+		const run = async (collectionMode: "full_refresh" | "incremental") => {
+			const h = harness(scope, fakePage(standardAnswer).page, { collectionMode });
+			await collectTikTok(h.ctx, noDelay);
+			return ofType(h, "SKIP_RESULT").filter((m) => m.stream === "collection_items").map((m) => m.reason);
+		};
+		assert.deepEqual(await run("full_refresh"), ["tiktok_list_deferred"]);
+		assert.deepEqual(await run("incremental"), []);
+	}
+});
