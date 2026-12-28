@@ -10772,6 +10772,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "Each synthetic sync starts from the state the previous one saved.",
 		},
 		{
+			path: "connectors/notion/index.test.ts",
+			line: 381,
+			column: 18,
+			category: "test_assertion_sequencing",
+			note: "Each made-up sync starts from the place that the sync before it saved.",
+		},
+		{
 			path: "connectors/notion/collect.ts",
 			line: 161,
 			column: 3,
