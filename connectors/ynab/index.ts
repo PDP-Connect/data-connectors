@@ -303,7 +303,11 @@ function requireYnabRows(res: unknown, field: string): void {
 	const envelope = requireYnabObject(res, "wire envelope");
 	const data = requireYnabObject(envelope.data, "data");
 	const rows = requireYnabArray(data[field], `data.${field}`);
-	for (const row of rows) requireYnabObject(row, `data.${field}[]`);
+	for (const item of rows) {
+		const row = requireYnabObject(item, `data.${field}[]`);
+		if (row.subtransactions === undefined || row.subtransactions === null) continue;
+		requireYnabArray(row.subtransactions, `data.${field}[].subtransactions`);
+	}
 }
 
 function parseCategoriesResponse(res: YnabCategoriesResponse): {
@@ -322,10 +326,10 @@ function parseCategoriesResponse(res: YnabCategoriesResponse): {
 				`ynab_response_malformed: data.category_groups[${String(groupIndex)}] must be an object`,
 			);
 		}
-		requireYnabArray<YnabCategory>(
-			group.categories,
-			`data.category_groups[${String(groupIndex)}].categories`,
-		);
+		const field = `data.category_groups[${String(groupIndex)}].categories`;
+		for (const category of requireYnabArray(group.categories, field)) {
+			requireYnabObject(category, `${field}[]`);
+		}
 	}
 	return {
 		categoryCount: categoryGroups.reduce(
@@ -2856,10 +2860,10 @@ async function fetchMonthDetail(
 	const envelope = requireYnabObject(monthRes, "wire envelope");
 	const data = requireYnabObject(envelope.data, "data");
 	const responseMonth = requireYnabObject<YnabMonth>(data.month, "data.month");
-	requireYnabArray<YnabCategory>(
-		responseMonth.categories,
-		"data.month.categories",
-	);
+	const field = "data.month.categories";
+	for (const category of requireYnabArray(responseMonth.categories, field)) {
+		requireYnabObject(category, `${field}[]`);
+	}
 	return responseMonth;
 }
 

@@ -3243,11 +3243,28 @@ const down = () => new YnabHttpError(503, "ynab_http_503");
 
 for (const [list, unread, answer] of [
 	["categories", ["category_groups", "categories"], down],
+	[
+		"categories",
+		["category_groups", "categories"],
+		() => ({ data: { category_groups: [{ id: ACCOUNT_1, categories: [null] }] } }),
+	],
 	["payees", ["payees"], down],
 	["payees", ["payees"], () => new SyntaxError("not JSON")],
 	["payees", ["payees"], () => ({ data: { payees: null } })],
 	["payee_locations", ["payee_locations"], down],
 	["scheduled_transactions", ["scheduled_transactions"], down],
+	[
+		"scheduled_transactions",
+		["scheduled_transactions"],
+		() => ({
+			data: {
+				scheduled_transactions: [
+					scheduledTxn(ACCOUNT_1, { account_id: ACCOUNT_1 }),
+					{ ...scheduledTxn(ACCOUNT_2), subtransactions: {} },
+				],
+			},
+		}),
+	],
 	["months", ["months", "month_categories"], down],
 ] as const) {
 	test(`ynabCollect: ${list} that one budget does not give (${String(answer)}) wait for the next sync, and the rest arrives`, async () => {
@@ -3298,6 +3315,24 @@ for (const [list, unread, answer] of [
 		}
 	});
 }
+
+test("ynabCollect: a month with a damaged category is asked for again, and the rest arrives", async () => {
+	const path = `/budgets/${BUDGET_A}/months/2026-04-01`;
+	const damaged = { data: { month: { month: "2026-04-01", categories: [null] } } };
+	const first = makeCtx(LIST_STREAMS);
+	await ynabCollect(
+		first.ctx,
+		twoFullBudgets((asked) => (asked === path ? damaged : undefined)).request,
+	);
+	const next = makeCtx(LIST_STREAMS, savedPlaces(first.messages));
+	await ynabCollect(next.ctx, twoFullBudgets().request);
+	const budgetsOf = (run: typeof first) =>
+		run.emitted
+			.filter((row) => row.stream === "month_categories")
+			.map(({ data }) => data.budget_id);
+	assert.deepEqual(budgetsOf(first), [BUDGET_B]);
+	assert.ok(budgetsOf(next).includes(BUDGET_A));
+});
 
 for (const list of ["categories", "payees", "payee_locations"]) {
 	test(`ynabCollect: ${list} that fail in a later sync delete nothing and keep their place`, async () => {
