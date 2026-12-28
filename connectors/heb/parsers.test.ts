@@ -938,7 +938,9 @@ test("parseOrderDate keeps H-E-B's day in every time zone", (t) => {
 		process.env.TZ = tz;
 		assert.equal(parseOrderDate("July 14, 2026"), "2026-07-14", tz);
 		assert.equal(parseOrderDate("2026-07-14"), "2026-07-14", tz);
+		assert.equal(parseOrderDate(" 2026-07-14\n"), "2026-07-14", tz);
 		assert.equal(parseOrderDate("2026-07-14T23:30:00.000Z"), "2026-07-14", tz);
+		assert.equal(parseOrderDate("2026-07-14 23:30:00Z"), "2026-07-14", tz);
 		assert.equal(parseOrderDate("2026-07-14T23:30:00-05:00"), "2026-07-15", tz);
 	}
 });

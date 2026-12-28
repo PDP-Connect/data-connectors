@@ -366,7 +366,7 @@ export function mergeOrdersListPage(
 
 /** The forms that Date reads as UTC or with their own zone. */
 const ISO_DAY_OR_INSTANT_RE =
-	/^\d{4}-\d{2}-\d{2}(?:$|T.*(?:Z|[+-]\d{2}:?\d{2})$)/i;
+	/^\d{4}-\d{2}-\d{2}(?:$|[T ].*(?:Z|[+-]\d{2}:?\d{2})$)/i;
 
 /** Parse "July 14, 2026" or an ISO-8601 timestamp → "2026-07-14". Returns
  *  null on unparseable input. Used for both the DOM free-text date and the
@@ -377,14 +377,15 @@ const ISO_DAY_OR_INSTANT_RE =
  *  computer's zone, so its day is taken in that zone too: H-E-B's own day,
  *  wherever the sync runs. */
 export function parseOrderDate(raw: string | null | undefined): string | null {
-	if (!raw) {
+	const text = raw?.trim();
+	if (!text) {
 		return null;
 	}
-	const d = new Date(raw);
+	const d = new Date(text);
 	if (Number.isNaN(d.getTime())) {
 		return null;
 	}
-	if (ISO_DAY_OR_INSTANT_RE.test(raw.trim())) {
+	if (ISO_DAY_OR_INSTANT_RE.test(text)) {
 		return d.toISOString().slice(0, 10);
 	}
 	return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))
