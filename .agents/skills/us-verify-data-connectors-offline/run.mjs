@@ -163,6 +163,9 @@ function run(directory) {
 				cwd: repoRoot,
 				env: { ...env, TMPDIR: scratch, TMP: scratch, TEMP: scratch },
 				encoding: "utf8",
+				// --test-timeout does not cover a child that hangs while it starts.
+				timeout: 180_000,
+				killSignal: "SIGKILL",
 			},
 		);
 		writeFileSync(join(evidence, "scenario.tap"), runResult.stdout ?? "", {
