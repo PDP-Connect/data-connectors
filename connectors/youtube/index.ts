@@ -71,6 +71,12 @@ const DEAD_PAGE = /(Target|Page) crashed|Target page, context or browser has bee
 const HISTORY_PAGE_LOAD_TIMEOUT_MS = 180_000;
 const HISTORY_SCROLL_WAIT_MS = 1_000;
 /**
+ * The longest wait for one history answer to arrive whole. A healthy one, about
+ * 100 entries, does so also on a very slow line (1 MB in two minutes is 70
+ * kbit/s), and one that stops halfway costs about 1% of the sync's time limit.
+ */
+const HISTORY_ANSWER_TIMEOUT_MS = 120_000;
+/**
  * The list has stopped growing after this many scrolls in a row that bring no
  * row and move no further down. At least 20 seconds, so that a slow answer is
  * not taken for the end.
@@ -164,6 +170,24 @@ function recordValue(value: unknown): Record<string, unknown> | null {
 	return typeof value === "object" && value !== null && !Array.isArray(value)
 		? (value as Record<string, unknown>)
 		: null;
+}
+
+/** `response.json()`, which alone waits for ever on a body that stops halfway. */
+async function readAnswer(response: Response): Promise<unknown> {
+	let timer: ReturnType<typeof setTimeout> | undefined;
+	try {
+		return await Promise.race([
+			response.json(),
+			new Promise<never>((_resolve, reject) => {
+				timer = setTimeout(
+					() => reject(new Error("youtube_history_answer_timeout")),
+					HISTORY_ANSWER_TIMEOUT_MS,
+				);
+			}),
+		]);
+	} finally {
+		clearTimeout(timer);
+	}
 }
 
 class HistoryResponseTracker {
@@ -319,7 +343,7 @@ class HistoryResponseTracker {
 		}
 		let responseBody: unknown;
 		try {
-			responseBody = await response.json();
+			responseBody = await readAnswer(response);
 		} catch {
 			this.unrecognizedResponseCount += 1;
 			this.latestResponse = {

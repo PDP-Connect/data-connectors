@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "playwright";
@@ -1103,7 +1105,7 @@ test("a DOM end marker with zero rows never proves subscriptions empty", async (
 });
 
 /** An invented history of 500 entries: 100 in the page, and 100 more for each scroll. */
-function longHistoryHtml(): string {
+function longHistoryHtml(browseUrl = "/youtubei/v1/browse"): string {
 	const sections = JSON.stringify([
 		{ itemSectionRenderer: { contents: Array.from({ length: 100 }, (_, i) => ({ videoRenderer: { videoId: `vid${i}` } })) } },
 		{ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token: "t100" } } } },
@@ -1122,16 +1124,20 @@ add();
 addEventListener("scroll", async () => {
 	if (busy || next >= 500 || scrollY + innerHeight < document.body.scrollHeight - 1500) return;
 	busy = true;
-	await fetch("/youtubei/v1/browse", { method: "POST", body: JSON.stringify({ continuation: "t" + next }) });
+	await (await fetch("${browseUrl}", { method: "POST", body: JSON.stringify({ continuation: "t" + next }) })).json();
 	add();
 	busy = false;
 });
 </script></body></html>`;
 }
 
-/** Runs the collector against the invented history and really crashes the tab once. */
-async function collectAndCrash(when: "scrolling" | "reading" | "first row" | "likes", streams: string[]) {
-	const browser = await chromium.launch({ headless: true });
+/**
+ * Runs the collector against the invented history. It really crashes the tab
+ * once, or has the history ask `browseUrl` for its next entries.
+ */
+async function collectAndCrash(when: "scrolling" | "reading" | "first row" | "likes" | "never", streams: string[], browseUrl?: string) {
+	// Chromium keeps a public page from a local server unless it is told not to.
+	const browser = await chromium.launch({ headless: true, args: ["--disable-features=LocalNetworkAccessChecks"] });
 	try {
 		const page = await browser.newPage();
 		const devtools = await page.context().newCDPSession(page);
@@ -1156,7 +1162,7 @@ async function collectAndCrash(when: "scrolling" | "reading" | "first row" | "li
 				return route.fulfill({ contentType: "application/json", body: JSON.stringify({ onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: items } }] }) });
 			}
 			const key = pageKey(url);
-			const html = key === "/feed/history" ? longHistoryHtml() : pages[key];
+			const html = key === "/feed/history" ? longHistoryHtml(browseUrl) : pages[key];
 			return route.fulfill({ status: html ? 200 : 404, contentType: "text/html", body: html ?? "" });
 		});
 		const crashingPage = new Proxy(page, {
@@ -1195,7 +1201,7 @@ async function collectAndCrash(when: "scrolling" | "reading" | "first row" | "li
 			},
 			progress: async () => undefined,
 		});
-		assert.equal(crashes, 1);
+		assert.equal(crashes, when === "never" ? 0 : 1);
 		return { records, states, notices, failures };
 	} finally {
 		await browser.close();
@@ -1228,4 +1234,37 @@ test("a tab that crashes in an earlier list leaves no call hanging and names eac
 	const { records, states, failures } = await collectAndCrash("likes", ["likes", "watch_later", "watch_history"]);
 	assert.deepEqual(failures, ["likes", "watch_later", "watch_history"]);
 	assert.deepEqual([records, states], [[], []]);
+});
+
+test("an answer that stops halfway does not hold the sync, and its rows are kept", { timeout: 60_000 }, async (t) => {
+	// Sends the headers and the start of the answer, then nothing.
+	let asked = 0;
+	const server = createServer((_request, response) => {
+		asked += 1;
+		response.writeHead(200, {
+			"content-type": "application/json",
+			"access-control-allow-origin": "*",
+			"access-control-allow-private-network": "true",
+		});
+		response.write('{"onResponseReceivedActions":[');
+	});
+	await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+	t.after(() => {
+		server.closeAllConnections();
+		server.close();
+	});
+	// The connector's wait for an answer, shortened.
+	const wait = globalThis.setTimeout;
+	t.mock.method(globalThis, "setTimeout", ((run: () => void, ms?: number, ...rest: []) =>
+		wait(run, ms === 120_000 ? 1_000 : ms, ...rest)) as typeof setTimeout);
+	const { port } = server.address() as AddressInfo;
+	const { records, states, failures } = await collectAndCrash(
+		"never", ["watch_history"], `http://127.0.0.1:${port}/youtubei/v1/browse`);
+	// Without this, an answer that never reached the connector would pass too.
+	assert.equal(asked, 1);
+	assert.equal(records.length, 100);
+	const cursor = states[0]?.cursor as Record<string, unknown>;
+	assert.equal(cursor.position, 99);
+	// As for any answer that cannot be read, the list is not called complete.
+	assert.deepEqual(failures, ["watch_history"]);
 });
