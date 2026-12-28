@@ -5,8 +5,8 @@
     "data-connect": {
       "owner": "PDP-Connect",
       "repo": "data-connect",
-      "sha": "cf20adb55ad636bf71b97f0e53ad64e7c400be50",
-      "note": "Supersedes pinned SHA e7eff2927c7b1b6d7af2cfebcbd6270ab1c52e8c with cf20adb55ad636bf71b97f0e53ad64e7c400be50 on main. This pin backs drift jobs (b) collection-profile-pins."
+      "sha": "1976a7c28717a42d8bc972b09785efca82c230d3",
+      "note": "Supersedes pinned SHA e7eff2927c7b1b6d7af2cfebcbd6270ab1c52e8c with 1976a7c28717a42d8bc972b09785efca82c230d3 on main. This pin backs drift jobs (b) collection-profile-pins."
     },
     "pdpp": {
       "owner": "PDP-Connect",

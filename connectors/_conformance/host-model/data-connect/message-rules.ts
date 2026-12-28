@@ -65,11 +65,11 @@ interface AttachmentOutcome {
   [key: string]: unknown;
 }
 
-function validateStateMessage(msg: ConnectorMessage, scopeByStream: ScopeByStream): void {
+function validateStateMessage(msg: ConnectorMessage, scopeByStream: ScopeByStream, leftOut: ReadonlySet<string>): void {
   if (typeof msg.stream !== "string" || !msg.stream.trim()) {
     throw new Error("Connector emitted invalid STATE.stream: expected non-empty string");
   }
-  if (!scopeByStream.has(msg.stream)) {
+  if (!(scopeByStream.has(msg.stream) || leftOut.has(msg.stream))) {
     throw new Error(`Connector emitted STATE for undeclared stream: ${msg.stream}`);
   }
   if (!isNullish(msg.cursor) && (typeof msg.cursor !== "object" || Array.isArray(msg.cursor))) {
@@ -326,6 +326,7 @@ function validateDetailCoverageAgainstManifest(
 function validateDetailCoverageMessage(
   msg: ConnectorMessage,
   scopeByStream: ScopeByStream,
+  leftOut: ReadonlySet<string>,
   manifestStateStreamByStream: Map<string, string>,
   manifestDetailParentStreamsByStream: Map<string, Set<string>>
 ): void {
@@ -336,7 +337,10 @@ function validateDetailCoverageMessage(
   if (!msg.state_stream) {
     throw new Error("Connector emitted invalid DETAIL_COVERAGE.state_stream: expected non-empty string");
   }
-  validateOptionalScopedStream(msg.state_stream, "DETAIL_COVERAGE", scopeByStream);
+  // A kept stream may be counted against a parent that the owner left out: the count is still about the kept one.
+  if (!leftOut.has(msg.state_stream as string)) {
+    validateOptionalScopedStream(msg.state_stream, "DETAIL_COVERAGE", scopeByStream);
+  }
   requireOptionalNonEmptyString(msg.stream, "DETAIL_COVERAGE.stream");
   if (!msg.stream) {
     throw new Error("Connector emitted invalid DETAIL_COVERAGE.stream: expected non-empty string");

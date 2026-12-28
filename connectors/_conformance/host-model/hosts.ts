@@ -220,7 +220,7 @@ function decideServer(run: SyncRun): Kept {
 }
 
 /**
- * The desktop app. Nothing of a failed sync is stored. Any notice costs its
+ * The desktop app before 0.20.0. Nothing of a failed sync is stored. Any notice costs its
  * stream the position, and a full refresh replaces every stream without one
  * (`checkpoints_for_commit`, `snapshot_reset_streams`, `stage_succeeded_run`).
  */
