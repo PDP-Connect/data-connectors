@@ -1704,10 +1704,27 @@ export function isActualReturn(status: string | null | undefined): boolean {
 }
 
 /**
+ * The detail row of a list item without an ASIN, when just one row has its
+ * name. The row's ASIN is left out: it would change the item's id, and a
+ * stored item would come back as a second one.
+ */
+function onlyNamesake(
+	item: ListPageOrder["items"][number],
+	detailItems: DetailItem[],
+): Partial<DetailItem> | undefined {
+	if (item.asin || !item.name) return undefined;
+	const name = normalizeItemName(item.name);
+	const [row, ...others] = detailItems.filter(
+		(di) => di.name && normalizeItemName(di.name) === name,
+	);
+	return row && others.length === 0 ? { ...row, asin: null } : undefined;
+}
+
+/**
  * Merge list-page items with detail-page items into the final emit-ordered
  * sequence. Preserves original collect() semantics exactly:
  *   1. For each list-page item, find its detail-page counterpart (ASIN first,
- *      then normalized name), spread list→detail, emit.
+ *      then normalized name, see onlyNamesake), spread list→detail, emit.
  *   2. After that, append any detail-page items not seen in the list
  *      (dedup by ASIN or normalized name against list items).
  *   3. Dedup emitted items by their final itemId() so repeats within a
@@ -1736,6 +1753,7 @@ export function mergeOrderItems(
 		const d: Partial<DetailItem> =
 			(it.asin ? detailByAsin.get(it.asin) : undefined) ??
 			(it.name ? detailByName.get(normalizeItemName(it.name)) : undefined) ??
+			onlyNamesake(it, detailItems) ??
 			{};
 		push({ ...it, ...d });
 	}

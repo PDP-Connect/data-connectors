@@ -968,6 +968,34 @@ test("mergeOrderItems: matches by normalized name when ASIN missing", () => {
 	assert.equal(merged[0]?.unit_price, "$7.50");
 });
 
+test("mergeOrderItems: a list item without an ASIN takes price and seller from the only row with its name", () => {
+	const listOrder = makeListOrder({
+		items: [{ asin: null, name: "Super Widget", url: null }],
+	});
+	const row = (asin: string, unit_price: string) =>
+		makeDetailItem({ asin, name: "super  widget", unit_price, seller: "S" });
+	const one = mergeOrderItems(
+		listOrder,
+		makeDetail({ items: [row("B01AAAAAAAA", "$7.50")] }),
+	);
+	assert.equal(one.length, 1);
+	assert.equal(one[0]?.unit_price, "$7.50");
+	assert.equal(one[0]?.seller, "S");
+	// The id stays the one an earlier sync stored.
+	assert.equal(
+		itemId("1", one[0] ?? {}),
+		itemId("1", { name: "Super Widget" }),
+	);
+
+	const two = mergeOrderItems(
+		listOrder,
+		makeDetail({
+			items: [row("B01AAAAAAAA", "$7.50"), row("B01BBBBBBBB", "$9.00")],
+		}),
+	);
+	assert.equal(two[0]?.unit_price, undefined);
+});
+
 test("mergeOrderItems: dedups duplicate ASINs across list+detail", () => {
 	// Deduping is by final itemId (orderId|asin). If the list and detail
 	// both reference ASIN B01X only the first emission is kept.
