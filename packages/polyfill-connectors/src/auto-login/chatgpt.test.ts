@@ -323,6 +323,34 @@ const SESSION_ANSWERS: ReadonlyArray<
 		/^chatgpt_unreachable/u,
 	],
 	[
+		"only too many requests",
+		[() => new Response("", { status: 429 })],
+		/^chatgpt_unreachable/u,
+	],
+	[
+		"an answer that is cut off",
+		[
+			() =>
+				new Response(
+					new ReadableStream({
+						start: (stream) => stream.error(new Error("cut off")),
+					}),
+				),
+		],
+		/^chatgpt_unreachable/u,
+	],
+	[
+		"a challenge page with a server error's status",
+		[
+			() =>
+				new Response("<html></html>", {
+					headers: { "cf-mitigated": "challenge" },
+					status: 503,
+				}),
+		],
+		/^chatgpt_session_required/u,
+	],
+	[
 		"no user in the session",
 		[() => Response.json({})],
 		/^chatgpt_session_required/u,

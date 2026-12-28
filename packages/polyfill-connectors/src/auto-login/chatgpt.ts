@@ -352,8 +352,9 @@ export function chatGptAllowsInteractiveAuthRepair(
 }
 
 /**
- * A challenge page or another refusal counts as inactive, because only a person
- * can go on from there.
+ * A challenge page (whatever its status) or another refusal counts as inactive,
+ * because only a person can go on from there. A question that the page could not
+ * put, or whose answer was cut off, counts as unreachable: ChatGPT said nothing.
  */
 async function askSession(page: Page): Promise<SessionAnswer> {
 	try {
@@ -364,14 +365,23 @@ async function askSession(page: Page): Promise<SessionAnswer> {
 			} catch {
 				return { unreachable: true };
 			}
+			if (res.headers.get("cf-mitigated") === "challenge") {
+				return null;
+			}
 			if (res.status === 429 || res.status >= 500) {
 				return { unreachable: true };
 			}
 			if (!res.ok) {
 				return null;
 			}
+			let body: string;
 			try {
-				return JSON.parse(await res.text()) as SessionResponse;
+				body = await res.text();
+			} catch {
+				return { unreachable: true };
+			}
+			try {
+				return JSON.parse(body) as SessionResponse;
 			} catch {
 				return null;
 			}
@@ -381,7 +391,7 @@ async function askSession(page: Page): Promise<SessionAnswer> {
 		}
 		return r?.unreachable === true ? "unreachable" : "inactive";
 	} catch {
-		return "inactive";
+		return "unreachable";
 	}
 }
 
