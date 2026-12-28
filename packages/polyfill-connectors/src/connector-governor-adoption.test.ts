@@ -42,7 +42,7 @@ const ADOPTED: Array<{ name: string; retryablePattern: RegExp }> = [
 	{
 		name: "google_calendar",
 		retryablePattern:
-			/429|5\d\d|timeout|temporar|rate|unavailable|google_calendar_api_error/i,
+			/429|5\d\d|timeout|temporar|rate|unavailable|google_calendar_api_error|fetch failed|ECONN|ETIMEDOUT/i,
 	},
 	{
 		name: "google_contacts",

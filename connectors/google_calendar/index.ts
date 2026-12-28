@@ -1443,8 +1443,9 @@ if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "google_calendar",
 		validateRecord,
+		// "fetch failed" is what Node says when the network is lost.
 		retryablePattern:
-			/429|5\d\d|timeout|temporar|rate|unavailable|google_calendar_api_error/i,
+			/429|5\d\d|timeout|temporar|rate|unavailable|google_calendar_api_error|fetch failed|ECONN|ETIMEDOUT/i,
 		isTombstone: isCalendarTombstone,
 		auth: {
 			kind: "env",
