@@ -219,6 +219,7 @@ function fakeWorld(options: FakeOptions) {
 async function runCollect(
 	page: unknown,
 	streams: Map<string, StreamScope> = requested,
+	progress?: (message: string) => Promise<void>,
 ): Promise<{ harness: RecordingEmit; error: unknown }> {
 	const harness = makeRecordingEmit(validateRecord);
 	try {
@@ -228,6 +229,7 @@ async function runCollect(
 				page: page as Parameters<typeof collect>[0]["page"],
 				emit: harness.emit,
 				emitRecord: harness.emitRecord,
+				...(progress ? { progress } : {}),
 			},
 			TIMINGS,
 		);
@@ -280,10 +282,19 @@ test("a backup that cannot be opened leaves the browser's sync as it is", async 
 			else process.env[name] = values[i];
 		}
 	};
-	const run = () =>
-		diagnosticsDuring(() =>
-			runCollect(fakeWorld({ historyState: STATE_1 }).page),
+	let told: string[] = [];
+	const run = () => {
+		told = [];
+		return diagnosticsDuring(() =>
+			runCollect(
+				fakeWorld({ historyState: STATE_1 }).page,
+				requested,
+				async (message) => {
+					told.push(message);
+				},
+			),
 		);
+	};
 	const outcome = ({ harness }: { harness: RecordingEmit }) => ({
 		records: harness.emitted,
 		messages: harness.protocolMessages.filter(
@@ -295,6 +306,7 @@ test("a backup that cannot be opened leaves the browser's sync as it is", async 
 		const { result: plain } = await run();
 		assert.equal(plain.error, null);
 		assert.ok(plain.harness.emitted.length > 0);
+		const toldWithout = told.length;
 		for (const [content, typed, problem] of [
 			[null, key, null],
 			[locked, "1234", "key_format"],
@@ -310,7 +322,9 @@ test("a backup that cannot be opened leaves the browser's sync as it is", async 
 			const said = lines.filter((line) => line.includes("backup_not_opened"));
 			assert.equal(said.length, problem === null ? 0 : 1);
 			if (problem !== null) assert.ok(said.join().includes(problem));
-			assert.ok(![typed, folder].some((text) => lines.join().includes(text)));
+			assert.equal(told.length, toldWithout + 1, "the person is told once");
+			const shown = [...lines, ...told].join();
+			assert.ok(![typed, folder].some((text) => shown.includes(text)));
 		}
 	} finally {
 		give(before);

@@ -7266,7 +7266,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/whatsapp_web/page-reload.test.ts",
-			line: 304,
+			line: 316,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "Each unusable backup replaces the one before it and is judged by its own sync.",
