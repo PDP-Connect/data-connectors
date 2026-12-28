@@ -51,10 +51,12 @@ async function importOnto(
 	files: Record<string, Buffer | string>,
 	{
 		env = {},
+		mode = "incremental",
 		resources,
 		streams = ["chats", "messages", "attachments"],
 	}: {
 		env?: Record<string, string>;
+		mode?: "full_refresh" | "incremental";
 		resources?: string[];
 		streams?: string[];
 	} = {},
@@ -79,6 +81,7 @@ async function importOnto(
 			},
 			start: {
 				type: "START",
+				collection_mode: mode,
 				scope: {
 					streams: streams.map((name) => ({
 						name,
@@ -1033,10 +1036,12 @@ test("a stored picture keeps its file when a later import cannot upload it", asy
 	assert.ok(picture?.blob_ref);
 
 	accepts = false;
-	const refused = await importOnto(stored, PICTURE_CHAT, upload);
+	// Only a full refresh uploads a stored file again.
+	const again = { ...upload, mode: "full_refresh" } as const;
+	const refused = await importOnto(stored, PICTURE_CHAT, again);
 	assert.deepEqual(rowsOf(refused.records, "attachments"), [picture]);
 	assert.deepEqual(coverageOf(refused.messages).attachments, [1, 0]);
-	const refusedAgain = await importOnto(refused, PICTURE_CHAT, upload);
+	const refusedAgain = await importOnto(refused, PICTURE_CHAT, again);
 	assert.deepEqual(rowsOf(refusedAgain.records, "attachments"), [picture]);
 	const noUpload = await importOnto(refusedAgain, PICTURE_CHAT);
 	assert.deepEqual(rowsOf(noUpload.records, "attachments"), [picture]);
