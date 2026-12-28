@@ -1993,3 +1993,47 @@ for (const [name, wrong, ids, activityReads, skips] of [
 		);
 	});
 }
+
+test("collect: two short answers that differ: the rows of both are kept and the days stay owed", async () => {
+	const data = fixtureData();
+	const base = data.activities[1] as Record<string, unknown>;
+	const rows = Array.from({ length: 4 }, (_, i) => ({
+		...base,
+		labelId: `47600000000000${String(1000 + i)}`,
+	}));
+	data.activities = rows;
+	// COROS counts 4 and gives another two of them each time.
+	let unsteady = true;
+	let reads = 0;
+	const { page } = fakePage(
+		corosApi(data, (_data, path) => {
+			if (!unsteady || !path.startsWith("/activity/query?")) return;
+			const dataList = reads++ % 2 === 0 ? rows.slice(0, 2) : rows.slice(1, 3);
+			return {
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					result: "0000",
+					data: { count: 4, pageNumber: 1, totalPage: 1, dataList },
+				}),
+			};
+		}),
+	);
+	let position: unknown = { v: 1, floor: "2016-01-01", next_day: "2026-11-09" };
+	const sync = async () => {
+		const run = context(page, { activities: undefined }, { activities: position });
+		await collectCorosBrowser(run.ctx, FAST, NOW);
+		position = run.messages
+			.flatMap((m) => (m.type === "STATE" ? [m.cursor] : []))
+			.at(-1);
+		return {
+			ids: idsOf(run.records, "activities").length,
+			said: skipsOf(run.messages).length,
+			owed: (position as { history_debt?: unknown[] }).history_debt?.length ?? 0,
+		};
+	};
+	for (let i = 0; i < 2; i += 1)
+		assert.deepEqual(await sync(), { ids: 3, said: 1, owed: 1 });
+	unsteady = false;
+	assert.deepEqual(await sync(), { ids: 4, said: 0, owed: 0 });
+});

@@ -919,20 +919,12 @@ async function readWindow(
 	const first = await readActivities(ctx, window, p, run);
 	if (!first.ok || first.listed.size >= first.count) return first;
 	// COROS counts more activities than its pages gave: read the window once
-	// more. The same short answer again is taken, but its days stay owed.
+	// more. Short again, the rows of both reads are taken, each once, but the
+	// days stay owed.
 	const second = await readActivities(ctx, window, p, run);
 	if (!second.ok || second.listed.size >= second.count) return second;
-	const same =
-		second.listed.size === first.listed.size &&
-		[...second.listed].every((row) => first.listed.has(row));
-	return same
-		? { ...second, short: true }
-		: {
-				ok: false,
-				reason: "collection_interrupted",
-				message:
-					"COROS gave fewer activities than it counts. Sync again to complete this period.",
-			};
+	const both = new Map([...second.listed, ...first.listed]);
+	return { ok: true, built: [...both.values()], short: true };
 }
 
 async function readActivities(
@@ -941,11 +933,17 @@ async function readActivities(
 	p: Pacing,
 	run: Run,
 ): Promise<
-	| { ok: true; built: Array<RecordData | null>; listed: Set<string>; count: number }
+	| {
+			ok: true;
+			built: Array<RecordData | null>;
+			/** Each different row the pages gave, with its record. */
+			listed: Map<string, RecordData | null>;
+			count: number;
+	  }
 	| Failure
 > {
 	const built: Array<RecordData | null> = [];
-	const listedRows = new Set<string>();
+	const listedRows = new Map<string, RecordData | null>();
 	let count = 0;
 	const done = () => ({ ok: true as const, built, listed: listedRows, count });
 	let advertisedTotalPage: number | null = null;
@@ -988,7 +986,8 @@ async function readActivities(
 			}
 		}
 		built.push(...listed.rows.map(activityRecord));
-		for (const row of listed.rows) listedRows.add(JSON.stringify(row));
+		for (const row of listed.rows)
+			listedRows.set(JSON.stringify(row), activityRecord(row));
 		count = Math.max(count, listed.count ?? 0);
 		if (listed.rows.length === 0) return done();
 		if (listed.totalPage !== null)
