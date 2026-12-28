@@ -49,6 +49,8 @@ export interface ThreadFingerprint {
  * the file was truncated/replaced and the offset is no longer trustworthy.
  */
 export interface RolloutFileCursor {
+	/** A run without sessions read this file, so its session row is still owed. */
+	sessions_unread?: true;
 	/** This file's tool calls were read whole by 0.3.33 or newer. 0.3.32 saved
 	 *  `true` here and dropped searches and shell calls. Earlier versions dropped
 	 *  more, saved a late output apart from its call, and let a forked session take
