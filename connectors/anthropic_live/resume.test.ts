@@ -425,6 +425,41 @@ test("messages added after a conversations-only history are backfilled", async (
 		uuid(2001),
 		uuid(2002),
 	]);
+	// The counts that a history without messages could not have.
+	assert.deepEqual(
+		next.of("conversations").map((r) => r.message_count),
+		[2, 2],
+	);
+});
+
+test("messages taken in again bring back the message count of a chat that changed while they were left out", async () => {
+	const chat = conv(1, 10);
+	const both = harness([chat], { streams: CHAT });
+	await collectAnthropicLive(both.ctx);
+
+	chat.updated_at = at(20);
+	chat.chat_messages.push({
+		...chat.chat_messages[1],
+		uuid: uuid(1003),
+		created_at: at(20),
+		updated_at: at(20),
+		parent_message_uuid: uuid(1002),
+	});
+	const without = harness([chat], {
+		streams: ["conversations"],
+		state: both.nextState(),
+	});
+	await collectAnthropicLive(without.ctx);
+	assert.equal(without.of("conversations")[0]?.message_count, null);
+	assert.deepEqual(without.detailReads(), []);
+
+	const again = harness([chat], { streams: CHAT, state: without.nextState() });
+	await collectAnthropicLive(again.ctx);
+	assert.deepEqual(again.ids("messages"), [uuid(1003)]);
+	assert.deepEqual(
+		again.of("conversations").map((r) => r.message_count),
+		[3],
+	);
 });
 
 test("a wider resource or field selection is read again, not skipped by the checkpoint", async () => {

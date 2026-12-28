@@ -2222,7 +2222,15 @@ export async function runConversationStreams(
 						await emitConversation(conversations, raw, null);
 					}
 				}
-				if ((detail || !messages) && needs(conversations, item)) {
+				// `messages` never read this change, so a run that left them out can
+				// have sent the record without a count: send it, past it or not.
+				const read = messages?.before.read_through ?? null;
+				const uncounted =
+					detail !== null && (read === null || compareKeys(item, read) > 0);
+				if (
+					uncounted ||
+					((detail || !messages) && needs(conversations, item))
+				) {
 					await emitConversation(
 						conversations,
 						item.raw,
