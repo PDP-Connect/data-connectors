@@ -694,11 +694,8 @@ function assertPhotoGap(
 	assert.ok(gap?.type === "SKIP_RESULT");
 	assert.equal(gap.reason, reason);
 	assert.deepEqual(gap.recovery_hint, hint);
-	assert.ok(
-		!messages.some(
-			(message) => message.type === "STATE" && message.stream === "photos",
-		),
-	);
+	// What is stored can be saved, but the place itself does not move.
+	assert.equal(photosCursor(messages)?.last_modified, undefined);
 }
 
 function assertPhotoCoverage(

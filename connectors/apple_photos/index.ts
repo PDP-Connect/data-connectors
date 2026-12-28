@@ -84,7 +84,10 @@ import {
 	ReferenceBlobUploadFailure,
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
-import { UnchangedUploads } from "../../packages/polyfill-connectors/src/unchanged-uploads.ts";
+import {
+	UnchangedUploads,
+	uploadKey,
+} from "../../packages/polyfill-connectors/src/unchanged-uploads.ts";
 import {
 	advanceCursor,
 	buildPhotoRecord,
@@ -535,6 +538,7 @@ runConnector({
 			photosState.replacing,
 			photosState.hydrated_ids,
 		);
+		const notStored = new Set<string>();
 		let latest = photosState.last_modified;
 		let fileCount = 0;
 		let retryableUploads = 0;
@@ -630,6 +634,7 @@ runConnector({
 				said.former_id ?? undefined,
 			);
 			if (accepted) uploads.remember(record.id, said);
+			else notStored.add(uploadKey(record.id));
 		}
 
 		unreadableFiles += unreadableStats.count;
@@ -736,28 +741,38 @@ runConnector({
 			status: hasHydrationGaps || count > 0 ? "partial" : "collected",
 		});
 
-		// Other gaps hold the checkpoint so the next run retries. A size
-		// refusal is saved instead: the checkpoint carries the refused
-		// record ids as pending, and because every run re-reads the whole
-		// export snapshot those originals are retried next run and drop
-		// off the list once they upload.
-		if (retryableUploads + rejectedUploads + unreadableFiles > 0) return;
-
+		// Other gaps hold the place: the date and the refused ids stay as they
+		// were saved. What is stored is saved all the same. Without it, the next
+		// run would upload every photo again, and could not know that a record
+		// now carries the name of another copy. A size refusal does not hold the
+		// place: the refused ids are saved as pending, and because every run
+		// re-reads the whole export snapshot those originals are retried next run
+		// and drop off the list once they upload.
+		const held = retryableUploads + rejectedUploads + unreadableFiles > 0;
 		const fingerprints = uploads.toState();
-		await emit({
-			type: "STATE",
-			stream: "photos",
-			cursor: {
-				last_modified: latest,
-				...(Object.keys(fingerprints).length > 0 ? { fingerprints } : {}),
-				...(replacements.hydratedIds().length > 0
-					? { hydrated_ids: replacements.hydratedIds() }
-					: {}),
-				...(Object.keys(replacing).length > 0 ? { replacing } : {}),
-				...(pendingPhotoIds.length > 0
-					? { pending_photo_ids: pendingPhotoIds }
-					: {}),
-			},
-		});
+		if (unreadableFiles > 0 && collectionMode !== "full_refresh") {
+			// A photo that this run did not meet can be behind what it could not
+			// read. One that it met and could not store is tried again.
+			for (const [key, prints] of Object.entries(
+				photosState.fingerprints ?? {},
+			)) {
+				if (!notStored.has(key)) fingerprints[key] ??= prints;
+			}
+		}
+		const hydratedIds = replacements.hydratedIds();
+		const owed = replacements.owed();
+		const place = held ? photosState.last_modified : latest;
+		const refusedIds = held
+			? (photosState.pending_photo_ids ?? [])
+			: pendingPhotoIds;
+		const cursor: ApplePhotosState = {
+			...(place === undefined ? {} : { last_modified: place }),
+			...(Object.keys(fingerprints).length > 0 ? { fingerprints } : {}),
+			...(hydratedIds.length > 0 ? { hydrated_ids: hydratedIds } : {}),
+			...(Object.keys(owed).length > 0 ? { replacing: owed } : {}),
+			...(refusedIds.length > 0 ? { pending_photo_ids: refusedIds } : {}),
+		};
+		if (held && Object.keys(cursor).length === 0) return;
+		await emit({ type: "STATE", stream: "photos", cursor });
 	},
 });

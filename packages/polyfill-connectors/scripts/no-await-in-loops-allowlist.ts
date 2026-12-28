@@ -10136,7 +10136,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/apple_photos/photo-replacements.ts",
-			line: 132,
+			line: 137,
 			column: 6,
 			category: "dependent_pagination",
 			note: "Each step follows from the previous answer.",

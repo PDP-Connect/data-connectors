@@ -9,6 +9,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import {
+	chmod,
 	mkdir,
 	mkdtemp,
 	rm,
@@ -45,6 +46,7 @@ async function makeLibrary(t: TestContext) {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-apple-photos-repeat-"));
 	let status = 200;
 	let uploads = 0;
+	const refused = new Set<string>();
 	const store = async (req: IncomingMessage) => {
 		const hash = createHash("sha256");
 		let size = 0;
@@ -64,8 +66,9 @@ async function makeLibrary(t: TestContext) {
 	const server = createServer((req, res) => {
 		uploads += 1;
 		store(req).then((blob) => {
-			res.writeHead(status, { "Content-Type": "application/json" });
-			res.end(JSON.stringify(status === 200 ? blob : { error: "invented" }));
+			const answer = refused.has(blob.sha256) ? 403 : status;
+			res.writeHead(answer, { "Content-Type": "application/json" });
+			res.end(JSON.stringify(answer === 200 ? blob : { error: "invented" }));
 		});
 	});
 	await new Promise<void>((done) => server.listen(0, "127.0.0.1", done));
@@ -80,6 +83,11 @@ async function makeLibrary(t: TestContext) {
 		answer(next: number) {
 			status = next;
 		},
+		/** The server never takes a file with this content. */
+		refuse: (content: string) =>
+			refused.add(createHash("sha256").update(content).digest("hex")),
+		takeAll: () => refused.clear(),
+		chmod: (name: string, mode: number) => chmod(join(dir, name), mode),
 		/** An older version stored a large file under this id. */
 		formerId: (name: string, size: number) =>
 			createHash("sha256")
@@ -202,11 +210,11 @@ test("an upload that failed is tried again, and a photo that was left out is sen
 	await library.sync({ only: ["another-photo"] });
 	assert.equal(library.state.fingerprints, undefined);
 	assert.deepEqual(await library.sync(), sent(1));
-	const before = library.state;
+	const before = structuredClone(library.state);
 	await library.write("two.jpg", "two");
 	library.answer(403);
 	assert.equal((await library.sync()).uploads, 1);
-	assert.equal(library.state, before, "no position is saved");
+	assert.deepEqual(library.state, before, "the place is held");
 	library.answer(200);
 	assert.deepEqual(await library.sync(), sent(1));
 	assert.deepEqual(await library.sync(), QUIET);
@@ -228,4 +236,104 @@ test("a large video that is stored still takes the place of its older record", a
 	assert.deepEqual(await library.sync(), { ...sent(1), deleted: [former] });
 	assert.deepEqual(library.names(), ["clip.mov"]);
 	assert.deepEqual(await library.sync(), QUIET);
+});
+
+test("a name that was sent while another file was refused does not stay after it is gone", async (t) => {
+	const library = await makeLibrary(t);
+	await library.write("a.jpg", "same");
+	await library.sync();
+	const place = library.state.last_modified;
+	library.refuse("refused");
+	const later = new Date("2026-12-22T12:00:00.000Z");
+	await library.write("b.jpg", "same", later);
+	await library.write("c.jpg", "refused", later);
+	assert.equal((await library.sync()).uploads, 2);
+	assert.equal(library.state.last_modified, place, "the place is held");
+	assert.ok(library.names().includes("b.jpg"));
+	await library.remove("b.jpg");
+	await library.remove("c.jpg");
+	await library.sync();
+	await library.sync();
+	assert.ok(library.names().includes("a.jpg"));
+	assert.ok(!library.names().includes("b.jpg"));
+	assert.deepEqual(await library.sync(), QUIET);
+});
+
+test("one refused photo does not make the others upload again", async (t) => {
+	const library = await makeLibrary(t);
+	await library.write("one.jpg", "one");
+	await library.write("two.jpg", "two");
+	await library.write("three.jpg", "refused");
+	library.refuse("refused");
+	assert.equal((await library.sync()).uploads, 3);
+	assert.equal(library.state.last_modified, undefined);
+	assert.equal((await library.sync()).uploads, 1);
+	library.takeAll();
+	assert.deepEqual(await library.sync(), sent(1));
+	assert.equal(library.state.last_modified, NOON.toISOString());
+	assert.deepEqual(await library.sync(), QUIET);
+});
+
+test("one unreadable photo does not make the others upload again", async (t) => {
+	if (process.platform === "win32" || process.getuid?.() === 0) {
+		t.skip("file permissions do not stop this user");
+		return;
+	}
+	const library = await makeLibrary(t);
+	await library.write("one.jpg", "one");
+	await library.write("two.jpg", "two");
+	await library.write("three.jpg", "three");
+	await library.chmod("three.jpg", 0);
+	assert.deepEqual(await library.sync(), sent(2));
+	assert.deepEqual(await library.sync(), QUIET);
+	await library.chmod("three.jpg", 0o600);
+	assert.deepEqual(await library.sync(), sent(1));
+	// A stored photo that cannot be read for a while is still known after it.
+	await library.chmod("one.jpg", 0);
+	assert.deepEqual(await library.sync(), QUIET);
+	await library.chmod("one.jpg", 0o600);
+	assert.deepEqual(await library.sync(), QUIET);
+	// A full refresh owes that photo to the server, so the next sync sends it.
+	await library.chmod("one.jpg", 0);
+	assert.deepEqual(await library.sync({ fullRefresh: true }), sent(2));
+	await library.chmod("one.jpg", 0o600);
+	assert.deepEqual(await library.sync(), sent(1));
+	assert.deepEqual(await library.sync(), QUIET);
+});
+
+test("an older record found while a file was unreadable goes once, after its replacement is stored", async (t) => {
+	if (process.platform === "win32" || process.getuid?.() === 0) {
+		t.skip("file permissions do not stop this user");
+		return;
+	}
+	const library = await makeLibrary(t);
+	await library.writeLarge("clip.mov");
+	await library.write("locked.jpg", "locked");
+	await library.chmod("locked.jpg", 0);
+	const former = library.formerId("clip.mov", LARGE);
+	library.records.set(former, { filename: "older" });
+	assert.deepEqual(await library.sync(), sent(1));
+	assert.deepEqual(library.names().sort(), ["clip.mov", "older"]);
+	assert.deepEqual(Object.keys(library.state.replacing ?? {}), [former]);
+	await library.chmod("locked.jpg", 0o600);
+	assert.deepEqual(await library.sync(), { ...sent(2), deleted: [former] });
+	assert.deepEqual(library.names().sort(), ["clip.mov", "locked.jpg"]);
+	assert.equal(library.state.replacing, undefined);
+	assert.deepEqual(await library.sync(), QUIET);
+});
+
+test("a photo stored beside a refused one keeps its file when a full refresh fails", async (t) => {
+	const library = await makeLibrary(t);
+	await library.write("one.jpg", "one");
+	await library.write("two.jpg", "refused");
+	library.refuse("refused");
+	await library.sync();
+	library.answer(500);
+	await library.sync({ fullRefresh: true });
+	const one = [...library.records.values()].find(
+		(record) => record.filename === "one.jpg",
+	);
+	assert.ok(one?.blob_ref, "the record lost its file");
+	library.answer(200);
+	assert.equal((await library.sync()).uploads, 2, "both are tried again");
 });

@@ -119,6 +119,11 @@ export function trackPhotoReplacements(
 			return [...hydrated].sort();
 		},
 
+		/** Every older record still owed, also when the scan could not end well. */
+		owed(): PhotoReplacementState {
+			return Object.fromEntries(pending);
+		},
+
 		async finish(): Promise<PhotoReplacementState> {
 			// Only after the entire input scan: a later file may still need an
 			// old id, or another new id may belong to that same old record.

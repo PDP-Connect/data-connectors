@@ -18,6 +18,9 @@ import { recordFingerprint } from "./fingerprint-cursor.ts";
 
 const LENGTH = 16;
 
+/** The key under which `toState` keeps what it knows of this id. */
+export const uploadKey = (id: string): string => id.slice(0, LENGTH);
+
 export class UnchangedUploads {
   readonly #fullRefresh: boolean;
   readonly #prior = new Map<string, readonly string[]>();
@@ -44,7 +47,7 @@ export class UnchangedUploads {
    * result of the upload.
    */
   isUnchanged(id: string, said: Record<string, unknown>): boolean {
-    const key = id.slice(0, LENGTH);
+    const key = uploadKey(id);
     const print = fingerprint(said);
     if (this.#fullRefresh || !this.#prior.get(key)?.includes(print)) {
       return false;
@@ -55,7 +58,7 @@ export class UnchangedUploads {
 
   /** Call it only for a record that was sent with its file and accepted. */
   remember(id: string, said: Record<string, unknown>): void {
-    put(this.#sent, id.slice(0, LENGTH), fingerprint(said));
+    put(this.#sent, uploadKey(id), fingerprint(said));
   }
 
   /** Holds only what this sync met, so files that are gone leave no trace. */
