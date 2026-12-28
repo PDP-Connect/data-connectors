@@ -397,7 +397,8 @@ test("all unreadable activity rows can reach the provider total without a second
 		() =>
 			collectStravaBrowser(h.ctx, { ...FAST, failRunOnIncompleteList: true }),
 	);
-	assert.deepEqual(listPages, ["1"]);
+	// Page 1 again: with no saved place, every end of the list is read twice.
+	assert.deepEqual(listPages, ["1", "1"]);
 	assert.deepEqual(h.of("activities"), []);
 	assert.equal(h.skips()[0]?.reason, "records_unreadable");
 	assert.ok(!h.messages.some((message) => message.type === "STATE"));
@@ -682,7 +683,8 @@ test("an activity deleted in Strava costs one walk of the whole list, not one ev
 		requests.push(log.length);
 		cursor = h.cursor();
 	}
-	assert.deepEqual(requests, [3, 1]);
+	// The first run reads page 1 once more, for the activity it no longer lists.
+	assert.deepEqual(requests, [4, 1]);
 });
 
 test("an activity edited in Strava is saved again with its details", async () => {
@@ -737,7 +739,7 @@ test("an older activity that took a deleted one's place is found when the last w
 		[...new Set(later.h.of("activities").map((record) => record.id))],
 		["95000000001"],
 	);
-	assert.equal(later.pages, 3);
+	assert.equal(later.pages, 4);
 	const next = await run(later.h.cursor());
 	assert.deepEqual([next.pages, next.h.of("activities")], [1, []]);
 });
@@ -820,7 +822,7 @@ test("a walk of the whole list finds an edit far back, and starts again when an 
 		return log;
 	};
 	assert.deepEqual(await run(140), [1, 6, 7]);
-	assert.deepEqual(await run(139), [1, 2, 3, 4, 5, 6, 7]);
+	assert.deepEqual(await run(139), [1, 2, 3, 4, 5, 6, 7, 1]);
 });
 
 test("an edit whose details fail three times is not lost, and never saved without its details or gear", async () => {
@@ -970,7 +972,7 @@ test("syncs that Strava rate-limits do not use up an activity's tries", async ()
 	assert.deepEqual(last.skips(), []);
 });
 
-test("an activity deleted while its details are owed is not waited for", async () => {
+test("an activity deleted while its details are owed is waited for one sync", async () => {
 	const first = harness(BOTH);
 	await withStrava(listFetcher(syntheticActivityPages(25)), () =>
 		collectStravaBrowser(first.ctx, FAST),
@@ -978,14 +980,14 @@ test("an activity deleted while its details are owed is not waited for", async (
 	const pages = editedPages(25, (models) => {
 		models.splice(3, 1);
 	});
-	const h = harness(BOTH, { activities: first.cursor() });
+	const h = harness(BOTH, { activities: first.cursor() }, undefined, "incremental");
 	await withStrava(listFetcher(pages), () => collectStravaBrowser(h.ctx, FAST));
 	assert.equal(h.of("activities").length, 24);
-	assert.deepEqual(h.skips(), []);
-	assert.deepEqual(
-		(h.cursor() as { pending_detail_ids: string[] }).pending_detail_ids,
-		[],
-	);
+	assert.equal(owed(h.cursor()).length, 1);
+	const next = harness(BOTH, { activities: h.cursor() }, undefined, "incremental");
+	await withStrava(listFetcher(pages), () => collectStravaBrowser(next.ctx, FAST));
+	assert.deepEqual(next.skips(), []);
+	assert.deepEqual(owed(next.cursor()), []);
 });
 
 test("a summary-only full refresh ignores the cursor", async () => {
@@ -2287,20 +2289,99 @@ test("one mistaken empty or short list page does not wipe the owed details", asy
 	}
 });
 
-test("a list that really is empty now is accepted on its second reading", async () => {
+const NO_ACTIVITIES = { "1": '{"models":[],"page":1,"perPage":20,"total":0}' };
+
+test("a list that really is empty now drops the owed details one sync later", async () => {
 	const first = harness(BOTH);
 	await withStrava(listFetcher(syntheticActivityPages(5)), () =>
 		collectStravaBrowser(first.ctx, FAST),
 	);
-	const none = { "1": '{"models":[],"page":1,"perPage":20,"total":0}' };
 	const log: string[] = [];
-	const h = harness(BOTH, { activities: first.cursor() });
-	await withStrava(listFetcher(none, log), () =>
-		collectStravaBrowser(h.ctx, FAST),
+	const second = harness(BOTH, { activities: first.cursor() }, undefined, "incremental");
+	await withStrava(listFetcher(NO_ACTIVITIES, log), () =>
+		collectStravaBrowser(second.ctx, FAST),
 	);
 	assert.equal(log.length, 2);
-	assert.deepEqual(owed(h.cursor()), []);
-	assert.deepEqual(h.skips(), []);
+	assert.equal(owed(second.cursor()).length, 5);
+	assert.deepEqual(second.skips(), []);
+	assert.deepEqual(
+		second.messages.flatMap((m) =>
+			m.type === "DETAIL_COVERAGE" ? [[m.considered, m.covered]] : []),
+		[[5, 0]],
+	);
+	const third = harness(BOTH, { activities: second.cursor() }, undefined, "incremental");
+	await withStrava(listFetcher(NO_ACTIVITIES), () =>
+		collectStravaBrowser(third.ctx, FAST),
+	);
+	assert.deepEqual(owed(third.cursor()), []);
+	assert.equal(third.messages.filter((m) => m.type === "DETAIL_COVERAGE").length, 0);
+});
+
+test("the same wrong answer twice within one sync does not wipe the owed details", async () => {
+	const pages = syntheticActivityPages(45);
+	const first = harness(BOTH);
+	await withStrava(listFetcher(pages), () =>
+		collectStravaBrowser(first.ctx, FAST),
+	);
+	const short = JSON.stringify({ ...JSON.parse(pages["1"] as string), total: 20 });
+	for (const wrong of [NO_ACTIVITIES, { "1": short }]) {
+		const second = harness(BOTH, { activities: first.cursor() }, undefined, "incremental");
+		await withStrava(listFetcher(wrong), () =>
+			collectStravaBrowser(second.ctx, { ...FAST, maxDetails: 1 }),
+		);
+		assert.ok(owed(second.cursor()).length >= 44);
+		const third = harness(BOTH, { activities: second.cursor() }, undefined, "incremental");
+		await withStrava(listFetcher(pages), () =>
+			collectStravaBrowser(third.ctx, { ...FAST, maxDetails: 1 }),
+		);
+		assert.ok(owed(third.cursor()).length >= 43);
+	}
+});
+
+test("one wrong empty answer is not shown as an account without its known activities", async () => {
+	const pages = syntheticActivityPages(5);
+	const first = harness(BOTH);
+	await withStrava(listFetcher(pages), () =>
+		collectStravaBrowser(first.ctx, FAST),
+	);
+	const settled = { ...(first.cursor() as object), pending_detail_ids: [] };
+	const second = harness(BOTH, { activities: settled }, undefined, "incremental");
+	await withStrava(wrongOnce(pages, NO_ACTIVITIES["1"]), () =>
+		collectStravaBrowser(second.ctx, FAST),
+	);
+	assert.notEqual(second.skips().length, 0);
+	assert.deepEqual(second.cursor(), settled);
+	const third = harness(BOTH, { activities: second.cursor() }, undefined, "incremental");
+	await withStrava(listFetcher(pages), () =>
+		collectStravaBrowser(third.ctx, FAST),
+	);
+	assert.deepEqual(third.skips(), []);
+});
+
+test("an app that keeps no saved place does not take one wrong answer for the whole list", async () => {
+	const pages = syntheticActivityPages(45);
+	const phone = { ...FAST, maxDetails: 0, failRunOnIncompleteList: true };
+	const short = JSON.stringify({ ...JSON.parse(pages["1"] as string), total: 20 });
+	for (const wrong of [NO_ACTIVITIES["1"], short]) {
+		const h = harness(BOTH);
+		await assert.rejects(
+			withStrava(wrongOnce(pages, wrong), () =>
+				collectStravaBrowser(h.ctx, phone)),
+		);
+	}
+	const next = harness(BOTH);
+	await withStrava(listFetcher(pages), () =>
+		collectStravaBrowser(next.ctx, phone),
+	);
+	assert.equal(next.of("activities").length, 45);
+	// A person without activities: the second reading agrees.
+	const log: string[] = [];
+	const none = harness(BOTH);
+	await withStrava(listFetcher(NO_ACTIVITIES, log), () =>
+		collectStravaBrowser(none.ctx, phone),
+	);
+	assert.equal(log.length, 2);
+	assert.deepEqual(none.skips(), []);
 });
 
 test("an app that replaces its list does not take one empty answer for an emptied account", async () => {

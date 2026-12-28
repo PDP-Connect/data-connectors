@@ -40,6 +40,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	activityGearId,
@@ -958,19 +959,21 @@ export async function collectStravaBrowser(
 			? (pageNumber - 1) * PER_PAGE + onPage
 			: sourceIds.size + unreadableSourceIds.size;
 	/**
-	 * A whole read drops the details owed for what it did not show, and an app
-	 * that replaces its list drops the activity itself. A read that would drop
-	 * either is believed only when page 1 gives the same total again, so that
-	 * one mistaken answer cannot wipe them.
+	 * A whole read drops the details owed for what it did not show, and shows a
+	 * known activity it did not list as gone. An app that keeps no saved place
+	 * replaces its list with whatever was read. Such a read is believed only when
+	 * page 1 gives the same total again, so that one mistaken answer cannot do it.
 	 */
 	const confirmEnd = async (): Promise<void> => {
 		const missing = [
 			...debt,
 			...unavailable,
 			...refreshPreserve,
-			...(ctx.replacesLists ? priorKnownIds : []),
+			...priorKnownIds,
 		].some((id) => !sourceIds.has(id) && !unreadableSourceIds.has(id));
-		if (resumed || unidentified > 0 || !missing) return;
+		// With `failRunOnIncompleteList` there is no saved place to compare with.
+		if (resumed || unidentified > 0) return;
+		if (!missing && !options.failRunOnIncompleteList) return;
 		await delay(pageDelayMs);
 		const outcome = await fetchPageWithRetry(
 			ctx,
@@ -1326,10 +1329,21 @@ export async function collectStravaBrowser(
 		interrupted ? pageNumber : pageNumber + 1,
 		resume?.page ?? 0,
 	);
-	// Deleted in Strava since: its details will never come.
+	// Deleted in Strava since: its details will never come. A wrong answer can
+	// repeat within one sync, so owed details are dropped only when the sync
+	// before ended with this total too. A sync that saves no total cannot wait.
+	const unconfirmed =
+		unreadable === 0 &&
+		!leftOut &&
+		(stored.list_total === undefined || !totalFits());
+	let held = 0;
 	if (reachedEnd && !resumed && unidentified === 0) {
 		for (const id of [...debt, ...unavailable, ...refreshPreserve]) {
 			if (sourceIds.has(id) || unreadableSourceIds.has(id)) continue;
+			if (unconfirmed && debt.has(id)) {
+				held += 1;
+				continue;
+			}
 			debt.delete(id);
 			unavailable.delete(id);
 			refreshPreserve.delete(id);
@@ -1395,6 +1409,21 @@ export async function collectStravaBrowser(
 			},
 			...stillListed,
 		});
+	} else if (held > 0 && held === pendingInRange.length && unavailableInRange.length === 0) {
+		// Nothing but held details is owed: an app that drops its saved place
+		// beside a notice must still save this total.
+		for (const message of notedMissing({
+			ctx,
+			considered: listed.length + held,
+			covered: listed.length,
+			message:
+				"Strava no longer lists some activities whose details are still owed. The next sync checks again.",
+			reason: "strava_browser_details_deferred",
+			stream: ACTIVITIES_STREAM,
+			notedInState: true,
+		})) {
+			await ctx.emit(message);
+		}
 	} else if (deferred) {
 		// Owed details that a later run will fetch are a deferred skip: the phone
 		// host keeps a skipped stream's cursor only for a `_deferred` reason with a
