@@ -2568,3 +2568,45 @@ test("an app that replaces its list does not take one empty answer for an emptie
 	);
 	assert.notEqual(refresh.skips().length, 0, "not shown as a complete empty list");
 });
+
+test("a list that ends early and then comes empty twice costs no owed details and no endless reading", async () => {
+	const good = syntheticActivityPages(45);
+	// One too many on every page, so the list ends before its total.
+	const oneHigh = Object.fromEntries(
+		Object.entries(good).map(([n, body]) => [
+			n,
+			JSON.stringify({ ...JSON.parse(body), total: 46 }),
+		]),
+	);
+	oneHigh["4"] = '{"models":[],"page":4,"perPage":20,"total":46}';
+	const first = harness(BOTH);
+	await withStrava(listFetcher(good), () =>
+		collectStravaBrowser(first.ctx, { ...FAST, maxDetails: 1 }),
+	);
+	let cursor = daysLater(first.cursor(), 31);
+	const seen: Array<[string, number, boolean]> = [];
+	const syncs = [oneHigh, oneHigh, NO_ACTIVITIES, oneHigh, oneHigh, oneHigh, oneHigh];
+	for (const pages of syncs) {
+		const log: string[] = [];
+		const h = harness(BOTH, { activities: cursor }, undefined, "incremental");
+		await withStrava(listFetcher(pages, log), () =>
+			collectStravaBrowser(h.ctx, { ...FAST, maxDetails: 1 }),
+		);
+		cursor = h.cursor();
+		seen.push([
+			log.map((query) => new URLSearchParams(query).get("page")).join(""),
+			owed(cursor).length,
+			h.skips().some((skip) => String(skip.message).includes("ended the activity list")),
+		]);
+	}
+	// Pages read, details still owed (one is fetched per sync), missed-page notice.
+	assert.deepEqual(seen, [
+		["1234", 44, true],
+		["1234", 43, false], // short by the same again: normal from here on
+		["11", 43, false], // empty twice: nothing fetched, nothing dropped
+		["1234", 42, true], // the list is back: read whole once more
+		["1234", 41, false],
+		["123", 40, false],
+		["12", 39, false], // only as far as the next owed detail
+	]);
+});
