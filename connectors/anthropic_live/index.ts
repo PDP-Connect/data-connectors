@@ -45,10 +45,11 @@
  *   - claude.ai records the model on the conversation, not on a message.
  *     `messages.model` is the conversation's model when the message was
  *     collected (`model_source: "conversation"`); see parsers.ts.
- *   - Conversations and usage come from one organization per run: the first
- *     with the `chat` capability, the export connector's rule. An account
- *     that also belongs to a Team organization has that organization's
- *     conversations left out. account_plan covers every chat organization.
+ *   - Conversations and usage come from one organization per run: the one
+ *     read before, else the first with the `chat` capability, the export
+ *     connector's rule. An account that also belongs to a Team organization
+ *     has that organization's conversations left out, and the run says so.
+ *     account_plan covers every chat organization.
  *   - A conversation deleted on claude.ai is not retracted. Temporary chats
  *     are not listed by claude.ai and are not collected.
  *   - A run reads changed conversations until it has spent a budget, then
@@ -548,8 +549,15 @@ function isRetryableStatus(status: number): boolean {
 	return status === 0 || status === 429 || status >= 500;
 }
 
-/** The export connector's rule: `chat`, then `claude_max`, then the first. */
-export function selectChatOrganization(orgs: unknown): RawOrganization | null {
+/**
+ * The export connector's rule: the organization read before, while it still has
+ * chats, because Claude's order can change; else `chat`, then `claude_max`, then
+ * the first.
+ */
+export function selectChatOrganization(
+	orgs: unknown,
+	readBefore?: string,
+): RawOrganization | null {
 	if (!Array.isArray(orgs)) return null;
 	const valid = orgs.filter(
 		(org): org is RawOrganization & { uuid: string } =>
@@ -558,6 +566,7 @@ export function selectChatOrganization(orgs: unknown): RawOrganization | null {
 	const has = (org: RawOrganization, capability: string) =>
 		Array.isArray(org.capabilities) && org.capabilities.includes(capability);
 	return (
+		usablePlanOrganizations(valid).find((org) => org.uuid === readBefore) ??
 		valid.find((org) => has(org, "chat")) ??
 		valid.find((org) => has(org, "claude_max")) ??
 		valid[0] ??
@@ -2440,7 +2449,13 @@ export async function collectAnthropicLive(ctx: Ctx): Promise<void> {
 	if (orgs.status !== 200) {
 		throw new Error(`anthropic_live_organizations_failed: http ${orgs.status}`);
 	}
-	const org = selectChatOrganization(orgs.json);
+	const org = selectChatOrganization(
+		orgs.json,
+		(
+			parseCursor(ctx.state[CONVERSATIONS_STREAM]) ??
+			parseCursor(ctx.state[MESSAGES_STREAM])
+		)?.organization_id,
+	);
 	if (!org) {
 		for (const stream of requested.keys()) {
 			await skip(
@@ -2476,6 +2491,20 @@ export async function collectAnthropicLive(ctx: Ctx): Promise<void> {
 		await runProjectStreams(meter, orgPath);
 	}
 	if (requested.has(CONVERSATIONS_STREAM) || requested.has(MESSAGES_STREAM)) {
+		const others = usablePlanOrganizations(
+			(orgs.json as unknown[]).filter(isRecord),
+		).filter((other) => other.uuid !== org.uuid).length;
+		if (others > 0) {
+			await ctx.progress(
+				`Your Claude account has ${others + 1} workspaces with chats. This sync copies one of them. ${others === 1 ? "The other one is" : `The other ${others} are`} not copied.`,
+				{
+					stream: requested.has(CONVERSATIONS_STREAM)
+						? CONVERSATIONS_STREAM
+						: MESSAGES_STREAM,
+					count: others,
+				},
+			);
+		}
 		await runConversationStreams(meter, String(org.uuid), orgPath);
 	}
 }

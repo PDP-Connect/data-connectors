@@ -505,6 +505,35 @@ test("a different chat organization does not reuse the previous organization's c
 	assert.equal(next.states("conversations").at(-1)?.organization_id, orgB);
 });
 
+test("the workspace read before stays the one read when Claude lists another first", async () => {
+	const orgB = "00000000-0000-4000-8000-0000000000f2";
+	const a = conv(1, 30);
+	const b = conv(2, 10);
+	b.org = orgB;
+	const team = { uuid: orgB, capabilities: ["chat", "raven"] };
+	const first = harness([a, b], { streams: CHAT, orgs: [...ORGS, team] });
+	await collectAnthropicLive(first.ctx);
+	assert.deepEqual(first.ids("conversations"), [uuid(1)]);
+
+	const said: string[] = [];
+	const next = harness([a, b], {
+		streams: CHAT,
+		orgs: [team, ...ORGS],
+		state: first.nextState(),
+	});
+	next.ctx.progress = async (message) => {
+		said.push(message);
+	};
+	await collectAnthropicLive(next.ctx);
+	assert.deepEqual(next.ids("conversations"), []);
+	assert.equal(next.states("conversations").at(-1)?.organization_id, ORG);
+	assert.ok(
+		said.includes(
+			"Your Claude account has 2 workspaces with chats. This sync copies one of them. The other one is not copied.",
+		),
+	);
+});
+
 test("a changed conversation emits only its new messages, keeping the model already collected", async () => {
 	const original = conv(1, 10);
 	const first = harness([original], { streams: CHAT });

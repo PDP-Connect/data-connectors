@@ -1191,7 +1191,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.15",
+				"version": "0.4.16",
 				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
@@ -5074,7 +5074,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.49",
+				"version": "0.3.50",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
