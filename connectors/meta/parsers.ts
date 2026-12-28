@@ -82,12 +82,12 @@ export function mediaUrlOf(node: {
 		candidates?: Array<{ url?: string | null }> | null;
 	} | null;
 }): string | null {
-	const direct = node.image_versions2?.candidates?.[0]?.url;
+	const direct = node.image_versions2?.candidates?.find((candidate) => candidate.url)?.url;
 	if (direct) {
 		return direct;
 	}
 	const carousel =
-		node.carousel_media?.[0]?.image_versions2?.candidates?.[0]?.url;
+		node.carousel_media?.[0]?.image_versions2?.candidates?.find((candidate) => candidate.url)?.url;
 	return carousel ?? null;
 }
 
