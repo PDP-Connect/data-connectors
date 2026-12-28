@@ -334,6 +334,30 @@ describe("projects and project_documents", () => {
 		assert.deepEqual(h.states("project_documents"), []);
 	});
 
+	for (const [label, response] of [
+		["fails with http 500", { status: 500 }],
+		["makes no project record", { status: 200, body: { uuid: null } }],
+	] as const) {
+		test(`documents alone do not read the project's detail, so one that ${label} holds nothing back`, async () => {
+			const h = harness([], {
+				streams: ["project_documents"],
+				route: api({ [`${O}/projects/${P2}`]: response }),
+			});
+			await collectAnthropicLive(h.ctx);
+			assert.deepEqual(h.skips(), []);
+			assert.deepEqual(
+				h.ids("project_documents"),
+				DOCS.map((d) => String(d.uuid)),
+			);
+			assert.equal(h.states("project_documents").length, 1);
+			assert.equal(coverage(h, "project_documents").length, 1);
+			assert.equal(
+				h.calls.some((call) => call.endsWith(`/projects/${P2}`)),
+				false,
+			);
+		});
+	}
+
 	test("document text over the inline cap is left absent, never cut, and counted", () => {
 		const doc = { ...DOCS[0], content: "\u0000".repeat(2_000_000) };
 		const record = buildProjectDocumentRecord(doc, P1);
