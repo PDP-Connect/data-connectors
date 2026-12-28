@@ -2444,3 +2444,17 @@ test("a day Polar never gives is asked for on three days, then said once and clo
 		},
 	]);
 });
+
+test("a summary about another session leaves the session owed", async () => {
+	const data = fixtureData();
+	data.summaries["8349588454"] = data.summaries["8351200017"];
+	const { ctx, out } = context(
+		site({ data }),
+		["training_sessions"],
+		{},
+		{ training_sessions: { since: "2026-11-01" } },
+	);
+	await collectPolarFlow(ctx, { sleep: instant }, NOW);
+	assert.equal(recordsOf(out, "training_sessions").length, 2);
+	assert.equal(skipsOf(out)[0]?.reason, "polar_flow_days_deferred");
+});

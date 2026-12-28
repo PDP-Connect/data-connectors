@@ -1216,7 +1216,9 @@ async function readTraining(
 			},
 		);
 		if (!detail.ok && stopsStream(detail)) return failed(detail);
-		const summary = detail.ok ? parseTrainingSummary(detail.json) : null;
+		const read = detail.ok ? parseTrainingSummary(detail.json) : null;
+		// One about another session is not this session's: it stays owed.
+		const summary = read?.id === row.id ? read : null;
 		let missing: string | undefined;
 		if (!detail.ok && detail.reason !== "source_unreadable") {
 			missing = SUMMARY_UNANSWERED;
