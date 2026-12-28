@@ -364,11 +364,18 @@ export function mergeOrdersListPage(
 	return merged;
 }
 
+/** The forms that Date reads as UTC or with their own zone. */
+const ISO_DAY_OR_INSTANT_RE =
+	/^\d{4}-\d{2}-\d{2}(?:$|T.*(?:Z|[+-]\d{2}:?\d{2})$)/i;
+
 /** Parse "July 14, 2026" or an ISO-8601 timestamp → "2026-07-14". Returns
  *  null on unparseable input. Used for both the DOM free-text date and the
  *  structured `orderTimeslot.startDateTime` fallback-fill of `orderDateRaw`
  *  (see mergeOrdersListPage doc: order_date itself stays DOM-authoritative
- *  when a DOM row exists; this only feeds a structured-only row's date). */
+ *  when a DOM row exists; this only feeds a structured-only row's date).
+ *  A timestamp with a zone gives its UTC day. Any other text is read in this
+ *  computer's zone, so its day is taken in that zone too: H-E-B's own day,
+ *  wherever the sync runs. */
 export function parseOrderDate(raw: string | null | undefined): string | null {
 	if (!raw) {
 		return null;
@@ -377,7 +384,12 @@ export function parseOrderDate(raw: string | null | undefined): string | null {
 	if (Number.isNaN(d.getTime())) {
 		return null;
 	}
-	return d.toISOString().slice(0, 10);
+	if (ISO_DAY_OR_INSTANT_RE.test(raw.trim())) {
+		return d.toISOString().slice(0, 10);
+	}
+	return new Date(Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()))
+		.toISOString()
+		.slice(0, 10);
 }
 
 export function parseCurrencyCents(
