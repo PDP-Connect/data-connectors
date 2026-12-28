@@ -31,6 +31,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
+import { ZipPolicyViolationError } from "../../packages/polyfill-connectors/src/bounded-zip-archive.ts";
 import {
 	buildDetailCoverageMessage,
 	type CollectContext,
@@ -970,8 +971,8 @@ function attachmentRecordId(
 }
 
 /**
- * Reads, uploads, and builds the record for ONE attachment. Returns `null`
- * if the attachment's data() throws (oversized per policy, or corrupt) —
+ * Reads, uploads, and builds the record for ONE attachment. Returns why not
+ * if the attachment's data() throws (oversized per policy, or damaged) —
  * that is a per-attachment skip, not a whole-export failure. Bytes are read
  * here and go out of scope once this function returns; attachments are
  * handled strictly one at a time, so memory use is bounded by the largest
@@ -982,12 +983,12 @@ async function buildAttachmentRecord(
 	attachment: ParsedWhatsAppAttachment,
 	attachmentLinkIndex: AttachmentMessageLinkIndex,
 	reportBlobUploadGap: () => Promise<void>,
-): Promise<Record<string, unknown> | null> {
+): Promise<Record<string, unknown> | "damaged" | "too_large"> {
 	let bytes: Buffer;
 	try {
 		bytes = attachment.data();
-	} catch {
-		return null;
+	} catch (err) {
+		return err instanceof ZipPolicyViolationError ? "too_large" : "damaged";
 	}
 	const id = attachmentRecordId(chatId, attachment.filename, bytes);
 	const contentType = contentTypeForFileName(attachment.filename);
@@ -1040,7 +1041,7 @@ async function emitAttachmentRecords(
 ): Promise<{ covered: number; emitted: number; processed: number }> {
 	let emitted = 0;
 	let refused = 0;
-	let skipped = 0;
+	const skipped = { damaged: 0, too_large: 0 };
 	for (let index = 0; index < attachments.length; index += 1) {
 		const attachment = attachments[index];
 		if (!attachment) {
@@ -1052,8 +1053,8 @@ async function emitAttachmentRecords(
 			attachmentLinkIndex,
 			reportBlobUploadGap,
 		);
-		if (!record) {
-			skipped += 1;
+		if (typeof record === "string") {
+			skipped[record] += 1;
 			continue;
 		}
 		if (record.hydration_status === "failed") {
@@ -1078,21 +1079,30 @@ async function emitAttachmentRecords(
 			);
 		}
 	}
-	if (skipped > 0) {
+	if (skipped.damaged > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "attachments",
+			reason: "media_damaged",
+			message: `${skipped.damaged} media file(s) in WhatsApp export ${exportOrdinal} of ${exportTotal} are damaged and were not imported.`,
+		});
+	}
+	if (skipped.too_large > 0) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream: "attachments",
 			reason: "media_exceeds_bounded_read_policy",
-			message: `${skipped} media file(s) in WhatsApp export ${exportOrdinal} of ${exportTotal} exceeded the archive read policy and were not imported.`,
+			message: `${skipped.too_large} media file(s) in WhatsApp export ${exportOrdinal} of ${exportTotal} exceeded the archive read policy and were not imported.`,
 		});
 	}
-	// `covered` excludes media the read policy dropped. The runtime's coverage
+	// `covered` excludes media that could not be read. The runtime's coverage
 	// contract is explicit that a weighed-but-dropped item belongs to neither the
 	// collected nor the covered count, so counting the raw discovered length here
 	// would report a chat with skipped media as fully covered. The same goes for a
 	// file whose upload was refused.
 	return {
-		covered: attachments.length - skipped - refused,
+		covered:
+			attachments.length - skipped.damaged - skipped.too_large - refused,
 		emitted,
 		processed: attachments.length,
 	};
@@ -1804,6 +1814,7 @@ function hasChatIdentity(cursorState: unknown): boolean {
 /** Trying again does not help: only another export does. */
 const NEEDS_ANOTHER_EXPORT: ReadonlySet<string> = new Set([
 	"date_order_unknown",
+	"media_damaged",
 	"media_exceeds_bounded_read_policy",
 	"several_chats_in_export",
 ]);
