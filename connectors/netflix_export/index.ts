@@ -115,7 +115,7 @@ function classifyBySchema(parseResult: {
 	if (!schema) {
 		return {
 			reason: "unrecognized_csv_schema",
-			message: `CSV header row does not match either known Netflix viewing-activity schema (direct "Title,Date" download, or the getmyinfo export's Profile Name/Start Time (UTC)/Duration/... columns). Found: ${parseResult.headers.join(", ") || "(empty)"}`,
+			message: `CSV header row does not match either known Netflix viewing-activity schema (direct "Title,Date" download, or the getmyinfo export's Profile Name/Start Time (UTC)/Duration/... columns).`,
 		};
 	}
 	return {
@@ -144,7 +144,7 @@ function extractUploadedArtifactFromFile(
 	} catch {
 		return {
 			ok: false as const,
-			code: "unsupported_shape" as const,
+			code: "file_unreadable" as const,
 			message: "The uploaded file could not be read.",
 		};
 	}
@@ -183,7 +183,9 @@ function loadUploadedArtifactRows(
 				: "csv_parse_error",
 			message: isSizePolicyRejection
 				? `Uploaded file '${uploadedFileName}' exceeds the safe read policy: ${artifact.message}`
-				: `Uploaded file '${uploadedFileName}' does not contain a recognizable ViewingActivity.csv (expected a raw CSV export or the official Netflix getmyinfo zip archive).`,
+				: artifact.code === "file_unreadable"
+					? "The uploaded Netflix file could not be read. Check that the file is available, then sync again."
+					: `Uploaded file '${uploadedFileName}' does not contain a recognizable ViewingActivity.csv (expected a raw CSV export or the official Netflix getmyinfo zip archive).`,
 		};
 	}
 	const parseResult = parseCSVContentForValidation(artifact.csvText);

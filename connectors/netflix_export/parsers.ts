@@ -208,8 +208,6 @@ async function readFileBounded(filePath: string): Promise<string | null> {
 		}
 
 		return content + decoder.end();
-	} catch {
-		return null;
 	} finally {
 		await fd.close();
 	}
@@ -230,7 +228,17 @@ export async function parseCSVFile(filePath: string): Promise<{
 		return sizeCheck;
 	}
 
-	const content = await readFileBounded(filePath);
+	let content: string | null;
+	try {
+		content = await readFileBounded(filePath);
+	} catch {
+		return {
+			headers: [],
+			rows: [],
+			malformedCount: 0,
+			error: "CSV file could not be read",
+		};
+	}
 	if (content === null) {
 		return {
 			headers: [],

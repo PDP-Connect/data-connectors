@@ -270,6 +270,41 @@ test("Netflix connector rejects an unrecognized/mixed CSV header instead of gues
 	}
 });
 
+test("Netflix connector does not repeat a viewing from a file without a header row", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-netflix-no-header-"));
+	try {
+		await writeFile(
+			join(importRoot, "history.csv"),
+			"Invented Private Show,05/13/2024\nAnother Invented Show,05/14/2024\n",
+			"utf8",
+		);
+		const { messages } = await runNetflixImport(importRoot);
+		const skip = messages.find((m) => m.type === "SKIP_RESULT");
+		assert.equal(skip?.reason, "unrecognized_csv_schema");
+		assert.doesNotMatch(JSON.stringify(messages), /Invented/);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("Netflix connector says that a file could not be read, not that its format is wrong", async (t) => {
+	if (process.getuid?.() === 0) return t.skip("root can read every file");
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-netflix-locked-"));
+	try {
+		await writeFile(join(importRoot, "history.csv"), DIRECT_HISTORY_CSV, {
+			encoding: "utf8",
+			mode: 0o000,
+		});
+		const { messages } = await runNetflixImport(importRoot);
+		const skip = messages.find((m) => m.type === "SKIP_RESULT");
+		assert.ok(skip?.type === "SKIP_RESULT");
+		assert.match(skip.message, /could not be read/);
+		assert.doesNotMatch(skip.message, /recognizable/);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
 test("Netflix connector resolves a mixed direct_history dataset using the one row that disambiguates it", async () => {
 	const importRoot = await mkdtemp(
 		join(tmpdir(), "pdpp-netflix-mixed-date-order-"),
