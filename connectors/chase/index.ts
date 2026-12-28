@@ -1547,6 +1547,8 @@ export interface EmitDeps {
 	 *  Optional so legacy callers/tests emit unconditionally. */
 	transactionsFingerprintCursor?: FingerprintCursor | undefined;
 	txState: TransactionsStateShape;
+	/** Account tiles not read, while a saved account was not listed. */
+	unreadAccounts?: number | undefined;
 	wantsAccounts: boolean;
 	wantsBalances: boolean;
 	wantsCurrentActivity: boolean;
@@ -2803,17 +2805,29 @@ export async function emitTransactionsDetailCoverage(
 		([id, { late_start }]) =>
 			late_start && late_start !== deps.txState.per_account?.[id]?.late_start,
 	).length;
-	if (deps.wantsTransactions && held > 0) {
-		for (const message of notedMissing({
+	const unread = deps.unreadAccounts ?? 0;
+	if (deps.wantsTransactions && held + unread > 0) {
+		const count = {
 			ctx: deps.host ?? {},
-			considered: held,
+			considered: held + unread,
 			covered: 0,
-			message:
-				"A Chase file started later than expected, so some days are missing. The next sync asks for them again.",
-			reason: "transactions_late_start_deferred",
 			stream: "transactions",
 			notedInState: true,
-		})) {
+		} as const;
+		// Two calls: the repo's check of saved places reads each reason here.
+		for (const message of unread
+			? notedMissing({
+					...count,
+					reason: "account_unreadable_deferred",
+					message:
+						"Chase's account list could not be read in full, so some transactions were not read. A later sync asks again.",
+				})
+			: notedMissing({
+					...count,
+					reason: "transactions_late_start_deferred",
+					message:
+						"A Chase file started later than expected, so some days are missing. The next sync asks for them again.",
+				})) {
 			await deps.emit(message);
 		}
 	}
@@ -3396,6 +3410,44 @@ export async function runStatements(
 
 // ─── Main ─────────────────────────────────────────────────────────────────
 
+/**
+ * Prune per-account cursors for accounts discovery no longer returns. An
+ * orphaned cursor is indistinguishable from a live one, so without this an
+ * account that vanished from discovery is skipped silently, forever, with no
+ * gap emitted. The caller must not pass an empty discovery.
+ */
+export async function forgetUnlistedAccounts(
+	deps: Pick<EmitDeps, "emit" | "maxSeenByAccount" | "unreadAccounts">,
+	accounts: readonly ChaseAccount[] & { readonly unreadable: number },
+): Promise<void> {
+	const { dropped } = prunePerAccountCursors(
+		deps.maxSeenByAccount,
+		new Set(accounts.map((a) => a.internal_id)),
+	);
+	if (dropped.length === 0) {
+		return;
+	}
+	// A tile Chase drew but we could not read may be any of them, so their
+	// places stay. The transactions report says so, with the other days missing.
+	if (accounts.unreadable > 0) {
+		deps.unreadAccounts = accounts.unreadable;
+		return;
+	}
+	// Surfaced, not swallowed: this may be a closed account (benign) or a
+	// discovery regression (not benign), and the connector does not guess which.
+	await deps.emit({
+		type: "SKIP_RESULT",
+		stream: "transactions",
+		reason: "account_no_longer_discovered",
+		message:
+			"An account with a saved position is no longer listed on the dashboard",
+		diagnostics: { dropped_account_count: dropped.length },
+	});
+	for (const accountId of dropped) {
+		delete deps.maxSeenByAccount[accountId];
+	}
+}
+
 // Guarded so `import "./index.ts"` in tests doesn't spin up the runtime
 // and block the Node event loop on stdin. Only fires when this module
 // IS the process entry point (i.e. `tsx connectors/chase/index.ts`).
@@ -3539,33 +3591,8 @@ if (isMainModule(import.meta.url)) {
 					return; // runtime emits DONE succeeded
 				}
 
-				// Prune per-account cursors for accounts discovery no longer
-				// returns. An orphaned cursor is indistinguishable from a live one,
-				// so without this an account that vanished from discovery is
-				// skipped silently, forever, with no gap emitted. Safe here because
-				// discovery is known non-empty.
-				const { dropped: droppedAccountCursors } = prunePerAccountCursors(
-					deps.maxSeenByAccount,
-					new Set(accounts.map((a) => a.internal_id)),
-				);
-				if (droppedAccountCursors.length > 0) {
-					// Surfaced, not swallowed: this may be a closed account (benign)
-					// or a discovery regression (not benign), and the connector does
-					// not guess which.
-					await emit({
-						type: "SKIP_RESULT",
-						stream: "transactions",
-						reason: "account_no_longer_discovered",
-						message:
-							"An account with a saved position is no longer listed on the dashboard",
-						diagnostics: {
-							dropped_account_count: droppedAccountCursors.length,
-						},
-					});
-					for (const accountId of droppedAccountCursors) {
-						delete deps.maxSeenByAccount[accountId];
-					}
-				}
+				// Safe here because discovery is known non-empty.
+				await forgetUnlistedAccounts(deps, accounts);
 
 				// Snapshot the dashboard overview DOM now while the page is still on
 				// it — the MDS recent-activity table (tr.mds-activity-table__row
