@@ -8,8 +8,10 @@ import {
 	type DetailGapStartEntry,
 	type RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { assertLeftOut } from "../_conformance/host-model/left-out.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
+import { attachmentRecordId } from "./index.ts";
 import { collect, __resetHttpGovernorForTests, __setZeroDelayHttpGovernorForTests } from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -194,4 +196,208 @@ test("explicit full refresh replays unchanged full group and chat list records",
 		assert.deepEqual(rows(await runOnce(plan,kept)),[]);
 		assert.deepEqual(rows(await runOnce(plan,kept,true)),rows(first));
 	}finally{globalThis.fetch=original;__resetHttpGovernorForTests();}
+});
+
+test("each kind of data left out, and turned on again", async () => {
+	const originalFetch = globalThis.fetch;
+	__setZeroDelayHttpGovernorForTests();
+	try {
+		await assertLeftOut(() => {
+			const pictured = (id: string, minute: number): Row => ({ ...row(id, minute),
+				attachments: [{ type: "file", url: null, file_id: id }] }) as Row;
+			const groups: Source = new Map([["big", Array.from({ length: 230 }, (_, i) => i % 50 === 0 ? pictured("big-" + i, 2 * i + 2) : row("big-" + i, 2 * i + 2))]]);
+			const direct = Array.from({ length: 150 }, (_, i) => i % 50 === 0 ? pictured("dm-" + i, 2 * i + 2) : row("dm-" + i, 2 * i + 2));
+			const chats = [{ other_user: { id: "other", name: "Fictional" }, created_at: BASE, updated_at: BASE, messages_count: 150 }];
+			globalThis.fetch = async (input) => {
+				const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+				if (url.pathname === "/v3/chats") return Response.json({ response: Number(url.searchParams.get("page")) === 1 ? chats : [] });
+				if (url.pathname === "/v3/direct_messages") {
+					const newest = [...direct].sort((a, b) => b.created_at - a.created_at);
+					const before = url.searchParams.get("before_id");
+					const from = before === null ? 0 : newest.findIndex((r) => r.id === before) + 1;
+					return Response.json({ response: { count: direct.length, direct_messages: newest.slice(from, from + 100) } });
+				}
+				return fakeFetch(groups, {} as Step)(input);
+			};
+			const all = () => [...groups.get("big")!, ...direct];
+			return {
+				rows: () => ({
+					groups: ["big"], group_messages: groups.get("big")!.map((r) => r.id), direct_messages: ["other"],
+					direct_chat_messages: direct.map((r) => r.id),
+					attachments: all().flatMap((r) => (r as { attachments: unknown[] }).attachments.map(() => attachmentRecordId(r.id, 0, null))),
+				}),
+				manifest: MANIFEST, validateRecord, timeRangeFieldFor: consentTimeFieldResolver("groupme"),
+				streams: ["groups", "group_messages", "direct_messages", "direct_chat_messages", "attachments"],
+				changes: { 2: () => { groups.get("big")!.push(pictured("big-new", 900)); direct.push(pictured("dm-new", 900)); } },
+				// The files here have no link, so this upload is never called; it only has to exist.
+				collect: (ctx) => collect({ ...ctx, credentials: { GROUPME_ACCESS_TOKEN: "synthetic-fixture" } }, { uploader: async () => null }),
+			};
+		}, {
+			// Attachments come with their messages: none of a message list that is off.
+			skip: (leftOut) => !leftOut.includes("attachments") &&
+				(leftOut.includes("group_messages") || leftOut.includes("direct_chat_messages")),
+		});
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+});
+
+type Upload = (url: string) => Promise<unknown>;
+const saved: Upload = async (url) => ({ kind: "hydrated", blobRef: { blob_id: "blob:" + url, mime_type: "image/jpeg", size_bytes: 1, sha256: "a".repeat(64) } });
+const linkDead: Upload = async () => ({ kind: "unavailable", reason: "attachment_not_found" });
+const downloadFails: Upload = async () => ({ kind: "failed", reason: "attachment_fetch_failed" });
+type Toggle = { off?: true; upload?: Upload; arrives?: boolean; fullRefresh?: true };
+/** One group of 250 messages, five with a picture, synced to the server host step by step. */
+async function toggled(steps: Toggle[], picturesPerMessage = 1) {
+	const pictured = (id: string, minute: number): Row => ({ ...row(id, minute),
+		attachments: Array.from({ length: picturesPerMessage }, (_, i) => ({ type: "image", url: `https://i.groupme.com/${id}-${i}.jpeg` })) }) as unknown as Row;
+	const big = Array.from({ length: 250 }, (_, i) => i % 50 === 0 ? pictured("m" + i, i + 1) : row("m" + i, i + 1));
+	const source: Source = new Map([["big", big]]);
+	const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
+	const records = new Map<string, RecordData>();
+	const original = globalThis.fetch;
+	__setZeroDelayHttpGovernorForTests();
+	try {
+		const syncs: { pages: number; positions: string[]; pictures: number; files: number; gaps: number }[] = [];
+		for (const step of steps) {
+			if (step.arrives) big.push(pictured("late", 900));
+			let pages = 0;
+			const answer = fakeFetch(source, {});
+			globalThis.fetch = async (input) => {
+				const url = String(input instanceof Request ? input.url : input);
+				if (url.includes("/v3/chats")) return Response.json({ response: [] });
+				if (url.includes("/messages")) pages++;
+				return answer(input);
+			};
+			const run = await runOnce({ host: HOSTS[0]!, manifest: MANIFEST, streams: ["group_messages", "attachments"], leftOut: step.off ? ["attachments"] : [], validateRecord,
+				collect: (ctx) => collect({ ...ctx, credentials: { GROUPME_ACCESS_TOKEN: "synthetic-fixture" } }, { uploader: step.upload as never }) }, kept, step.fullRefresh);
+			const decided = HOSTS[0]!.decide(run);
+			for (const m of run.messages) {
+				if (m.type === "RECORD") records.set(m.stream + ":" + m.key, m.data);
+				if (m.type === "STATE" && decided.positions.includes(m.stream)) kept.positions[m.stream] = m.cursor;
+				if (m.type === "DETAIL_GAP") kept.gaps.set(String(m.record_key), { ...m, gap_id: String(m.record_key) } as unknown as DetailGapStartEntry);
+				if (m.type === "DETAIL_GAP_RECOVERED") kept.gaps.delete(m.gap_id);
+			}
+			const all = [...records];
+			syncs.push({ pages, positions: decided.positions, gaps: kept.gaps.size,
+				/** Pictures that stored messages still point to. */
+				pictures: all.filter(([key]) => key.startsWith("group_messages:")).flatMap(([, r]) => (r.attachments as { blob_id?: string }[]).filter((a) => a.blob_id)).length,
+				files: all.filter(([key, r]) => key.startsWith("attachments:") && r.blob_ref).length });
+		}
+		return syncs;
+	} finally {
+		globalThis.fetch = original;
+		__resetHttpGovernorForTests();
+	}
+}
+const held = (syncs: Awaited<ReturnType<typeof toggled>>) => syncs.map((s) => [s.pictures, s.files]);
+
+test("attachments off and on again keeps the pictures whose links have died", async () => {
+	const syncs = await toggled([{ upload: saved }, { off: true, upload: saved }, { upload: linkDead }, { upload: linkDead }]);
+	assert.deepEqual(held(syncs), [[5, 5], [5, 5], [5, 5], [5, 5]]);
+});
+
+test("attachments off and on again brings the files of messages copied meanwhile", async () => {
+	const syncs = await toggled([{ upload: saved }, { off: true, upload: saved, arrives: true }, { upload: saved }, { upload: saved }]);
+	assert.deepEqual(held(syncs), [[5, 5], [6, 5], [6, 6], [6, 6]]);
+	assert.ok(syncs[3]!.pages < syncs[2]!.pages, "the history is read again once");
+});
+
+test("a download that fails after attachments are switched on is tried again", async () => {
+	const syncs = await toggled([{ off: true, upload: downloadFails }, { upload: downloadFails }, { upload: downloadFails }, { upload: saved }]);
+	assert.deepEqual(held(syncs), [[0, 0], [0, 0], [0, 0], [5, 5]]);
+	assert.deepEqual(syncs.map((s) => s.gaps), [0, 5, 5, 0]);
+});
+
+test("a download that fails for a saved picture does not take it away", async () => {
+	const syncs = await toggled([{ upload: saved }, { off: true, upload: saved }, { upload: downloadFails }, { upload: downloadFails }, { upload: saved }]);
+	assert.deepEqual(held(syncs), [[5, 5], [5, 5], [5, 5], [5, 5], [5, 5]]);
+	assert.equal(syncs[4]!.gaps, 0);
+});
+
+for (const [name, upload] of [["whose link has died", linkDead], ["that fails to download", downloadFails]] as const) {
+	test(`a full refresh keeps a saved group picture ${name}`, async () => {
+		const syncs = await toggled([{ upload: saved }, { upload, fullRefresh: true }, { upload }, { off: true, upload, fullRefresh: true }, { upload: saved, fullRefresh: true }]);
+		assert.deepEqual(held(syncs), [[5, 5], [5, 5], [5, 5], [5, 5], [5, 5]]);
+		assert.equal(syncs[4]!.gaps, 0);
+	});
+}
+
+test("trying a failed file again keeps the other picture of its message", async () => {
+	const onlySecondFails: Upload = async (url) => url.endsWith("-1.jpeg") ? downloadFails(url) : saved(url);
+	const firstDied: Upload = async (url) => url.endsWith("-1.jpeg") ? downloadFails(url) : linkDead(url);
+	const secondCameBack: Upload = async (url) => url.endsWith("-1.jpeg") ? saved(url) : linkDead(url);
+	const syncs = await toggled([{ upload: onlySecondFails }, { upload: firstDied }, { upload: secondCameBack }], 2);
+	assert.deepEqual(held(syncs), [[5, 5], [5, 5], [5, 10]]);
+	assert.equal(syncs[2]!.gaps, 0);
+});
+
+test("without file upload, switching attachments on reads the history at most once", async () => {
+	const syncs = await toggled([{ off: true }, {}, {}, {}, { upload: saved }]);
+	assert.ok(syncs[3]!.pages < syncs[0]!.pages, "every sync reads everything again");
+	assert.deepEqual(held(syncs).at(-1), [5, 5]);
+});
+
+type DirectStep = { off?: true; upload: Upload; arrives?: true; edit?: string; fullRefresh?: true };
+/** One direct chat whose first message has a picture, synced to the server host
+ *  step by step. Each answer is what is stored after that sync. */
+async function direct(steps: DirectStep[]) {
+	const pictured = (id: string, minute: number) => ({ ...row(id, minute), attachments: [{ type: "image", url: `https://i.groupme.com/${id}.jpeg` }] });
+	const messages: { id: string; created_at: number; text: string; attachments: unknown[] }[] = [pictured("dm-0", 1), row("dm-1", 2)];
+	const chats = [{ other_user: { id: "other", name: "Fictional" }, created_at: BASE, updated_at: BASE, messages_count: 2 }];
+	const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
+	const records = new Map<string, RecordData>();
+	const original = globalThis.fetch;
+	__setZeroDelayHttpGovernorForTests();
+	try {
+		const syncs: Record<string, { text: unknown; picture: boolean; file: boolean }>[] = [];
+		for (const step of steps) {
+			if (step.arrives) messages.push(pictured("late", 900));
+			if (step.edit) messages[0]!.text = step.edit;
+			globalThis.fetch = async (input) => {
+				const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
+				if (url.pathname === "/v3/chats") return Response.json({ response: Number(url.searchParams.get("page")) === 1 ? chats : [] });
+				assert.equal(url.pathname, "/v3/direct_messages");
+				const newest = [...messages].sort((a, b) => b.created_at - a.created_at);
+				return Response.json({ response: { count: messages.length, direct_messages: url.searchParams.get("before_id") ? [] : newest } });
+			};
+			const run = await runOnce({ host: HOSTS[0]!, manifest: MANIFEST, streams: ["direct_chat_messages", "attachments"], leftOut: step.off ? ["attachments"] : [], validateRecord,
+				collect: (ctx) => collect({ ...ctx, credentials: { GROUPME_ACCESS_TOKEN: "synthetic-fixture" } }, { uploader: step.upload as never }) }, kept, step.fullRefresh);
+			const decided = HOSTS[0]!.decide(run);
+			for (const m of run.messages) {
+				if (m.type === "RECORD") records.set(m.stream + ":" + m.key, m.data);
+				if (m.type === "STATE" && decided.positions.includes(m.stream)) kept.positions[m.stream] = m.cursor;
+			}
+			syncs.push(Object.fromEntries(messages.filter((r) => r.attachments.length > 0).map((r) => {
+				const message = records.get("direct_chat_messages:" + r.id);
+				return [r.id, {
+					text: message?.text,
+					picture: Boolean((message?.attachments as { blob_id?: string }[] | undefined)?.[0]?.blob_id),
+					file: Boolean(records.get("attachments:" + attachmentRecordId(r.id, 0, `https://i.groupme.com/${r.id}.jpeg`))?.blob_ref),
+				}];
+			})));
+		}
+		return syncs;
+	} finally {
+		globalThis.fetch = original;
+		__resetHttpGovernorForTests();
+	}
+}
+const whole = { text: "dm-0", picture: true, file: true };
+
+for (const [name, upload] of [["whose link has died", linkDead], ["that fails to download", downloadFails]] as const) {
+	test(`a saved direct message keeps a picture ${name}`, async () => {
+		const syncs = await direct([{ upload: saved }, { upload }, { upload, fullRefresh: true }, { off: true, upload }]);
+		assert.deepEqual(syncs.map((s) => s["dm-0"]), [whole, whole, whole, whole]);
+	});
+}
+
+test("a new direct message whose picture link has died still arrives", async () => {
+	const syncs = await direct([{ upload: saved }, { upload: linkDead, arrives: true }]);
+	assert.deepEqual(syncs[1]!.late, { text: "late", picture: false, file: false });
+});
+
+test("an edit of a saved direct message waits for its picture", async () => {
+	const syncs = await direct([{ upload: saved }, { upload: downloadFails, edit: "new words" }, { upload: saved }]);
+	assert.deepEqual(syncs.map((s) => s["dm-0"]), [whole, whole, { ...whole, text: "new words" }]);
 });
