@@ -20,6 +20,7 @@ import {
 	openSlackClient,
 	probeSlackPage,
 	probeSlackSession,
+	SIGNED_IN_URL,
 	readSlackBrowserOptions,
 	SIGNIN_URL,
 	type SlackClientPage,
@@ -1344,7 +1345,7 @@ function sessionPage(opts: {
 	live?: boolean;
 	status?: number;
 	throws?: boolean;
-	url?: string;
+	answer?: unknown;
 	visits?: string[];
 }): SlackSessionPage & {
 	goto: (url: string) => Promise<null>;
@@ -1359,17 +1360,20 @@ function sessionPage(opts: {
 			},
 			context: () => ({
 				request: {
-					get: async () => {
+					post: async (url: string) => {
+						assert.equal(url, SIGNED_IN_URL);
 						if (opts.throws) {
 							throw new Error("boom");
 						}
 						return {
 							status: () => opts.status ?? 200,
-							url: () =>
-								opts.url ??
-								(state.live
-									? CLIENT_URL
-									: "https://slack.com/signin?redir=%2Fclient"),
+							json: async () =>
+								opts.answer ?? {
+									ok: true,
+									current_teams: state.live ? [{ id: "T1" }] : [],
+									current_orgs: [],
+									has_valid_cookie: state.live,
+								},
 							dispose: async () => {
 								// nothing to release
 							},
@@ -1385,17 +1389,33 @@ function sessionPage(opts: {
 	};
 }
 
-test("the session probe needs a client that answers itself, not the sign-in page", async () => {
+test("the session probe asks Slack who is signed in", async () => {
 	assert.equal(await probeSlackSession(sessionPage({})), false);
 	assert.equal(await probeSlackSession(sessionPage({ live: true })), true);
 	assert.equal(
 		await probeSlackSession(
-			sessionPage({
-				live: true,
-				url: "https://slack.com/signin?redir=%2Fclient",
-			}),
+			sessionPage({ answer: { ok: false, error: "internal_error" } }),
 		),
 		false,
+	);
+	// Only a plain "nobody is signed in" is one: a field that Slack drops must
+	// not send a signed-in person to the sign-in page.
+	assert.equal(
+		await probeSlackSession(sessionPage({ answer: { ok: true } })),
+		true,
+	);
+	assert.equal(
+		await probeSlackSession(
+			sessionPage({
+				answer: {
+					ok: true,
+					has_valid_cookie: false,
+					current_teams: [],
+					current_orgs: [{ id: "E1" }],
+				},
+			}),
+		),
+		true,
 	);
 	assert.equal(
 		await probeSlackSession(sessionPage({ live: true, status: 403 })),
@@ -1553,9 +1573,10 @@ test("options come from SLACK_* variables with unlimited catch-up by default", (
 	}
 });
 
-test("collect asks for sign-in when Slack shows its explicit sign-in page", async () => {
+const SIGN_IN_PAGES = [SIGNIN_URL, "https://app.slack.com/workspace-signin?redir=%2Fclient"];
+for (const at of SIGN_IN_PAGES) test(`collect asks for sign-in when Slack shows ${new URL(at).pathname}`, async () => {
 	const skips: Array<{ reason: string; stream: string }> = [];
-	const page = clientPage([], [SIGNIN_URL]);
+	const page = clientPage([], [at]);
 	const ctx = {
 		emit: async (message: { reason?: string; stream?: string }) => {
 			skips.push({

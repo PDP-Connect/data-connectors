@@ -72,6 +72,8 @@ import {
 
 export const CLIENT_URL = `${APP_ORIGIN}/client`;
 export const SIGNIN_URL = "https://slack.com/signin";
+/** What Slack's own sign-in page asks to learn who is signed in. */
+export const SIGNED_IN_URL = `${APP_ORIGIN}/api/signin.findWorkspaces`;
 /**
  * A lightweight same-origin page to call the API from. Collection runs for a
  * long time, and the full web client would keep a socket open and compete
@@ -95,7 +97,8 @@ const CONVERSATION_KINDS: readonly ConversationKind[] = [
 /** Where Slack parks a browser after sign-in: a "launch the desktop app" page on the workspace domain. */
 const DESKTOP_LAUNCH_PATH_RE =
 	/^\/(?:ssb\/redirect|ssb\/signin_redirect|checkcookie)/;
-const SIGNIN_PATH_RE = /\/signin/;
+/** `/signin` on slack.com, `/workspace-signin` on app.slack.com. */
+const SIGNIN_PATH_RE = /\/(?:workspace-)?signin/;
 const WORKSPACE_PREFIX_RE = /^https?:\/\//;
 const WORKSPACE_SUFFIX_RE = /\.slack\.com.*$/;
 
@@ -104,8 +107,9 @@ export type SlackClientPage = Pick<Page, "evaluate" | "goto">;
 
 /**
  * Whether the browser profile holds a signed-in Slack session, without
- * navigating: the web client answers itself and does not send the request to
- * the sign-in page. The context-level request rides the browser's own
+ * navigating. The web client's address answers a signed-out browser too, so
+ * this asks what Slack's sign-in page asks. Only a plain "nobody is signed
+ * in" counts as that. The context-level request rides the browser's own
  * credential jar — the connector never reads credentials itself — and it
  * runs while the owner is part way through signing in, so a false answer
  * only means "not yet".
@@ -114,14 +118,24 @@ export async function probeSlackSession(
 	page: SlackSessionPage,
 ): Promise<boolean> {
 	try {
-		const response = await page.context().request.get(CLIENT_URL, {
-			maxRedirects: 5,
+		const response = await page.context().request.post(SIGNED_IN_URL, {
+			multipart: { only_logged_in_teams: "true" },
 			timeout: 15_000,
 		});
 		try {
+			if (response.status() !== 200) return false;
+			const answer = (await response.json()) as {
+				current_orgs?: unknown;
+				current_teams?: unknown;
+				has_valid_cookie?: unknown;
+				ok?: unknown;
+			};
+			const some = (list: unknown) => Array.isArray(list) && list.length > 0;
 			return (
-				response.status() === 200 &&
-				!SIGNIN_PATH_RE.test(new URL(response.url()).pathname)
+				answer.ok === true &&
+				(answer.has_valid_cookie !== false ||
+					some(answer.current_teams) ||
+					some(answer.current_orgs))
 			);
 		} finally {
 			await response.dispose();

@@ -8911,14 +8911,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/slack_browser/index.ts",
-			line: 241,
+			line: 255,
 			column: 17,
 			category: "bounded_retry_polling",
 			note: "openSlackClient(): poll the web client's local config until a signed-in team appears or the deadline passes",
 		},
 		{
 			path: "connectors/slack_browser/index.ts",
-			line: 328,
+			line: 342,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "ctx.emit(): the sign-in SKIP_RESULT per requested stream in declared order",
