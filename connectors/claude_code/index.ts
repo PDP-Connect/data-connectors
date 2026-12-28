@@ -78,6 +78,7 @@ import {
 	selectJsonlFiles,
 	statStoredJsonl,
 } from "../../packages/polyfill-connectors/src/local-jsonl-file.ts";
+import { LocalJsonlFramer } from "../../packages/polyfill-connectors/src/local-jsonl-framing.ts";
 import {
 	buildLocalSourceInventory,
 	type KnownLocalStore,
@@ -2959,7 +2960,7 @@ async function replayCommittedPrefix(input: {
 			const hash = createHash("sha256");
 			let position = 0;
 			let lineStart = 0;
-			let pending = Buffer.alloc(0);
+			const framer = new LocalJsonlFramer();
 			while (position < end) {
 				const buffer = Buffer.allocUnsafe(
 					Math.min(REPLAY_READ_CHUNK_BYTES, end - position),
@@ -2976,19 +2977,12 @@ async function replayCommittedPrefix(input: {
 				position += bytesRead;
 				hash.update(buffer);
 				if (!deliver) continue;
-				pending =
-					pending.length === 0 ? buffer : Buffer.concat([pending, buffer]);
-				for (
-					let lineEnd = pending.indexOf(0x0a);
-					lineEnd !== -1;
-					lineEnd = pending.indexOf(0x0a)
-				) {
-					await deliver(pending.subarray(0, lineEnd), lineStart);
-					lineStart += lineEnd + 1;
-					pending = pending.subarray(lineEnd + 1);
+				for (const line of framer.push(buffer)) {
+					await deliver(line.subarray(0, line.length - 1), lineStart);
+					lineStart += line.length;
 				}
 			}
-			if (pending.length > 0) {
+			if (framer.incomplete()) {
 				throw new LocalJsonlUnstableSourceError(
 					"local JSONL committed offset is not on a line boundary",
 				);
