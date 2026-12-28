@@ -69,18 +69,22 @@ const UPLOADED_ARTIFACT_RE = /\.(csv|zip)$/i;
  * CONTENT_INTERACTION/ViewingActivity.csv directory layout.
  */
 function findUploadedArtifact(importDir: string): string | null {
-	let entries: string[];
 	try {
-		entries = readdirSync(importDir, { withFileTypes: true })
+		// The newest first: a previous upload stays beside the new one, and its
+		// name can sort first. The name settles a tie.
+		const [newest] = readdirSync(importDir, { withFileTypes: true })
 			.filter(
 				(entry) => entry.isFile() && UPLOADED_ARTIFACT_RE.test(entry.name),
 			)
-			.map((entry) => entry.name)
-			.sort();
+			.map(({ name }) => ({
+				name,
+				mtimeMs: statSync(join(importDir, name)).mtimeMs,
+			}))
+			.sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name));
+		return newest?.name ?? null;
 	} catch {
 		return null;
 	}
-	return entries[0] ?? null;
 }
 
 interface LoadedRows {

@@ -8,7 +8,7 @@
 
 import assert from "node:assert/strict";
 import { mkdirSync, rmSync, writeFileSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -961,4 +961,19 @@ test("a cut-off Netflix CSV reports an incomplete import while keeping readable 
 				m.reason === "csv_parse_error",
 		),
 	);
+});
+
+test("Netflix connector reads the newest upload when an older one is still there", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-netflix-two-uploads-"));
+	try {
+		const older = join(importRoot, "a-older.csv");
+		await writeFile(older, 'Title,Date\n"The Crown",2024-01-15', "utf8");
+		await utimes(older, new Date("2024-02-01"), new Date("2024-02-01"));
+		await writeFile(join(importRoot, "b-newer.csv"), DIRECT_HISTORY_CSV, "utf8");
+
+		const { messages } = await runNetflixImport(importRoot);
+		assert.equal(records(messages, "viewing_activity").length, 2);
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
 });
