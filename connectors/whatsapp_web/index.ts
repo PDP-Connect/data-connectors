@@ -62,6 +62,8 @@ import {
 	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { parseIsoInstant } from "../../packages/polyfill-connectors/src/time-range.ts";
+import type { BackupImport } from "./backup-import.ts";
+import { type BackupMark, messageKey, parseBackupMark } from "./backup-mark.ts";
 import {
 	buildChat,
 	buildContact,
@@ -248,11 +250,23 @@ const needs = (module: string, part: string) =>
  * media key, encrypted hashes and paths, and other secret fields the models
  * also carry are never named here, so they are never read and never emitted.
  */
-const MESSAGE_ROW_MAPPER = `const mapRow = (m) => ({
-	id: w(m.id),
+const MESSAGE_ROW_MAPPER = `
+// A person has two ids, the phone number and WhatsApp's own; the app moves from
+// the first to the second. The second is used wherever the app knows it, so that
+// a message keeps its id. The owner's own message needs no author in its id.
+const person = (x) => {
+	const id = w(x);
+	if (id === null || !id.endsWith("@c.us")) return id;
+	try { return w(window.require("WAWebLidMigrationUtils").toUserLid(x)) ?? id; } catch { return id; }
+};
+const messageId = (k) => k && k.id && k.remote
+	? String(!!k.fromMe) + "_" + w(k.remote) + "_" + k.id + (!k.fromMe && k.participant ? "_" + person(k.participant) : "")
+	: w(k);
+const mapRow = (m) => ({
+	id: messageId(m.id),
 	from_me: !!(m.id && m.id.fromMe),
 	remote: w(m.id && m.id.remote),
-	author: w(m.author ?? (m.id && m.id.participant)),
+	author: person(m.author ?? (m.id && m.id.participant)),
 	type: m.type,
 	subtype: m.subtype ?? null,
 	body: ["chat"].includes(m.type) ? m.body ?? null : null,
@@ -1250,6 +1264,8 @@ export type WhatsAppCollectContext = Pick<
 	 * first sync gets the longer initial-sync budget.
 	 */
 	freshLink?: boolean;
+	/** A backup to take the past from, opened and not imported before. */
+	backup?: BackupImport | null;
 	progress?: (message: string) => Promise<void>;
 };
 
@@ -1798,6 +1814,18 @@ export async function collectWith(
 		"hydrated" | "window" | "gapped" | "unselected"
 	>();
 	const phone: PhoneAnswers = { unanswered: 0 };
+	// The past from a backup: this run's, or what an earlier run imported.
+	const unbounded =
+		!ctx.recoveryOnly && sinceMs === null && messageBounds.resources === null;
+	const backup =
+		unbounded && want.has(MESSAGES) && want.has(CHATS)
+			? (ctx.backup ?? null)
+			: null;
+	backup?.matchChats(new Set(chats.map((chat) => chat.id)));
+	const backupMark: BackupMark | null =
+		backup?.mark ?? parseBackupMark(ctx.state?.[CHATS]);
+	const readInBrowser = new Map<string, Set<string>>();
+	let ownId: string | null = null;
 	const hydrateChat = async (
 		item: ChatItem,
 		wanted: ReadonlySet<string> | undefined,
@@ -1805,6 +1833,7 @@ export async function collectWith(
 	): Promise<void> => {
 		requiredKeys.push(item.id);
 		const walkState: WalkState = {
+			oldest: null,
 			seen: new Set(),
 			unsafe: new Set(),
 			found: foundMessageIds,
@@ -1851,16 +1880,34 @@ export async function collectWith(
 				}
 			}
 		} else {
-			if (askPhone)
+			const walkOnce = () =>
+				walkMessagesForChat(ctx, stores, tally, item, walkState, walkOptions);
+			const inBackupTo = backupMark?.to[item.id];
+			// The browser reaches back to where the backup ends: nothing between
+			// them is missing, and the phone need not be asked.
+			const joined = () =>
+				inBackupTo !== undefined &&
+				walk.gap === null &&
+				walk.reached === "end" &&
+				(walkState.oldest === null || walkState.oldest <= inBackupTo);
+			if (askPhone && inBackupTo === undefined)
 				history = await requestHistory(stores, item, timings, phone);
-			walk = await walkMessagesForChat(
-				ctx,
-				stores,
-				tally,
-				item,
-				walkState,
-				walkOptions,
-			);
+			walk = await walkOnce();
+			if (askPhone && inBackupTo !== undefined && !joined()) {
+				history = await requestHistory(stores, item, timings, phone);
+				if (history.requested) walk = await walkOnce();
+			}
+			if (backup !== null)
+				readInBrowser.set(
+					item.id,
+					new Set([...walkState.seen].map(messageKey)),
+				);
+			ownId = walkState.me ?? ownId;
+			if (joined()) {
+				hydratedKeys.push(item.id);
+				outcomes.set(item.id, "hydrated");
+				return;
+			}
 		}
 		if (walk.gap === null && walk.reached !== "end") {
 			hydratedKeys.push(item.id);
@@ -1960,6 +2007,55 @@ export async function collectWith(
 		}
 	}
 
+	// The chats and messages only the backup has.
+	const backupOnly = (backup?.chats() ?? []).filter(
+		({ chat }) => !items.has(chat.id) && !unsafeChatIds.has(chat.id),
+	);
+	if (backup !== null) {
+		let taken = 0;
+		let unstorable = 0;
+		await ctx.progress?.("Adding older messages from your WhatsApp backup");
+		const emittedChats = new Set<string>();
+		for (const entry of backup.chats()) {
+			const { chat } = entry;
+			if (unsafeChatIds.has(chat.id)) continue;
+			if (!items.has(chat.id) && !emittedChats.has(chat.id)) {
+				emittedChats.add(chat.id);
+				const built = buildChat(chat, tally);
+				if (built.replaced > 0 || !isStorable(CHATS, built.record)) {
+					unstorable += 1;
+					continue;
+				}
+				await ctx.emitRecord(CHATS, built.record);
+				requiredKeys.push(chat.id);
+				hydratedKeys.push(chat.id);
+			}
+			for (const { row } of backup.messages(
+				entry,
+				readInBrowser.get(chat.id) ?? new Set(),
+			)) {
+				const built = buildMessage(row, tally, chat.id, {
+					kind: chatKind(chat.id),
+					meId: ownId,
+				});
+				if (built.replaced > 0 || !isStorable(MESSAGES, built.record)) {
+					unstorable += 1;
+					continue;
+				}
+				await ctx.emitRecord(MESSAGES, built.record);
+				taken += 1;
+				if (taken % 5_000 === 0)
+					await ctx.progress?.(
+						`Added ${taken.toLocaleString("en-US")} older messages from your WhatsApp backup`,
+					);
+			}
+		}
+		const left = backup.left.unreadable + backup.left.chats + unstorable;
+		await ctx.progress?.(
+			`Added ${taken.toLocaleString("en-US")} older messages from your WhatsApp backup${left > 0 ? `; ${left.toLocaleString("en-US")} could not be read` : ""}`,
+		);
+	}
+
 	if (want.has(MESSAGES)) {
 		// Pending gaps from earlier runs, every page of them. A chat read
 		// completely this run acknowledges its gaps; a chat gapped again this
@@ -2042,9 +2138,15 @@ export async function collectWith(
 	let groupsMissing: string[] = [];
 	let groupsFailed = false;
 	const contactIds = new Set<string>();
-	for (const chat of chats) {
+	for (const chat of [...chats, ...backupOnly.map((entry) => entry.chat)]) {
 		if (chatKind(chat.id, chat.server) === "user") contactIds.add(chat.id);
 	}
+	if (backup !== null && want.has(GROUPS))
+		for (const group of backup.groups(backupOnly)) {
+			const built = buildGroup(group, tally);
+			if (built.replaced === 0 && isStorable(GROUPS, built.record))
+				await ctx.emitRecord(GROUPS, built.record);
+		}
 	if (want.has(GROUPS) || want.has(CONTACTS)) {
 		const groupChatIds = chats
 			.filter((c) => chatKind(c.id, c.server) === "group")
@@ -2247,7 +2349,11 @@ export async function collectWith(
 		await ctx.emit({
 			type: "STATE",
 			stream: CHATS,
-			cursor: { version: CURSOR_VERSION, chats: marks },
+			cursor: {
+				version: CURSOR_VERSION,
+				chats: marks,
+				...(backupMark === null ? {} : { backup: backupMark }),
+			},
 		});
 	}
 }
@@ -2281,9 +2387,13 @@ interface WalkOutcome {
  * run-wide set of message ids found.
  */
 interface WalkState {
+	/** The oldest message time read, epoch seconds. */
+	oldest: number | null;
 	seen: Set<string>;
 	unsafe: Set<string>;
 	found: Set<string>;
+	/** The owner's own id, once a page answer named it. */
+	me?: string;
 }
 
 interface WalkOptions {
@@ -2430,11 +2540,14 @@ async function walkMessagesForChat(
 			);
 		}
 		assertWalkStatusIsPerChat(parsed.status);
+		if (parsed.me_id?.endsWith("@lid")) state.me = parsed.me_id;
 		let fresh = 0;
 		for (const row of [...parsed.memory, ...parsed.messages]) {
 			if (read.has(row.id)) continue;
 			read.add(row.id);
 			fresh += 1;
+			if (typeof row.t === "number")
+				state.oldest = Math.min(state.oldest ?? row.t, row.t);
 			if (options.bounds.resources?.has(row.id) === true)
 				state.found.add(row.id);
 			if (state.seen.has(row.id)) continue;
@@ -2507,6 +2620,53 @@ export type WhatsAppRunContext = Pick<
 	> & { page: Pick<Page, "evaluate"> };
 
 /**
+ * The backup the person gave, opened, or null: none given, imported before, or
+ * not usable. An unusable one is named and does not stop the browser's sync.
+ * Its reader needs the disk, which a phone app's host does not have, so it is
+ * loaded only when a backup was given.
+ */
+async function openGivenBackup(
+	ctx: Pick<WhatsAppRunContext, "progress" | "state">,
+): Promise<BackupImport | null> {
+	const env = typeof process === "undefined" ? undefined : process.env;
+	const given = env?.WHATSAPP_BACKUP_DIR;
+	const key = env?.WHATSAPP_BACKUP_KEY;
+	if (!given || !key) return null;
+	const { BackupImport, findBackup } = await import("./backup-import.ts");
+	const { BackupError } = await import("./backup-open.ts");
+	const file = findBackup(given);
+	if (file === null) {
+		await ctx.progress?.(
+			"No WhatsApp backup (msgstore.db.crypt15) was found in the given folder",
+		);
+		return null;
+	}
+	try {
+		return await BackupImport.open(
+			file,
+			key,
+			parseBackupMark(ctx.state?.[CHATS]),
+		);
+	} catch (error) {
+		// Other errors can quote a path; only their kind is logged.
+		connectorDiagnostic("whatsapp_web", "backup_not_opened", {
+			problem:
+				error instanceof BackupError
+					? error.problem
+					: error instanceof Error
+						? error.name
+						: "unknown",
+		});
+		await ctx.progress?.(
+			error instanceof BackupError
+				? error.message
+				: "The WhatsApp backup could not be read",
+		);
+		return null;
+	}
+}
+
+/**
  * Pages a phone linked during this run's ensureSession. The runtime hands
  * collect() the same page object, so collect() knows the client is on its
  * first sync. A WeakSet holds nothing alive and nothing about the account.
@@ -2553,9 +2713,11 @@ export async function collect(
 		{ startedMs, version, account },
 	);
 	const tally = new TextTally();
+	const backup = ctx.recoveryOnly ? null : await openGivenBackup(ctx);
 	try {
 		await collectWith(
 			{
+				backup,
 				emit: ctx.emit,
 				emitRecord: ctx.emitRecord,
 				...(ctx.isRecordSelected
@@ -2579,6 +2741,7 @@ export async function collect(
 			timings,
 		);
 	} finally {
+		await backup?.close();
 		// Run log only: whether this client may ask the phone for older history.
 		// Read at the end: a phone that was just linked says so some time later.
 		connectorDiagnostic("whatsapp_web", "history_on_demand", {

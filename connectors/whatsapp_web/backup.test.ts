@@ -1,0 +1,502 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/** The encrypted backup, opened and read. Every key, chat and message is invented. */
+
+import assert from "node:assert/strict";
+import { createCipheriv, createHmac } from "node:crypto";
+import { existsSync, readFileSync, statSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { after, before, test } from "node:test";
+import vm from "node:vm";
+import { deflateSync } from "node:zlib";
+import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { BackupImport, findBackup } from "./backup-import.ts";
+import { type BackupMark, messageKey } from "./backup-mark.ts";
+import { type BackupError, openBackup } from "./backup-open.ts";
+import {
+	BackupReader,
+	BackupShapeError,
+	type PersonForm,
+	pageId,
+} from "./backup-read.ts";
+import {
+	collectWith,
+	readChatMessages,
+	type WhatsAppWebStores,
+} from "./index.ts";
+import { buildGroup, buildMessage, TextTally } from "./parsers.ts";
+import { validateRecord } from "./schemas.ts";
+
+const KEY = "0123456789abcdef".repeat(4);
+let dir = "";
+before(async () => {
+	dir = await mkdtemp(path.join(tmpdir(), "pdpp-wa-backup-test-"));
+});
+after(async () => {
+	await rm(dir, { recursive: true, force: true });
+});
+
+/** Encrypts like the phone does. */
+function encrypt(content: Buffer, key = KEY, marker = true): Buffer {
+	const inner = createHmac("sha256", Buffer.alloc(32))
+		.update(Buffer.from(key, "hex"))
+		.digest();
+	const derived = createHmac("sha256", inner)
+		.update("backup encryption\u0001")
+		.digest();
+	const nonce = Buffer.alloc(16, 7);
+	const header = Buffer.concat([
+		Buffer.from([0x08, 0x01, 0x1a, 0x12, 0x0a, 0x10]),
+		nonce,
+		Buffer.from("synthetic header"),
+	]);
+	const cipher = createCipheriv("aes-256-gcm", derived, nonce);
+	const body = Buffer.concat([cipher.update(content), cipher.final()]);
+	return Buffer.concat([
+		Buffer.from(marker ? [header.length, 1] : [header.length]),
+		header,
+		body,
+		cipher.getAuthTag(),
+		Buffer.alloc(16),
+	]);
+}
+
+const save = async (name: string, content: Buffer) => {
+	const file = path.join(dir, name);
+	await writeFile(file, content);
+	return file;
+};
+
+const problemOf = async (file: string, key = KEY) => {
+	try {
+		await (await openBackup(file, key)).close();
+	} catch (error) {
+		assert.ok(!String((error as Error).message).includes(key));
+		return (error as BackupError).problem;
+	}
+	return null;
+};
+
+const DDL = `
+CREATE TABLE jid (_id INTEGER PRIMARY KEY, user TEXT, server TEXT, raw_string TEXT);
+CREATE TABLE jid_map (lid_row_id INTEGER PRIMARY KEY, jid_row_id INTEGER NOT NULL);
+CREATE TABLE chat (_id INTEGER PRIMARY KEY, jid_row_id INTEGER UNIQUE, subject TEXT, created_timestamp INTEGER, archived INTEGER, sort_timestamp INTEGER);
+CREATE TABLE message (_id INTEGER PRIMARY KEY, chat_row_id INTEGER, from_me INTEGER, key_id TEXT, sender_jid_row_id INTEGER, timestamp INTEGER, message_type INTEGER, text_data TEXT, starred INTEGER, origin INTEGER);
+CREATE TABLE message_media (message_row_id INTEGER PRIMARY KEY, file_path TEXT, mime_type TEXT, file_length INTEGER, media_name TEXT, media_duration INTEGER, media_caption TEXT);
+CREATE TABLE message_quoted (message_row_id INTEGER PRIMARY KEY, key_id TEXT);
+CREATE TABLE message_view_once_media (message_row_id INTEGER PRIMARY KEY, state INTEGER);
+CREATE TABLE message_vcard (_id INTEGER PRIMARY KEY, message_row_id INTEGER, vcard TEXT);
+CREATE TABLE group_participant_user (_id INTEGER PRIMARY KEY, group_jid_row_id INTEGER, user_jid_row_id INTEGER, rank INTEGER);
+INSERT INTO jid VALUES (1,'1555','s.whatsapp.net','1555@s.whatsapp.net'),(2,'900','lid','900@lid'),(3,'120','g.us','120@g.us'),(4,'1666','s.whatsapp.net','1666@s.whatsapp.net'),(5,'status','broadcast','status@broadcast'),(6,'901','lid','901.0:3@lid');
+INSERT INTO jid_map VALUES (2,1);
+INSERT INTO chat VALUES (1,2,NULL,NULL,0,1700000005000),(2,3,'Synthetic group',1600000000000,1,1700000009000),(3,5,NULL,NULL,0,0),(4,99,NULL,NULL,0,0);
+INSERT INTO message VALUES
+ (1,1,0,'AAA',NULL,1700000001999,0,'hello',0,0),
+ (2,1,1,'BBB',NULL,1700000002000,1,NULL,1,0),
+ (3,1,0,'CCC',NULL,1700000003000,2,NULL,0,1),
+ (4,1,0,'SYS',NULL,1700000004000,7,NULL,0,0),
+ (5,2,0,'DDD',1,1700000005000,0,'in the group',0,0),
+ (6,2,1,'EEE',NULL,1700000006000,9,NULL,0,0),
+ (7,2,0,'FFF',NULL,1700000007000,0,'nobody',0,0),
+ (8,2,0,'GGG',6,1700000008000,4,NULL,0,0),
+ (9,2,0,'HHH',4,1700000009000,777,'?',0,0),
+ (10,1,0,'III',NULL,1700000010000,42,NULL,0,0);
+INSERT INTO message_media VALUES (2,'Media/WhatsApp Images/IMG-1.jpg','image/jpeg',1234,NULL,NULL,'a caption'),(3,'Media/WhatsApp Voice Notes/PTT-1.opus','audio/ogg; codecs=opus',55,NULL,9,NULL),(6,'Media/WhatsApp Documents/x.pdf','application/pdf',77,'x.pdf',NULL,NULL),(10,'Media/once.jpg','image/jpeg',5,NULL,NULL,NULL);
+INSERT INTO message_quoted VALUES (5,'EEE');
+INSERT INTO message_view_once_media VALUES (10,0);
+INSERT INTO message_vcard VALUES (1,8,'BEGIN:VCARD\nVERSION:3.0\nFN:Synthetic Person\nEND:VCARD');
+INSERT INTO group_participant_user VALUES (1,3,1,2),(2,3,4,0);
+`;
+
+function database(name: string, ddl = DDL): string {
+	const file = path.join(dir, name);
+	const db = new DatabaseSync(file);
+	db.exec(ddl);
+	db.close();
+	return file;
+}
+
+function readAll(file: string, form: PersonForm) {
+	const reader = new BackupReader(file, form);
+	try {
+		const { chats, unreadable } = reader.chats();
+		const left = { system: 0, unreadable: 0 };
+		const messages = chats.flatMap((chat) => [...reader.messages(chat, left)]);
+		const tally = new TextTally();
+		const records = messages.map(({ row }) => {
+			const { record } = buildMessage(row, tally, row.remote, {
+				kind: row.remote.endsWith("@g.us") ? "group" : "user",
+			});
+			assert.equal(validateRecord("messages", record).ok, true);
+			return record;
+		});
+		return {
+			chats,
+			unreadable,
+			left,
+			messages,
+			records,
+			groups: reader.groups(chats),
+		};
+	} finally {
+		reader.close();
+	}
+}
+
+test("a backup opens with its 64 digits, however they are typed, and leaves nothing behind", async () => {
+	const plain = readFileSync(database("plain.db"));
+	const file = await save("ok.crypt15", encrypt(deflateSync(plain)));
+	const spaced = (KEY.toUpperCase().match(/.{4}/gu) ?? []).join(" \n");
+	const opened = await openBackup(file, spaced);
+	if (process.platform !== "win32")
+		assert.equal(statSync(opened.database).mode & 0o077, 0, "private");
+	assert.ok(readFileSync(opened.database).equals(plain));
+	await opened.close();
+	assert.equal(existsSync(path.dirname(opened.database)), false);
+});
+
+test("a backup that cannot be used says why", async () => {
+	const good = encrypt(deflateSync(readFileSync(database("p2.db"))));
+	const file = await save("good.crypt15", good);
+	assert.equal(await problemOf(file, "12 digits"), "key_format");
+	assert.equal(await problemOf(file, "f".repeat(64)), "wrong_key");
+	const cut = Buffer.concat([good.subarray(0, 400), good.subarray(-32)]);
+	assert.equal(await problemOf(await save("cut", cut)), "damaged");
+	const changed = Buffer.from(good);
+	changed.writeUInt8(changed.readUInt8(good.length - 60) ^ 1, good.length - 60);
+	assert.equal(await problemOf(await save("changed", changed)), "damaged");
+	assert.equal(
+		await problemOf(await save("text", Buffer.from("hello".repeat(90)))),
+		"not_a_backup",
+	);
+	assert.equal(
+		await problemOf(await save("empty", Buffer.alloc(0))),
+		"not_a_backup",
+	);
+	for (const [name, content] of [
+		["zip", Buffer.from("PK\u0003\u0004 synthetic archive")],
+		["other", deflateSync(Buffer.from("not a database at all"))],
+	] as const)
+		assert.equal(
+			await problemOf(await save(name, encrypt(content, KEY, false))),
+			"not_messages",
+		);
+});
+
+test("messages carry the browser's ids, kinds, times and authors", () => {
+	const r = readAll(database("read.db"), "phone");
+	assert.deepEqual(
+		r.records.map((m) => [m.id, m.type, m.author, m.text]),
+		[
+			["false_1555@c.us_AAA", "chat", "1555@c.us", "hello"],
+			["true_1555@c.us_BBB", "image", null, "a caption"],
+			["false_1555@c.us_CCC", "ptt", "1555@c.us", null],
+			["false_1555@c.us_III", "image", "1555@c.us", null],
+			["false_120@g.us_DDD_1555@c.us", "chat", "1555@c.us", "in the group"],
+			["true_120@g.us_EEE", "document", null, null],
+			["false_120@g.us_GGG_901@lid", "vcard", "901@lid", "Synthetic Person"],
+			["false_120@g.us_HHH_1666@c.us", "unknown", "1666@c.us", "?"],
+		],
+	);
+	assert.equal(r.records[0]?.sent_at, "2023-11-14T22:13:21.000Z");
+	assert.equal(r.records[1]?.starred, true);
+	assert.equal(r.records[2]?.media_duration, 9);
+	assert.equal(r.records[4]?.quoted_id, "EEE");
+	assert.equal(r.records[5]?.media_filename, "x.pdf");
+	assert.deepEqual(r.left, { system: 1, unreadable: 1 });
+	assert.equal(r.unreadable, 1, "a chat without an id is counted");
+	assert.deepEqual(
+		r.chats.map((c) => [c.chat.id, c.otherId]),
+		[
+			["1555@c.us", "900@lid"],
+			["120@g.us", null],
+		],
+	);
+});
+
+test("a file is named only for media that may be read again", () => {
+	const r = readAll(database("files.db"), "phone");
+	assert.deepEqual(
+		r.messages.map((m) => m.filePath).filter((p) => p !== null),
+		[
+			"Media/WhatsApp Images/IMG-1.jpg",
+			"Media/WhatsApp Voice Notes/PTT-1.opus",
+			"Media/WhatsApp Documents/x.pdf",
+		],
+		"a view-once picture is left alone",
+	);
+});
+
+test("the other id of a person is used when the browser uses that one", () => {
+	const r = readAll(database("internal.db"), "internal");
+	assert.equal(r.records[0]?.id, "false_900@lid_AAA");
+	assert.equal(r.records[4]?.id, "false_120@g.us_DDD_900@lid");
+	assert.equal(r.records[7]?.author, "1666@c.us", "no other id is known");
+});
+
+test("groups keep their people and admins", () => {
+	const [group] = readAll(database("groups.db"), "phone").groups;
+	assert.ok(group);
+	const { record } = buildGroup(group, new TextTally());
+	assert.equal(validateRecord("groups", record).ok, true);
+	assert.deepEqual(record.participants, [
+		{ id: "1555@c.us", is_admin: true, is_super_admin: true },
+		{ id: "1666@c.us", is_admin: false, is_super_admin: false },
+	]);
+	assert.equal(record.created_at, "2020-09-13T12:26:40.000Z");
+});
+
+test("a database with only the three needed tables is read; one without them is refused", () => {
+	const small = database(
+		"small.db",
+		`CREATE TABLE jid (_id INTEGER PRIMARY KEY, raw_string TEXT);
+		CREATE TABLE chat (_id INTEGER PRIMARY KEY, jid_row_id INTEGER);
+		CREATE TABLE message (_id INTEGER PRIMARY KEY, chat_row_id INTEGER, key_id TEXT, timestamp INTEGER, message_type INTEGER, text_data TEXT);
+		INSERT INTO jid VALUES (1,'1555@s.whatsapp.net'); INSERT INTO chat VALUES (1,1);
+		INSERT INTO message VALUES (1,1,'AAA',1700000001000,0,'hi');`,
+	);
+	assert.equal(readAll(small, "phone").records[0]?.text, "hi");
+	const none = database("none.db", "CREATE TABLE other (a INTEGER);");
+	assert.throws(() => new BackupReader(none, "phone"), BackupShapeError);
+});
+
+test("ids are written as the browser writes them", () => {
+	assert.equal(pageId("1555@s.whatsapp.net"), "1555@c.us");
+	assert.equal(pageId("1555.0:12@s.whatsapp.net"), "1555@c.us");
+	assert.equal(pageId("1555:12@lid"), "1555@lid");
+	assert.equal(pageId("120-15@g.us"), "120-15@g.us");
+	assert.equal(pageId("broken"), null);
+	assert.equal(pageId(null), null);
+});
+
+// ─── the browser and the backup in one source ────────────────────────────
+
+const LID_CHAT = "900@lid";
+const REMAINS = "COMPLETE_BUT_MORE_MESSAGES_REMAIN_ON_PRIMARY";
+
+/** A browser that holds the chat with one person, from `oldest` (seconds) on. */
+function browser(oldest: number) {
+	let asked = 0;
+	const stores: WhatsAppWebStores = {
+		syncState: async () => ({ mode: "MAIN", resume_complete: true }),
+		listChats: async () => [
+			{
+				id: LID_CHAT,
+				server: "lid",
+				title: "Synthetic",
+				t: oldest,
+				history_state: REMAINS,
+			},
+		],
+		readChatMessages: async (chatId) => ({
+			chat_id: chatId,
+			status: 200,
+			me_id: "777@lid",
+			memory: [
+				{
+					id: `false_${chatId}_CCC`,
+					from_me: false,
+					remote: chatId,
+					type: "ptt",
+					caption: "from the browser",
+					t: oldest,
+				},
+				{
+					id: `true_${chatId}_NEW`,
+					from_me: true,
+					remote: chatId,
+					type: "chat",
+					body: "new",
+					t: oldest + 100,
+				},
+			],
+			messages: [],
+			complete: true,
+			more: false,
+			token: null,
+			stop: "short_page",
+		}),
+		releaseChatWalk: async () => null,
+		listContacts: async () => [],
+		listGroups: async () => [],
+		sendHistorySyncOnDemand: async () => {
+			asked += 1;
+			return { sent: false, reason: "history_sync_on_demand_disabled" };
+		},
+	};
+	return { stores, asked: () => asked };
+}
+
+async function sync(
+	stores: WhatsAppWebStores,
+	backup: BackupImport | null,
+	state: Record<string, unknown> = {},
+) {
+	const harness = makeRecordingEmit(validateRecord);
+	await collectWith(
+		{
+			emit: harness.emit,
+			emitRecord: harness.emitRecord,
+			requested: new Map([
+				["chats", {}],
+				["messages", {}],
+				["groups", {}],
+			]),
+			backup,
+			state,
+		},
+		stores,
+		new TextTally(),
+		{ settleAttempts: 1, settleMs: 0, historyAttempts: 1, historyMs: 0 },
+	);
+	await backup?.close();
+	const of = (type: string) =>
+		harness.protocolMessages.filter(
+			(m) => (m as { type?: string }).type === type,
+		) as Array<Record<string, unknown>>;
+	return {
+		records: (stream: string) =>
+			harness.emitted.filter((e) => e.stream === stream).map((e) => e.data),
+		gaps: of("DETAIL_GAP"),
+		coverage: of("DETAIL_COVERAGE")[0],
+		cursor: of("STATE").find((m) => m.stream === "chats")?.cursor as {
+			backup?: BackupMark;
+		},
+	};
+}
+
+async function givenBackup(name: string) {
+	const folder = await mkdtemp(path.join(dir, `${name}-`));
+	const plain = readFileSync(database(`${name}.db`));
+	await writeFile(
+		path.join(folder, "msgstore.db.crypt15"),
+		encrypt(deflateSync(plain)),
+	);
+	const file = findBackup(folder);
+	assert.ok(file);
+	return file;
+}
+
+test("the backup adds the past once, and the browser's copy of a message stays", async () => {
+	const file = await givenBackup("join");
+	const first = browser(1_700_000_003);
+	const r = await sync(first.stores, await BackupImport.open(file, KEY, null));
+	const messages = r.records("messages");
+	const ids = messages.map((m) => String(m.id));
+	assert.equal(
+		new Set(ids.map(messageKey)).size,
+		ids.length,
+		"no message twice",
+	);
+	assert.deepEqual(
+		messages.filter((m) => m.chat_id === LID_CHAT).map((m) => m.id),
+		["CCC", "NEW", "AAA", "BBB", "III"].map(
+			(key) => `${["NEW", "BBB"].includes(key)}_${LID_CHAT}_${key}`,
+		),
+	);
+	assert.equal(
+		messages.find((m) => String(m.id).endsWith("_CCC"))?.text,
+		"from the browser",
+	);
+	assert.equal(
+		messages.find((m) => String(m.id).endsWith("_BBB"))?.author,
+		"777@lid",
+		"the owner is named as the browser names them",
+	);
+	assert.deepEqual(
+		r.records("chats").map((c) => c.id),
+		[LID_CHAT, "120@g.us"],
+	);
+	assert.deepEqual(
+		r.records("groups").map((g) => g.id),
+		["120@g.us"],
+	);
+	assert.deepEqual(r.gaps, [], "nothing is missing any more");
+	assert.equal(first.asked(), 0, "the phone is not asked for what is here");
+	assert.deepEqual(r.coverage?.required_keys, [LID_CHAT, "120@g.us"]);
+
+	// The same file again: nothing is read twice and the past stays covered.
+	assert.equal(
+		await BackupImport.open(file, KEY, r.cursor.backup ?? null),
+		null,
+	);
+	const later = browser(1_700_000_003);
+	const next = await sync(later.stores, null, { chats: r.cursor });
+	assert.equal(next.records("messages").length, 2);
+	assert.deepEqual(next.gaps, []);
+	assert.equal(later.asked(), 0);
+	assert.deepEqual(next.cursor.backup, r.cursor.backup);
+});
+
+test("a hole between the backup's end and the browser's start is asked for and named", async () => {
+	const file = await givenBackup("hole");
+	const w = browser(1_800_000_000);
+	const r = await sync(w.stores, await BackupImport.open(file, KEY, null));
+	assert.equal(w.asked(), 1);
+	assert.equal(r.gaps.length, 1);
+	assert.ok(r.records("messages").length > 2, "what the backup has is stored");
+});
+
+test("the page script writes one id for a message, whichever id it holds for the author", async () => {
+	const wid = (id: string) => ({ _serialized: id, server: id.split("@")[1] });
+	const model = (fromMe: boolean, key: string, participant: string) => ({
+		id: {
+			_serialized: `${String(fromMe)}_120@g.us_${key}_${participant}`,
+			fromMe,
+			remote: wid("120@g.us"),
+			id: key,
+			participant: wid(participant),
+		},
+		type: "chat",
+		t: 1,
+	});
+	const models = [
+		model(false, "A", "1555@c.us"),
+		model(false, "B", "900@lid"),
+		model(false, "C", "1666@c.us"),
+		model(true, "D", "777@lid"),
+	];
+	const context = vm.createContext({
+		window: {
+			require: (name: string) => {
+				if (name === "WAWebCollections")
+					return {
+						Chat: {
+							get: () => ({
+								id: wid("120@g.us"),
+								t: 1,
+								msgs: { getModelsArray: () => models },
+							}),
+						},
+					};
+				if (name === "WAWebDBMessageFindLocal")
+					return { msgFindBefore: async () => ({ status: 200, messages: [] }) };
+				if (name === "WAWebLidMigrationUtils")
+					return {
+						toUserLid: (x: { _serialized: string }) =>
+							x._serialized === "1555@c.us" ? wid("900@lid") : undefined,
+					};
+				throw new Error(`no module ${name}`);
+			},
+		},
+	});
+	const walk = (await readChatMessages(
+		{
+			evaluate: async (script: string) => vm.runInContext(script, context),
+		} as Parameters<typeof readChatMessages>[0],
+		"120@g.us",
+	)) as { memory: Array<{ id: string; author: string }> };
+	assert.deepEqual(
+		walk.memory.map((m) => [m.id, m.author]),
+		[
+			["false_120@g.us_A_900@lid", "900@lid"],
+			["false_120@g.us_B_900@lid", "900@lid"],
+			["false_120@g.us_C_1666@c.us", "1666@c.us"],
+			["true_120@g.us_D", "777@lid"],
+		],
+	);
+});

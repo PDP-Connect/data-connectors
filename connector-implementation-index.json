@@ -32129,6 +32129,9 @@
 					}
 				},
 				"capabilities": {
+					"record_identity": {
+						"generation": 1
+					},
 					"human_interaction": ["manual_action"],
 					"refresh_policy": {
 						"recommended_mode": "manual",
