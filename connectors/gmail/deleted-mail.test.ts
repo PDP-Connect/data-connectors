@@ -48,7 +48,7 @@ type Fault = (
 	folder: string,
 	command: "open" | "search" | "fetch",
 	query: Record<string, unknown>,
-) => "refuse" | "drop" | "repeat" | undefined;
+) => "refuse" | "drop" | "repeat" | "cut" | undefined;
 
 /** One Gmail account in memory: a move gives the message a new UID in the other folder. */
 class Account {
@@ -183,8 +183,9 @@ class Account {
 				or?: { threadId: string }[];
 			}) {
 				account.commands.push(`search ${open}`);
-				if (account.fault(open, "search", query) === "refuse") return false;
-				return (query.uid === undefined ? [...at().rows] : named(query.uid))
+				const fault = account.fault(open, "search", query);
+				if (fault === "refuse") return false;
+				const found = (query.uid === undefined ? [...at().rows] : named(query.uid))
 					.filter(
 						([, mail]) =>
 							(query.threadId === undefined ||
@@ -193,6 +194,8 @@ class Account {
 								query.or.some((clause) => clause.threadId === mail.thread)),
 					)
 					.map(([uid]) => uid);
+				// A list cut off in one answer: the rest is simply not there.
+				return fault === "cut" ? found.slice(0, 1) : found;
 			},
 			async fetchOne(uid: string | number) {
 				const mail = at().rows.get(Number(uid));
@@ -251,6 +254,7 @@ class App {
 		options: {
 			streams?: string[];
 			only?: Record<string, string[]>;
+			ranges?: Record<string, { since?: string; until?: string }>;
 			stopAfter?: number;
 			recoveryOnly?: boolean;
 		} = {},
@@ -261,6 +265,9 @@ class App {
 				{
 					name,
 					...(options.only?.[name] ? { resources: options.only[name] } : {}),
+					...(options.ranges?.[name]
+						? { time_range: options.ranges[name] }
+						: {}),
 				} as StreamRequest,
 			]),
 		);
@@ -781,4 +788,79 @@ test("300 random histories end with exactly the mail in All Mail", {
 			throw new Error(`seed ${seed}: ${String(error)}`);
 		}
 	}
+});
+
+test("a cut-off conversation list does not empty a conversation", async () => {
+	const { account, app } = await synced();
+	account.add("b2", "20");
+	await app.sync(account);
+	app.matches(account);
+	account.move("a1", TRASH);
+	account.move("b1", TRASH);
+	// All Mail still holds a2 and b2, but the one answer naming both
+	// conversations is cut off after a2. Nothing in it says b2 is gone.
+	account.fault = (folder, command, query) =>
+		folder === ALL && command === "search" && "or" in query
+			? "cut"
+			: undefined;
+	await app.sync(account);
+	assert.deepEqual(app.keys("messages"), ["a2", "b2", "c1"]);
+	assert.deepEqual(
+		app.keys("threads"),
+		["10", "20", "30"],
+		"b2 is still in All Mail, so its conversation stays",
+	);
+	account.fault = () => undefined;
+	await app.sync(account);
+	app.matches(account);
+});
+
+test("a date limit moved later and back does not lose restored mail", async () => {
+	const { account, app } = await synced();
+	account.move("b1", TRASH);
+	await app.sync(account);
+	assert.ok(!app.keys("messages").includes("b1"));
+	account.move("b1", ALL);
+	// Every invented message is dated 2026-01-10, before this limit, so the
+	// restored mail is outside the run and stays out for that run only.
+	const ranges = Object.fromEntries(
+		EVERY.map((stream) => [stream, { since: "2026-02-01T00:00:00.000Z" }]),
+	);
+	await app.sync(account, { ranges });
+	assert.ok(!app.keys("messages").includes("b1"), "outside the limit");
+	await app.sync(account);
+	app.matches(account);
+});
+
+test("mail put in the bin, then in spam, then back, ends where it started", async () => {
+	const { account, app } = await synced();
+	account.move("b1", TRASH);
+	await app.sync(account);
+	app.matches(account);
+	account.move("b1", SPAM);
+	await app.sync(account);
+	app.matches(account);
+	account.move("b1", ALL);
+	await app.sync(account);
+	app.matches(account);
+});
+
+test("a second account with its own place does not touch the first", async () => {
+	const { account, app } = await synced();
+	const other = new Account();
+	for (const [id, thread] of [
+		["a1", "10"],
+		["a2", "10"],
+		["b1", "20"],
+		["c1", "30"],
+	] as const)
+		other.add(id, thread);
+	const otherApp = new App();
+	await otherApp.sync(other);
+	other.move("b1", TRASH);
+	await otherApp.sync(other);
+	assert.ok(!otherApp.keys("messages").includes("b1"));
+	await app.sync(account);
+	assert.equal(app.deletes(), 0);
+	app.matches(account);
 });

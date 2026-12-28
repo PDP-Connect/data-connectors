@@ -386,7 +386,6 @@ export async function remainingThreads(
 		try {
 			const uids = await search(batch);
 			const members = new Map<string, ThreadMember[]>();
-			const named = new Set<number>();
 			for (let j = 0; j < uids.length; j += FETCH_BATCH) {
 				const range = uids.slice(j, j + FETCH_BATCH).join(",");
 				for await (const row of client.fetch(
@@ -395,13 +394,17 @@ export async function remainingThreads(
 					{ uid: true },
 				)) {
 					if (!row.threadId) continue;
-					named.add(row.uid);
 					const id = String(row.threadId);
 					members.set(id, [...(members.get(id) ?? []), row]);
 				}
 			}
 			const gone: string[] = [];
 			const remaining: ThreadMember[] = [];
+			// An answer can leave out a message or the name of its conversation. So
+			// ask again for the conversations that are missing from it, together, and
+			// each one alone if there is still mail in any of them.
+			const missing = batch.filter((id) => !members.has(id));
+			const left = missing.length > 0 ? await search(missing) : [];
 			for (const id of batch) {
 				const known = members.get(id);
 				if (known) {
@@ -410,10 +413,8 @@ export async function remainingThreads(
 					if (member) remaining.push(member);
 					continue;
 				}
-				// A message in the answer was left out or named no conversation: ask for this one alone.
-				const own = uids.every((uid) => named.has(uid))
-					? []
-					: await search([id]);
+				const own =
+					left.length === 0 || missing.length === 1 ? left : await search([id]);
 				if (own.length === 0) gone.push(id);
 				else remaining.push({ uid: own[0]!, threadId: id });
 			}
