@@ -1624,7 +1624,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chatgpt/index.ts",
-			line: 8844,
+			line: 8845,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "emitConversationsWithDetail(): emit the list-only record of each conversation whose detail was deferred or failed, in list order, before coverage.",
@@ -8932,21 +8932,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/chatgpt/collector-union.test.ts",
-			line: 220,
+			line: 221,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "Malformed primary cases independently verify that neither stream can commit coverage.",
 		},
 		{
 			path: "connectors/chatgpt/collector-union.test.ts",
-			line: 345,
+			line: 398,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "Budgeted union runs consume the previous run's durable source continuations in order.",
 		},
 		{
 			path: "connectors/chatgpt/collector-union.test.ts",
-			line: 387,
+			line: 440,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "Conversation-only migration runs reuse the preceding checkpoint under a two-detail budget.",

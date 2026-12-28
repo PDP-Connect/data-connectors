@@ -12,6 +12,7 @@ import {
 import {
 	ChatGptPlannedProviderBudgetDeferredError,
 	ChatGptRunBudget,
+	resolveChatGptProviderBudget,
 	runConversationsAndMessagesStreams,
 	type StreamDeps,
 } from "./index.ts";
@@ -278,6 +279,58 @@ test("recovery-only pacing checkpoints preserve independent primary continuation
 	assert.equal(fake.offsets.length, 0);
 	assert.deepEqual(result.state.messages, cursor);
 });
+
+for (const [ending, overrides] of [
+	["a source cooldown", { recoveryOnly: true }],
+	[
+		"a spent run budget",
+		{ runBudget: new ChatGptRunBudget({ maxFetches: 0 }) },
+	],
+] as const) {
+	test(`a sync with messages left out that ends early for ${ending} keeps the saved messages position`, async () => {
+		const owed = row(7).id;
+		const continuation = {
+			position_hint: 100,
+			oldest_update_time: iso(10),
+			boundary_ids: [row(10).id],
+		};
+		const messages = {
+			last_update_time: completed.last_update_time,
+			enumeration_version: 1,
+			read_since: null,
+			backfill: continuation,
+			primary_backfill: continuation,
+			detail_not_found: [owed],
+		};
+		const endEarly = async (names: string[]) => {
+			const fake = fixture([], []);
+			const result = await collect(
+				fake.api,
+				{ conversations: completed, messages },
+				names,
+				undefined,
+				{
+					...overrides,
+					providerBudget: resolveChatGptProviderBudget({}),
+					emittedAt: iso(2000),
+				},
+			);
+			assert.equal(fake.offsets.length, 0, "no list was walked");
+			const { pacing_interval_ms, pacing_recorded_at_ms, ...position } = result
+				.state.messages as Record<string, unknown>;
+			assert.deepEqual(position, messages);
+			assert.equal(typeof pacing_interval_ms, "number");
+			assert.equal(pacing_recorded_at_ms, Date.parse(iso(2000)));
+			return result;
+		};
+		await endEarly(["conversations", "messages"]);
+		const leftOut = await endEarly(["conversations"]);
+
+		const takenBackIn = fixture([], []);
+		await collect(takenBackIn.api, leftOut.state);
+		assert.equal(takenBackIn.details.get(owed), 1);
+	});
+}
 
 test("primary catch-up resumes an interrupted walk and retains the consent floor", async () => {
 	const rows = Array.from({ length: 305 }, (_, i) => row(400 - i));
