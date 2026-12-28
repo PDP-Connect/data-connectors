@@ -19,6 +19,7 @@ import {
 	LIGHT_URL,
 	openSlackClient,
 	probeSlackPage,
+	maySkipSlackSignIn,
 	probeSlackSession,
 	SIGNED_IN_URL,
 	readSlackBrowserOptions,
@@ -1425,6 +1426,18 @@ test("the session probe asks Slack who is signed in", async () => {
 		await probeSlackSession(sessionPage({ live: true, throws: true })),
 		false,
 	);
+});
+
+test("only a plain \"nobody is signed in\" asks for a sign-in", async () => {
+	assert.equal(await maySkipSlackSignIn(sessionPage({})), false);
+	for (const noAnswer of [
+		{ status: 429 },
+		{ throws: true },
+		{ answer: { ok: false, error: "internal_error" } },
+	]) {
+		assert.equal(await maySkipSlackSignIn(sessionPage(noAnswer)), true);
+		assert.equal(await probeSlackSession(sessionPage(noAnswer)), false);
+	}
 });
 
 function sessionArgs(

@@ -108,41 +108,57 @@ export type SlackClientPage = Pick<Page, "evaluate" | "goto">;
 /**
  * Whether the browser profile holds a signed-in Slack session, without
  * navigating. The web client's address answers a signed-out browser too, so
- * this asks what Slack's sign-in page asks. Only a plain "nobody is signed
- * in" counts as that. The context-level request rides the browser's own
- * credential jar — the connector never reads credentials itself — and it
- * runs while the owner is part way through signing in, so a false answer
- * only means "not yet".
+ * this asks what Slack's sign-in page asks. The context-level request rides
+ * the browser's own credential jar — the connector never reads credentials
+ * itself. Undefined when Slack gave no answer.
  */
-export async function probeSlackSession(
+async function askSlackSession(
 	page: SlackSessionPage,
-): Promise<boolean> {
+): Promise<boolean | undefined> {
 	try {
 		const response = await page.context().request.post(SIGNED_IN_URL, {
 			multipart: { only_logged_in_teams: "true" },
 			timeout: 15_000,
 		});
 		try {
-			if (response.status() !== 200) return false;
+			if (response.status() !== 200) return undefined;
 			const answer = (await response.json()) as {
 				current_orgs?: unknown;
 				current_teams?: unknown;
 				has_valid_cookie?: unknown;
 				ok?: unknown;
 			};
+			if (answer.ok !== true) return undefined;
 			const some = (list: unknown) => Array.isArray(list) && list.length > 0;
 			return (
-				answer.ok === true &&
-				(answer.has_valid_cookie !== false ||
-					some(answer.current_teams) ||
-					some(answer.current_orgs))
+				answer.has_valid_cookie !== false ||
+				some(answer.current_teams) ||
+				some(answer.current_orgs)
 			);
 		} finally {
 			await response.dispose();
 		}
 	} catch {
-		return false;
+		return undefined;
 	}
+}
+
+/** Whether a sign-in that is under way has ended. A false answer only means "not yet". */
+export async function probeSlackSession(
+	page: SlackSessionPage,
+): Promise<boolean> {
+	return (await askSlackSession(page)) === true;
+}
+
+/**
+ * Whether to go on without a sign-in. When Slack gives no answer this goes on:
+ * the web client then loads, or the run says that it did not. Asking a
+ * signed-in person to sign in again would be wrong.
+ */
+export async function maySkipSlackSignIn(
+	page: SlackSessionPage,
+): Promise<boolean> {
+	return (await askSlackSession(page)) !== false;
 }
 
 /** Runs in the page: whether the web client holds a session token for any workspace. */
@@ -201,7 +217,7 @@ export async function ensureSlackSession(
 		progress,
 		sendInteraction,
 	} = args;
-	if (await probeSlackSession(page)) {
+	if (await maySkipSlackSignIn(page)) {
 		return;
 	}
 	await page.goto(SIGNIN_URL, { waitUntil: "domcontentloaded" });
@@ -415,7 +431,7 @@ export const CONNECTOR_CONFIG = {
 	browser: { profileName: "slack_browser" },
 	ensureSession: ensureSlackSession,
 	probeSession: ({ page }: { page: SlackSessionPage }) =>
-		probeSlackSession(page),
+		maySkipSlackSignIn(page),
 	probeSessionIsAuthoritative: true,
 	collect: (ctx: BrowserCollectContext) => collect(ctx),
 };

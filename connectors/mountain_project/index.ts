@@ -148,7 +148,7 @@ type SessionState =
 /**
  * Run a page function where the site's own variables exist. Patchright runs
  * `evaluate` in an isolated world by default: it shares the document, but
- * `window.ap` is undefined there. Playwright ignores the extra arguments.
+ * `window.ap` is undefined there. The phone host ignores the extra arguments.
  */
 function evaluateInMainWorld<R, A>(
 	page: Pick<Page, "evaluate">,

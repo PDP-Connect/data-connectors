@@ -128,8 +128,8 @@ export type PageFetch =
 /**
  * Run a page function where the app's own variables exist. Patchright runs
  * `evaluate` in an isolated world by default: it shares the document and the
- * cookies, but `window.__INITIAL_STATE__` is undefined there. Playwright
- * ignores the extra arguments.
+ * cookies, but `window.__INITIAL_STATE__` is undefined there. The phone
+ * host ignores the extra arguments.
  */
 function evaluateInMainWorld<R, A>(
 	page: Pick<Page, "evaluate">,
