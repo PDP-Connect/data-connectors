@@ -661,6 +661,10 @@ function parseMdsActivityDataValues(
 	if (!activityDate) {
 		return null;
 	}
+	// A dated row can still say Pending in its status column, after the amount.
+	if (parts.slice(amountIndex).some((part) => /^pending$/i.test(part))) {
+		status = "pending";
+	}
 
 	const description = normalizeDescription(
 		parts.slice(descriptionStart, amountIndex).join(", "),
