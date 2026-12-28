@@ -31,6 +31,30 @@ export function parseBackupMark(cursor: unknown): BackupMark | null {
 	};
 }
 
+/** How far the files of a backup were sent; the place of `attachments`. */
+export interface MediaMark {
+	/** The backup whose files were all taken; null while some are waiting. */
+	fingerprint: string | null;
+	/** Per chat, the time (seconds) up to which its files were handled. */
+	to: Record<string, number>;
+	/** Earlier files that were not there or could not be stored. */
+	owed: string[];
+}
+
+export function parseMediaMark(cursor: unknown): MediaMark | null {
+	const mark = cursor as Partial<MediaMark> | null | undefined;
+	if (typeof mark?.to !== "object" || !Array.isArray(mark.owed)) return null;
+	return {
+		fingerprint: typeof mark.fingerprint === "string" ? mark.fingerprint : null,
+		to: Object.fromEntries(
+			Object.entries(mark.to ?? {}).filter(
+				([, time]) => typeof time === "number" && Number.isFinite(time),
+			),
+		),
+		owed: mark.owed.filter((id) => typeof id === "string"),
+	};
+}
+
 /** WhatsApp's own id of a message with its direction, without chat and author. */
 export function messageKey(id: string): string {
 	const [direction, , key] = id.split("_");

@@ -45,6 +45,7 @@
  */
 
 import { isMainModule, resourceSet } from "@pdpp/connector-protocol";
+import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
 import {
 	BrowserHandoffReadinessTimedOutError,
 	manualBrowserLogin,
@@ -52,6 +53,7 @@ import {
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	type BrowserCollectContext,
+	buildDetailCoverageMessage,
 	createConnectorFailure,
 	type EnsureSessionArgs,
 	emitDetailCoverage,
@@ -61,9 +63,19 @@ import {
 	runConnector,
 	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	moreToCome,
+	placeMoved,
+} from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { parseIsoInstant } from "../../packages/polyfill-connectors/src/time-range.ts";
 import type { BackupImport } from "./backup-import.ts";
-import { type BackupMark, messageKey, parseBackupMark } from "./backup-mark.ts";
+import {
+	type BackupMark,
+	messageKey,
+	parseBackupMark,
+	parseMediaMark,
+} from "./backup-mark.ts";
+import type { Upload } from "./backup-media.ts";
 import type { BackupChat } from "./backup-read.ts";
 import {
 	buildChat,
@@ -1117,7 +1129,14 @@ export function assertWalkStatusIsPerChat(status: number): void {
 
 // ─── Collection ─────────────────────────────────────────────────────────
 
-const ALL_STREAMS: readonly string[] = [CHATS, MESSAGES, CONTACTS, GROUPS];
+const ATTACHMENTS = "attachments";
+const ALL_STREAMS: readonly string[] = [
+	CHATS,
+	MESSAGES,
+	CONTACTS,
+	GROUPS,
+	ATTACHMENTS,
+];
 
 interface ChatMark {
 	t: number;
@@ -1267,6 +1286,8 @@ export type WhatsAppCollectContext = Pick<
 	freshLink?: boolean;
 	/** A backup to take the past from, opened and not imported before. */
 	backup?: BackupImport | null;
+	/** Stores a file; the host's own way when not given. */
+	upload?: Upload;
 	progress?: (message: string) => Promise<void>;
 };
 
@@ -1838,7 +1859,7 @@ export async function collectWith(
 	backup?.matchChats(new Set(chats.map((chat) => chat.id)));
 	const backupMark = (): BackupMark | null =>
 		backup?.mark ?? parseBackupMark(ctx.state?.[CHATS]);
-	const readInBrowser = new Map<string, Set<string>>();
+	const readInBrowser = new Map<string, Map<string, string>>();
 	let ownId: string | null = null;
 	const hydrateChat = async (
 		item: ChatItem,
@@ -1914,7 +1935,7 @@ export async function collectWith(
 			if (backup !== null)
 				readInBrowser.set(
 					item.id,
-					new Set([...walkState.seen].map(messageKey)),
+					new Map([...walkState.seen].map((id) => [messageKey(id), id])),
 				);
 			if (walkState.me?.endsWith("@lid") || ownId === null)
 				ownId = walkState.me ?? ownId;
@@ -2030,12 +2051,16 @@ export async function collectWith(
 	const priorMark = parseBackupMark(ctx.state?.[CHATS]);
 	let savedMark = backup === null ? priorMark : backup.mark;
 	let backupOnly: BackupChat[] = [];
+	let isOwnBackup = false;
 	if (backup !== null && !backup.joinBrowser(readInBrowser)) {
 		savedMark = priorMark;
 		await ctx.progress?.(
 			"The WhatsApp backup was not used: WhatsApp holds none of its messages here, so it may belong to another account. Make a new backup on your phone and sync again",
 		);
+	} else if (backup?.messagesTaken) {
+		isOwnBackup = true;
 	} else if (backup !== null) {
+		isOwnBackup = true;
 		// A chat the browser could not store is not stored from the backup
 		// either. The backup then stays unread, so that a later run takes it.
 		if (unsafeChatIds.size > 0) savedMark = priorMark;
@@ -2058,7 +2083,7 @@ export async function collectWith(
 		for (const entry of backup.chats()) {
 			const { chat } = entry;
 			if (unsafeChatIds.has(chat.id)) continue;
-			for (const { row } of backup.messages(entry)) {
+			for (const row of backup.messages(entry)) {
 				const built = buildMessage(row, tally, chat.id, {
 					kind: chatKind(chat.id),
 					meId: ownId,
@@ -2368,6 +2393,9 @@ export async function collectWith(
 		}
 	}
 
+	if (want.has(ATTACHMENTS))
+		await sendAttachments(ctx, isOwnBackup ? backup : null);
+
 	// chats' STATE after all its records and its child's coverage. It marks
 	// only the chats this run's scope selects.
 	if (want.has(CHATS)) {
@@ -2390,6 +2418,92 @@ export async function collectWith(
 			},
 		});
 	}
+}
+
+/**
+ * The backup's photos, videos and files. The browser gives none: getting one
+ * there would ask the phone for it. Without a backup they wait for one, which
+ * holds up nothing else.
+ */
+async function sendAttachments(
+	ctx: Parameters<typeof collectWith>[0],
+	backup: BackupImport | null,
+): Promise<void> {
+	const prior = parseMediaMark(ctx.state?.[ATTACHMENTS]);
+	const waitForLater = (reason: string, message: string) =>
+		ctx.emit({
+			type: "SKIP_RESULT",
+			stream: ATTACHMENTS,
+			reason,
+			message,
+			recovery_hint: { action: "not_retriable", retryable: false },
+		});
+	const covered = (n: number) =>
+		ctx.emit(
+			buildDetailCoverageMessage({
+				stream: ATTACHMENTS,
+				stateStream: ATTACHMENTS,
+				requiredKeys: [],
+				hydratedKeys: [],
+				considered: n,
+				covered: n,
+			}),
+		);
+	if (backup === null) {
+		if (prior?.fingerprint) await covered(0);
+		else
+			await waitForLater(
+				"backup_deferred",
+				"Photos, videos and files come from a WhatsApp backup with its Media folder.",
+			);
+		return;
+	}
+	const { findMediaFolder, hostUpload, sendMedia } = await import(
+		"./backup-media.ts"
+	);
+	const folder = await findMediaFolder(backup.file);
+	if (folder === null) {
+		await waitForLater(
+			"media_folder_deferred",
+			"The WhatsApp backup came without its Media folder, so photos, videos and files are not here yet.",
+		);
+		return;
+	}
+	const upload = ctx.upload ?? hostUpload("whatsapp-web");
+	if (upload === null) {
+		await makeBlobUploadGapReporter({
+			connector: "whatsapp_web",
+			emit: ctx.emit,
+			stream: ATTACHMENTS,
+		})();
+		return;
+	}
+	const outcome = await sendMedia({
+		backup,
+		folder,
+		prior,
+		upload,
+		emitRecord: (record) => ctx.emitRecord(ATTACHMENTS, record),
+		progress: async (message) => ctx.progress?.(message),
+	});
+	if (outcome.timeIsUp && placeMoved(prior, outcome.mark))
+		await ctx.emit(
+			moreToCome({
+				stream: ATTACHMENTS,
+				reason: "attachments_deferred",
+				boundary: "attachments",
+				message: "More photos, videos and files come with the next sync.",
+				positionSaved: true,
+				read: outcome.covered,
+			}),
+		);
+	else if (outcome.covered === outcome.considered)
+		await covered(outcome.considered);
+	await ctx.emit({
+		type: "STATE",
+		stream: ATTACHMENTS,
+		cursor: { version: CURSOR_VERSION, ...outcome.mark },
+	});
 }
 
 function unsafeChatsMessage(count: number): string {
@@ -2682,6 +2796,9 @@ async function openGivenBackup(
 			key,
 			parseBackupMark(ctx.state?.[CHATS]),
 			ctx.requested.has(GROUPS),
+			ctx.requested.has(ATTACHMENTS)
+				? (parseMediaMark(ctx.state?.[ATTACHMENTS])?.fingerprint ?? null)
+				: undefined,
 		);
 	} catch (error) {
 		// Other errors can quote a path; only their kind is logged.

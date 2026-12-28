@@ -86,11 +86,33 @@ export const groupsSchema = z.object({
 	),
 });
 
+export const attachmentsSchema = z.object({
+	id: idSchema,
+	chat_id: idSchema,
+	message_id: nullableId,
+	filename: z.string().min(1).max(1024),
+	content_type: z.string().min(1).max(200),
+	size_bytes: z.number().int().min(0).nullable(),
+	content_sha256: z.string().length(64).nullable(),
+	sent_at: nullableDateTime,
+	hydration_status: z.enum(["failed", "hydrated", "missing"]),
+	hydration_error: z.string().max(200).nullable(),
+	blob_ref: z
+		.object({
+			blob_id: z.string().min(1),
+			mime_type: z.string().min(1),
+			sha256: z.string().min(1),
+			size_bytes: z.number().int().min(0),
+		})
+		.nullable(),
+});
+
 export const SCHEMAS: Record<string, z.ZodTypeAny> = {
 	chats: chatsSchema,
 	messages: messagesSchema,
 	contacts: contactsSchema,
 	groups: groupsSchema,
+	attachments: attachmentsSchema,
 };
 
 export const validateRecord = makeValidateRecord(SCHEMAS);

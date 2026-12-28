@@ -66,10 +66,18 @@ export interface BackupChat {
 	otherId: string | null;
 }
 
-export interface BackupMessage {
-	row: WaMessage;
-	/** The media file, as a path below the phone's WhatsApp folder. */
-	filePath: string | null;
+/** A media file the phone has, or had. */
+export interface BackupMedia {
+	/** The id of its message. */
+	id: string;
+	fromMe: boolean;
+	/** Seconds. */
+	t: number;
+	/** A path below the phone's WhatsApp folder. */
+	filePath: string;
+	mimeType: string | null;
+	name: string | null;
+	size: number | null;
 }
 
 const text = (value: unknown): string | null =>
@@ -260,7 +268,7 @@ export class BackupReader {
 	*messages(
 		chat: BackupChat,
 		left: { system: number; unreadable: number },
-	): Generator<BackupMessage> {
+	): Generator<WaMessage> {
 		const m = (name: string) => this.column("message", name);
 		const media = (name: string, as = name) =>
 			this.column("message_media", name, as);
@@ -274,7 +282,6 @@ export class BackupReader {
 			m("text_data"),
 			m("starred"),
 			m("origin"),
-			media("file_path"),
 			media("mime_type"),
 			media("file_length"),
 			media("file_size"),
@@ -286,7 +293,6 @@ export class BackupReader {
 			this.column("message_location", "longitude"),
 			this.column("message_location", "place_name"),
 			this.column("message_forwarded", "forward_score"),
-			this.column("message_view_once_media", "state", "view_once"),
 		].join(", ");
 		const cards = this.has("message_vcard").has("vcard")
 			? this.db.prepare(
@@ -300,7 +306,6 @@ export class BackupReader {
 					"message_quoted",
 					"message_location",
 					"message_forwarded",
-					"message_view_once_media",
 				]
 					.map((table) => this.join(table))
 					.join(" ")} WHERE message.chat_row_id = ? ORDER BY message._id`,
@@ -311,15 +316,12 @@ export class BackupReader {
 				left.system += 1;
 				continue;
 			}
-			const key = text(row.key_id);
-			const t = seconds(row.timestamp);
-			const group = chat.chat.id.endsWith("@g.us");
-			const fromMe = row.from_me === 1;
-			const sender = this.id(row.sender_jid_row_id);
-			if (key === null || t === null || (group && !fromMe && sender === null)) {
+			const said = this.whoAndWhen(chat, row);
+			if (said === null) {
 				left.unreadable += 1;
 				continue;
 			}
+			const { id, fromMe, group, sender, t } = said;
 			const type =
 				code === 2 && row.origin === VOICE_ORIGIN
 					? "ptt"
@@ -333,29 +335,87 @@ export class BackupReader {
 						)
 					: null;
 			yield {
-				filePath: row.view_once === null ? text(row.file_path) : null,
-				row: {
-					id: `${String(fromMe)}_${chat.chat.id}_${key}${group && !fromMe ? `_${sender ?? ""}` : ""}`,
-					remote: chat.chat.id,
-					from_me: fromMe,
-					author: group ? sender : null,
-					type,
-					body: isText ? written : null,
-					caption: isText ? null : (text(row.media_caption) ?? written),
-					t,
-					quoted_id: text(row.quoted_id),
-					is_forwarded: (number(row.forward_score) ?? 0) > 0,
-					star: row.starred === 1,
-					mimetype: text(row.mime_type),
-					size: number(row.file_length) ?? number(row.file_size),
-					filename: type === "document" ? text(row.media_name) : null,
-					duration: number(row.media_duration),
-					poll_name: type === "poll_creation" ? written : null,
-					lat: number(row.latitude),
-					lng: number(row.longitude),
-					loc: text(row.place_name),
-					vcards,
-				},
+				id,
+				remote: chat.chat.id,
+				from_me: fromMe,
+				author: group ? sender : null,
+				type,
+				body: isText ? written : null,
+				caption: isText ? null : (text(row.media_caption) ?? written),
+				t,
+				quoted_id: text(row.quoted_id),
+				is_forwarded: (number(row.forward_score) ?? 0) > 0,
+				star: row.starred === 1,
+				mimetype: text(row.mime_type),
+				size: number(row.file_length) ?? number(row.file_size),
+				filename: type === "document" ? text(row.media_name) : null,
+				duration: number(row.media_duration),
+				poll_name: type === "poll_creation" ? written : null,
+				lat: number(row.latitude),
+				lng: number(row.longitude),
+				loc: text(row.place_name),
+				vcards,
+			};
+		}
+	}
+
+	/** A message's id as the browser writes it, or null when it cannot be told. */
+	private whoAndWhen(chat: BackupChat, row: Row) {
+		const key = text(row.key_id);
+		const t = seconds(row.timestamp);
+		const group = chat.chat.id.endsWith("@g.us");
+		const fromMe = row.from_me === 1;
+		const sender = this.id(row.sender_jid_row_id);
+		if (key === null || t === null || (group && !fromMe && sender === null))
+			return null;
+		const author = group && !fromMe ? `_${sender ?? ""}` : "";
+		return {
+			id: `${String(fromMe)}_${chat.chat.id}_${key}${author}`,
+			fromMe,
+			group,
+			sender,
+			t,
+		};
+	}
+
+	/**
+	 * The chat's files that were on the phone. One that could be seen only once
+	 * is left alone, and one that was never downloaded has no path.
+	 */
+	*media(chat: BackupChat): Generator<BackupMedia> {
+		if (!this.has("message_media").has("file_path")) return;
+		const viewOnce = this.has("message_view_once_media").has("message_row_id")
+			? "AND message._id NOT IN (SELECT message_row_id FROM message_view_once_media)"
+			: "";
+		const select = [
+			"message.key_id AS key_id",
+			"message.timestamp AS timestamp",
+			this.column("message", "from_me"),
+			this.column("message", "sender_jid_row_id"),
+			...[
+				"file_path",
+				"mime_type",
+				"media_name",
+				"file_length",
+				"file_size",
+			].map((name) => this.column("message_media", name)),
+		].join(", ");
+		for (const row of this.db
+			.prepare(
+				`SELECT ${select} FROM message JOIN message_media ON message_media.message_row_id = message._id WHERE message.chat_row_id = ? AND message_media.file_path IS NOT NULL ${viewOnce}`,
+			)
+			.iterate(chat.rowId) as Iterable<Row>) {
+			const said = this.whoAndWhen(chat, row);
+			const filePath = text(row.file_path);
+			if (said === null || filePath === null) continue;
+			yield {
+				id: said.id,
+				fromMe: said.fromMe,
+				t: said.t,
+				filePath,
+				mimeType: text(row.mime_type),
+				name: text(row.media_name),
+				size: number(row.file_length) ?? number(row.file_size),
 			};
 		}
 	}

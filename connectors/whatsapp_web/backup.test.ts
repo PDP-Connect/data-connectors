@@ -4,18 +4,28 @@
 /** The encrypted backup, opened and read. Every key, chat and message is invented. */
 
 import assert from "node:assert/strict";
-import { createCipheriv, createHmac } from "node:crypto";
+import { createCipheriv, createHash, createHmac } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
+import {
+	mkdir,
+	mkdtemp,
+	readdir,
+	rm,
+	symlink,
+	utimes,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import vm from "node:vm";
 import { deflateSync } from "node:zlib";
+import { ReferenceBlobUploadFailure } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { BackupImport, findBackup } from "./backup-import.ts";
-import { type BackupMark, messageKey } from "./backup-mark.ts";
+import { type BackupMark, type MediaMark, messageKey } from "./backup-mark.ts";
+import { findMediaFolder, sendMedia, type Upload } from "./backup-media.ts";
 import { type BackupError, openBackup } from "./backup-open.ts";
 import {
 	BackupReader,
@@ -140,8 +150,9 @@ function readAll(file: string, form: PersonForm) {
 		const { chats, unreadable } = reader.chats();
 		const left = { system: 0, unreadable: 0 };
 		const messages = chats.flatMap((chat) => [...reader.messages(chat, left)]);
+		const media = chats.flatMap((chat) => [...reader.media(chat)]);
 		const tally = new TextTally();
-		const records = messages.map(({ row }) => {
+		const records = messages.map((row) => {
 			const { record } = buildMessage(row, tally, row.remote, {
 				kind: row.remote.endsWith("@g.us") ? "group" : "user",
 			});
@@ -152,7 +163,7 @@ function readAll(file: string, form: PersonForm) {
 			chats,
 			unreadable,
 			left,
-			messages,
+			media,
 			records,
 			groups: reader.groups(chats),
 		};
@@ -235,7 +246,7 @@ test("messages carry the browser's ids, kinds, times and authors", () => {
 test("a file is named only for media that may be read again", () => {
 	const r = readAll(database("files.db"), "phone");
 	assert.deepEqual(
-		r.messages.map((m) => m.filePath).filter((p) => p !== null),
+		r.media.map((m) => m.filePath),
 		[
 			"Media/WhatsApp Images/IMG-1.jpg",
 			"Media/WhatsApp Voice Notes/PTT-1.opus",
@@ -352,6 +363,7 @@ async function sync(
 	requested = ["chats", "messages", "groups"],
 	limits: Record<string, unknown> = {},
 	mayFail = false,
+	upload?: Upload,
 ) {
 	let failed: string | null = null;
 	const progress: string[] = [];
@@ -365,6 +377,7 @@ async function sync(
 				progress.push(message);
 			},
 			backup,
+			...(upload ? { upload } : {}),
 			state,
 		},
 		stores,
@@ -386,6 +399,12 @@ async function sync(
 		failed: failed as string | null,
 		gaps: of("DETAIL_GAP"),
 		coverage: of("DETAIL_COVERAGE")[0],
+		skips: of("SKIP_RESULT"),
+		coverageOf: (stream: string) =>
+			of("DETAIL_COVERAGE").find((m) => m.stream === stream),
+		place: of("STATE").find((m) => m.stream === "attachments")?.cursor as
+			| MediaMark
+			| undefined,
 		cursor: of("STATE").find((m) => m.stream === "chats")?.cursor as {
 			backup?: BackupMark;
 		},
@@ -767,4 +786,284 @@ test("an opened backup leaves no readable copy for a killed run to leave behind"
 	} finally {
 		await opened.close();
 	}
+});
+
+// ─── photos, videos and files ────────────────────────────────────────────
+
+const ALL = ["chats", "messages", "groups", "attachments"];
+const IMAGE = "Media/WhatsApp Images/IMG-1.jpg";
+const VOICE = "Media/WhatsApp Voice Notes/PTT-1.opus";
+const DOCUMENT = "Media/WhatsApp Documents/x.pdf";
+
+/** The phone's folder: the backup, and these files below Media. */
+async function phoneFolder(name: string, files: string[], sql = "") {
+	const backup = await givenBackup(name, sql);
+	const folder = path.dirname(backup);
+	await mkdir(path.join(folder, "Media"), { recursive: true });
+	const put = async (file: string) => {
+		await mkdir(path.dirname(path.join(folder, file)), { recursive: true });
+		await writeFile(path.join(folder, file), `invented ${file}`);
+	};
+	for (const file of files) await put(file);
+	return { backup, folder, put };
+}
+
+/** A host that keeps what it is given, and refuses what `refuse` names. */
+function store(refuse: (id: string) => boolean = () => false) {
+	const kept: Array<[string, string, string]> = [];
+	const upload: Upload = async ({ id, filePath, mimeType }) => {
+		if (refuse(id)) throw new ReferenceBlobUploadFailure("http_5xx", "refused");
+		const content = readFileSync(filePath);
+		kept.push([id, content.toString(), mimeType]);
+		const sha256 = createHash("sha256").update(content).digest("hex");
+		return {
+			blob_id: `blob-${sha256.slice(0, 8)}`,
+			mime_type: mimeType,
+			sha256,
+			size_bytes: content.length,
+		};
+	};
+	return { kept, upload };
+}
+
+const withPlace = (r: { cursor: unknown; place: unknown }) => ({
+	chats: r.cursor,
+	attachments: r.place,
+});
+/** Opens the backup as a run that asks for files does. */
+const openWithMedia = (
+	file: string,
+	mark: BackupMark | null = null,
+	media: MediaMark | null = null,
+) => BackupImport.open(file, KEY, mark, true, media?.fingerprint ?? null);
+
+test("files of the backup are stored once, each with its message", async () => {
+	const phone = await phoneFolder("media", [IMAGE, VOICE, DOCUMENT]);
+	const host = store();
+	const { stores } = browser(1_700_000_003);
+	const run = async (state: Record<string, unknown>, given = true) =>
+		sync(
+			stores,
+			given
+				? await openWithMedia(
+						phone.backup,
+						(state.chats as { backup?: BackupMark })?.backup ?? null,
+						(state.attachments as MediaMark) ?? null,
+					)
+				: null,
+			state,
+			ALL,
+			{},
+			false,
+			host.upload,
+		);
+	const first = await run({});
+	const files = first.records("attachments");
+	assert.deepEqual(
+		files.map((f) => [f.id, f.message_id, f.filename, f.content_type]),
+		[
+			[
+				`true_${LID_CHAT}_BBB`,
+				`true_${LID_CHAT}_BBB`,
+				"IMG-1.jpg",
+				"image/jpeg",
+			],
+			// The browser has this message too, and its copy is the one stored.
+			[
+				`false_${LID_CHAT}_CCC`,
+				`false_${LID_CHAT}_CCC`,
+				"PTT-1.opus",
+				"audio/ogg",
+			],
+			["true_120@g.us_EEE", "true_120@g.us_EEE", "x.pdf", "application/pdf"],
+		],
+	);
+	const ids = new Set(first.records("messages").map((m) => m.id));
+	assert.ok(files.every((f) => ids.has(f.message_id as string)));
+	assert.ok(files.every((f) => f.hydration_status === "hydrated"));
+	assert.deepEqual(
+		host.kept.map(([, content]) => content),
+		[IMAGE, VOICE, DOCUMENT].map((file) => `invented ${file}`),
+	);
+	assert.equal(first.coverageOf("attachments")?.covered, 3);
+	assert.match(first.progress.join("\n"), /Adding 3 photos, videos and files/u);
+
+	// The same backup again: nothing is opened; without one nothing is missing.
+	assert.equal(
+		await openWithMedia(phone.backup, first.cursor.backup, first.place),
+		null,
+	);
+	const later = await run(withPlace(first));
+	assert.deepEqual(later.records("attachments"), []);
+	assert.deepEqual(later.skips, []);
+	assert.equal(later.coverageOf("attachments")?.considered, 0);
+	assert.equal(later.place, undefined, "the place stays as it is");
+});
+
+test("files asked for later come without sending the messages again", async () => {
+	const phone = await phoneFolder("media-later", [IMAGE, VOICE, DOCUMENT]);
+	const world = browserOf({ [LID_CHAT]: { keys: [["CCC", false]] } });
+	const first = await sync(
+		world,
+		await BackupImport.open(phone.backup, KEY, null),
+	);
+	assert.ok(first.records("messages").length > 1);
+	const r = await sync(
+		world,
+		await openWithMedia(phone.backup, first.cursor.backup),
+		{ chats: first.cursor },
+		ALL,
+		{},
+		false,
+		store().upload,
+	);
+	assert.equal(r.records("messages").length, 1, "only the browser's own");
+	assert.equal(r.records("chats").length, 1);
+	assert.equal(r.records("attachments").length, 3);
+	assert.deepEqual(r.cursor.backup, first.cursor.backup);
+});
+
+test("without a backup or its Media folder the files wait, and nothing else does", async () => {
+	const world = browserOf({ [LID_CHAT]: { keys: [["CCC", false]] } });
+	const none = await sync(world, null, {}, ALL);
+	assert.deepEqual(
+		none.skips.map((s) => [s.stream, s.reason]),
+		[["attachments", "backup_deferred"]],
+	);
+	assert.ok(none.cursor);
+	const bare = await givenBackup("bare");
+	const r = await sync(world, await openWithMedia(bare), {}, ALL);
+	assert.deepEqual(
+		r.skips.map((s) => s.reason),
+		["media_folder_deferred"],
+	);
+	assert.ok(r.records("messages").length > 1);
+	// With the folder there, the same backup is opened for its files.
+	await mkdir(path.join(path.dirname(bare), "Media"));
+	const again = await openWithMedia(bare, r.cursor.backup, r.place);
+	assert.equal(again?.messagesTaken, true);
+	await again?.close();
+});
+
+test("a file is only read from inside the given folder", async () => {
+	const phone = await phoneFolder(
+		"escape",
+		[],
+		`UPDATE message_media SET file_path = 'Media/../../outside.txt' WHERE message_row_id = 2;
+		UPDATE message_media SET file_path = '${path.join(dir, "outside.txt")}' WHERE message_row_id = 3;
+		UPDATE message_media SET file_path = 'Media/link.txt' WHERE message_row_id = 6;`,
+	);
+	await writeFile(path.join(dir, "outside.txt"), "not theirs to read");
+	await symlink(
+		path.join(dir, "outside.txt"),
+		path.join(phone.folder, "Media", "link.txt"),
+	);
+	const host = store();
+	const r = await sync(
+		browserOf({ [LID_CHAT]: { keys: [["CCC", false]] } }),
+		await openWithMedia(phone.backup),
+		{},
+		ALL,
+		{},
+		false,
+		host.upload,
+	);
+	assert.deepEqual(host.kept, []);
+	assert.deepEqual(
+		r.records("attachments").map((f) => f.hydration_status),
+		["missing", "missing", "missing"],
+	);
+});
+
+test("a stopped or refused file comes with a later run, a missing one with a later backup", async () => {
+	const phone = await phoneFolder("owed", [IMAGE, DOCUMENT]);
+	const folder = await findMediaFolder(phone.backup);
+	assert.ok(folder);
+	const pass = async (
+		prior: MediaMark | null,
+		upload: Upload,
+		timeLimitMs = 1_000,
+		now: () => number = () => 0,
+	) => {
+		const backup = await openWithMedia(phone.backup);
+		assert.ok(backup);
+		backup.matchChats(new Set());
+		const sent: string[] = [];
+		try {
+			const outcome = await sendMedia({
+				backup,
+				folder,
+				prior,
+				upload,
+				emitRecord: async (f) => {
+					sent.push(`${String(f.hydration_status)} ${String(f.filename)}`);
+				},
+				progress: async () => undefined,
+				timeLimitMs,
+				now,
+			});
+			return { ...outcome, sent };
+		} finally {
+			await backup.close();
+		}
+	};
+	// The clock runs out after the first file.
+	let clock = 0;
+	const stopped = await pass(null, store().upload, 2_500, () => {
+		clock += 1_000;
+		return clock;
+	});
+	assert.equal(stopped.timeIsUp, true);
+	assert.equal(stopped.mark.fingerprint, null, "the backup is opened again");
+	assert.deepEqual(stopped.sent, ["hydrated IMG-1.jpg"]);
+
+	const refused = await pass(
+		stopped.mark,
+		store((id) => id.endsWith("_EEE")).upload,
+	);
+	assert.deepEqual(refused.sent.slice(-2), [
+		"missing PTT-1.opus",
+		"failed x.pdf",
+	]);
+	assert.equal(refused.mark.fingerprint, null);
+	assert.equal(refused.mark.owed.length, 2);
+
+	const taken = await pass(refused.mark, store().upload);
+	assert.ok(taken.sent.includes("hydrated x.pdf"));
+	assert.ok(!taken.sent.includes("missing PTT-1.opus"), "named once");
+	assert.ok(taken.mark.fingerprint);
+	assert.equal(taken.mark.owed.length, 1);
+
+	await phone.put(VOICE);
+	const found = await pass(taken.mark, store().upload);
+	assert.ok(found.sent.includes("hydrated PTT-1.opus"));
+	assert.deepEqual(found.mark.owed, []);
+});
+
+test("a host that takes no files now is not asked for every one", async () => {
+	const more = Array.from(
+		{ length: 9 },
+		(_, i) =>
+			`INSERT INTO message VALUES (${100 + i},1,0,'P${i}',NULL,${1_700_000_020_000 + i * 1_000},1,NULL,0,0); INSERT INTO message_media VALUES (${100 + i},'${IMAGE}','image/jpeg',1,NULL,NULL,NULL);`,
+	).join("\n");
+	const phone = await phoneFolder("refusing", [IMAGE], more);
+	let asked = 0;
+	const r = await sync(
+		browserOf({ [LID_CHAT]: { keys: [["CCC", false]] } }),
+		await openWithMedia(phone.backup),
+		{},
+		ALL,
+		{},
+		false,
+		store(() => {
+			asked += 1;
+			return true;
+		}).upload,
+	);
+	assert.equal(asked, 5);
+	assert.deepEqual(r.skips, []);
+	assert.equal(r.coverageOf("attachments"), undefined, "not called complete");
+	assert.match(r.progress.at(-1) ?? "", /5 could not be stored/u);
+	assert.equal(r.place?.fingerprint, null);
+	assert.equal(r.place?.owed.length, 6, "and the missing voice message");
 });

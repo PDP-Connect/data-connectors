@@ -429,6 +429,7 @@ export const CONSENT_TIME_FIELDS: Readonly<
 		messages: { field: "sent_at", format: "date-time" },
 	},
 	whatsapp_web: {
+		attachments: { field: "sent_at", format: "date-time" },
 		chats: { field: "last_activity_at", format: "date-time" },
 		contacts: null,
 		groups: null,
