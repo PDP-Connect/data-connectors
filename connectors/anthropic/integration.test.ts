@@ -5360,8 +5360,33 @@ for (const mode of ["buffered", "streaming", "manifest"] as const) {
 		assert.equal(run.proofFor("project_documents").length, 0);
 		assertSelfMapped(run, "conversations", 1);
 	});
-	test(`full completion ${mode}: documents never prove without their parent stream`, async () => {
+	test(`full completion ${mode}: documents prove their whole boundary with projects left out`, async () => {
 		const run = await runFullCompletion(mode, {
+			streams: ["project_documents"],
+		});
+		assertSelfMapped(run, "project_documents", 2);
+		assert.equal(run.proofs.length, 1);
+		assert.equal(run.recordsOf("projects").length, 0);
+	});
+	for (const [label, damaged] of [
+		["without an id", { uuid: undefined }],
+		["without a document list", { docs: undefined, archived_at: null }],
+		["that its own schema refuses", { uuid: "p".repeat(129) }],
+	] as const) {
+		test(`full completion ${mode}: documents alone give no proof over one project ${label}`, async () => {
+			const run = await runFullCompletion(mode, {
+				projects: [
+					FULL_PROJECT,
+					{ ...FULL_PROJECT, uuid: "p-2", docs: [], ...damaged },
+				],
+				streams: ["project_documents"],
+			});
+			assert.equal(run.proofs.length, 0);
+		});
+	}
+	test(`full completion ${mode}: documents alone give no proof over a repeated project`, async () => {
+		const run = await runFullCompletion(mode, {
+			projects: [FULL_PROJECT, { ...FULL_PROJECT, docs: [] }],
 			streams: ["project_documents"],
 		});
 		assert.equal(run.proofs.length, 0);
@@ -5407,6 +5432,14 @@ test("full completion manifest: an explicit empty projects part proves empty pro
 	});
 	assertSelfMapped(run, "projects", 0);
 	assertSelfMapped(run, "project_documents", 0);
+});
+
+test("full completion manifest: documents alone are not proven empty by an absent projects part", async () => {
+	const run = await runFullCompletion("manifest", {
+		projects: [],
+		streams: ["project_documents"],
+	});
+	assert.equal(run.proofs.length, 0);
 });
 
 test("full completion manifest: absent projects part is not a proven empty", async () => {

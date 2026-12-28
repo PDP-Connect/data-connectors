@@ -2744,18 +2744,27 @@ export async function collectAnthropic({
 			conversationsExact &&
 			!skipped.has(CONVERSATIONS_STREAM) &&
 			sameIds(rawCoverageConversationIds, deliveredConversationIds);
-		const projectsProven =
+		// The export's project list is whole. Documents need that much of it
+		// even when `projects` is left out: then only the sending is missing, so
+		// each record must still pass the check that sending would make.
+		const projectListWhole =
 			!others.any &&
-			wantsProjects &&
-			unrestrictedStream(PROJECTS_STREAM) &&
 			!ambiguousClassification &&
 			projectsExact &&
-			!skipped.has(PROJECTS_STREAM) &&
 			(rawProjectIds.size > 0 || projectsExplicitEmpty) &&
+			(wantsProjects ||
+				parsed.projects.every(
+					(project) => validateRecord(PROJECTS_STREAM, project).ok,
+				));
+		const projectsProven =
+			projectListWhole &&
+			wantsProjects &&
+			unrestrictedStream(PROJECTS_STREAM) &&
+			!skipped.has(PROJECTS_STREAM) &&
 			sameIds(rawProjectIds, deliveredProjectIds);
 		const documentsProven =
 			wantsDocuments &&
-			projectsProven &&
+			(wantsProjects ? projectsProven : projectListWhole) &&
 			unrestrictedStream(PROJECT_DOCUMENTS_STREAM) &&
 			documentsExact &&
 			!skipped.has(PROJECT_DOCUMENTS_STREAM) &&
