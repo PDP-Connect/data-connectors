@@ -439,6 +439,19 @@ export async function validateGoogleMapsTimelineArtifactFromFile(
 		if (err instanceof GoogleMapsUnsupportedShapeError) {
 			return unsupportedResult(options.fileSha256);
 		}
+		// A locally unreadable file is not evidence that its export format is
+		// wrong. Keep the existing validation status and offer a local retry.
+		if (
+			err instanceof Error &&
+			"code" in err &&
+			typeof err.code === "string" &&
+			["ENOENT", "ENOTDIR", "EISDIR", "EIO", "EMFILE", "ENFILE", "EBADF", "EACCES", "EPERM"].includes(err.code)
+		) {
+			return unsupportedResult(
+				options.fileSha256,
+				"The Timeline file could not be read on this computer. Check that the file is available, then try again.",
+			);
+		}
 		return unsupportedResult(options.fileSha256);
 	}
 
