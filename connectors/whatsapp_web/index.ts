@@ -70,6 +70,7 @@ import {
 	canRequestHistory,
 	chatKind,
 	END_OF_HISTORY_TRANSFER_NAMES,
+	historyIsWhole,
 	historyRemainsOnPhone,
 	needsHistoryRequest,
 	parseChatsPage,
@@ -135,6 +136,12 @@ export interface CollectionTimings {
 	/** Every this many initial-sync reads, one progress message. */
 	initialSyncProgressEvery?: number;
 	/**
+	 * Reads, initialSyncMs apart, while the phone sends its first history: how
+	 * many in a row may show no new part, and how many in all.
+	 */
+	firstHistoryStallReads?: number;
+	firstHistoryReads?: number;
+	/**
 	 * Reads of the page while it boots again after reloading mid-run, before
 	 * the interrupted read is retried. Unset means the store wait's own
 	 * attempts and interval.
@@ -152,7 +159,16 @@ export const DEFAULT_TIMINGS: CollectionTimings = {
 	initialSyncAttempts: 100,
 	initialSyncMs: 3_000,
 	initialSyncProgressEvery: 10,
+	// WhatsApp itself calls the transfer paused after two minutes without a
+	// part, so five minutes without one is a phone that is not sending. Two
+	// hours in all stays well inside what a host gives one run.
+	firstHistoryStallReads: 100,
+	firstHistoryReads: 2_400,
 };
+
+/** The progress line shown while the phone sends its first history. */
+export const FIRST_HISTORY_MESSAGE =
+	"Your phone is still sending your messages to WhatsApp. Keep WhatsApp open on your phone";
 
 /** The progress line shown while a freshly linked client syncs. */
 export const INITIAL_SYNC_MESSAGE =
@@ -526,6 +542,8 @@ export async function sendHistorySyncOnDemand(
 		// else means the request is not sent and the chat is gapped.
 		let gate;
 		try { gate = window.require("WAWebSyncGatingUtils").isHistorySyncOnDemandEnabled(); } catch { return { sent: false, reason: "history_sync_on_demand_gate_unverified" }; }
+		// Off is also what the app says until the phone has sent its feature list.
+		if (gate === false) { try { if (window.require("WAWebPrimaryFeaturesModel").PrimaryFeatures.hasReceivedFeatures() === false) return { sent: false, reason: "history_sync_on_demand_not_announced" }; } catch {} }
 		if (gate !== true) return { sent: false, reason: gate === false ? "history_sync_on_demand_disabled" : "history_sync_on_demand_gate_unverified" };
 		const sendPeerDataOperationRequest = window.require("WAWebSendNonMessageDataRequest").sendPeerDataOperationRequest;
 		const HISTORY_SYNC_ON_DEMAND = window.require("WAWebProtobufsE2E.pb").Message$PeerDataOperationRequestType.HISTORY_SYNC_ON_DEMAND;
@@ -566,7 +584,20 @@ export const SYNC_SCRIPT = `
 	try { mode = streamModel && streamModel.Stream && typeof streamModel.Stream.mode === "string" ? streamModel.Stream.mode : null; } catch { mode = null; }
 	let resume = null;
 	try { const h = offline && offline.OfflineMessageHandler; resume = h && typeof h.isResumeComplete === "function" ? h.isResumeComplete() === true : null; } catch { resume = null; }
-	return { mode: mode, resume_complete: resume };
+	// The first history: the phone sends it in parts after it links a browser,
+	// long after the client runs normally. WhatsApp notes here when the last
+	// part was stored; its progress bar reads the same place.
+	let history = null;
+	let mark = null;
+	try {
+		const prefs = mod("WAWebUserPrefsHistorySync");
+		const status = prefs.getHistorySyncStatus();
+		if (status == null) history = "not_started";
+		else if (typeof status.then !== "function") history = status.recentCompleted === true || status.fullCompleted === true ? "done" : "arriving";
+		const part = (name) => { try { return prefs[name]() ?? null; } catch { return null; } };
+		mark = JSON.stringify([part("getLastHistorySyncedChunk"), part("getRecentSyncSingleChunkStatus"), part("getHistorySyncTotalProcessedMessageCount")]).slice(0, 2000);
+	} catch { history = null; }
+	return { mode: mode, resume_complete: resume, history: history, history_mark: mark };
 })()
 `;
 
@@ -734,7 +765,7 @@ function reloadOutcome(error: unknown): ReloadOutcome {
 }
 
 /**
- * The app's history-sync-on-demand switch, read once at run start for the
+ * The app's history-sync-on-demand switch, read once at run end for the
  * run log: true, false, or "unverified" when it can not be read.
  */
 export const HISTORY_GATE_SCRIPT = `
@@ -1403,6 +1434,51 @@ async function waitForInitialSync(
 }
 
 /**
+ * Waits while the phone sends its first history, which arrives in parts for
+ * minutes after a browser was linked and goes on in a later run. It waits as
+ * long as parts keep coming. Returns false when the phone stopped sending
+ * before the end: the run then reads what arrived and says what is missing.
+ * A client that does not say (null) is not waited for. "not_started" is
+ * waited for only right after linking: a browser linked long ago may have no
+ * note at all.
+ */
+async function waitForFirstHistory(
+	stores: WhatsAppWebStores,
+	timings: CollectionTimings,
+	freshLink: boolean,
+	progress: ((message: string) => Promise<void>) | undefined,
+): Promise<boolean> {
+	const waitMs = timings.initialSyncMs ?? DEFAULT_TIMINGS.initialSyncMs ?? 0;
+	const stallReads =
+		timings.firstHistoryStallReads ??
+		DEFAULT_TIMINGS.firstHistoryStallReads ??
+		0;
+	const reads =
+		timings.firstHistoryReads ?? DEFAULT_TIMINGS.firstHistoryReads ?? 0;
+	const every = Math.max(
+		1,
+		timings.initialSyncProgressEvery ??
+			DEFAULT_TIMINGS.initialSyncProgressEvery ??
+			1,
+	);
+	let mark: string | null | undefined;
+	let still = 0;
+	for (let i = 0; i <= reads; i++) {
+		if (i > 0) await wait(waitMs);
+		const sync = await readSync(stores);
+		const arriving =
+			sync.history === "arriving" ||
+			(sync.history === "not_started" && freshLink);
+		if (!arriving) return true;
+		still = i > 0 && sync.history_mark === mark ? still + 1 : 0;
+		mark = sync.history_mark;
+		if (still >= stallReads) return false;
+		if (i % every === 0) await progress?.(FIRST_HISTORY_MESSAGE);
+	}
+	return false;
+}
+
+/**
  * The chat list is the page's own collection, still filling while the app
  * boots and catches up. It is taken as the inventory's end only when the
  * client itself says it has caught up (stream mode MAIN and its offline
@@ -1486,6 +1562,9 @@ function historyGapText(history: HistoryOutcome): string {
 	if (history.notSent === "history_sync_on_demand_disabled") {
 		return "WhatsApp Web has on-demand history turned off for this client, so the phone was not asked for older messages; a retry will not fetch them while it stays off";
 	}
+	if (history.notSent === "history_sync_on_demand_not_announced") {
+		return "the phone has not told WhatsApp Web yet whether it can send older messages, so it was not asked; the next run asks again";
+	}
 	if (history.notSent === PHONE_NOT_ANSWERING) {
 		return "the phone did not answer the requests for other chats, so it was not asked for this one; the next run asks again";
 	}
@@ -1501,6 +1580,7 @@ function historyGapText(history: HistoryOutcome): string {
 const HISTORY_REASONS = new Set([
 	"history_sync_on_demand_gate_unverified",
 	"history_sync_on_demand_disabled",
+	"history_sync_on_demand_not_announced",
 	"history_sync_on_demand_send_failed",
 	"page_reloaded_unconfirmed",
 ]);
@@ -1627,6 +1707,16 @@ export async function collectWith(
 	if (ctx.freshLink === true) {
 		await waitForInitialSync(stores, timings, ctx.progress);
 	}
+	const firstHistoryArrived =
+		!want.has(MESSAGES) ||
+		(await waitForFirstHistory(
+			stores,
+			timings,
+			ctx.freshLink === true,
+			ctx.progress,
+		));
+	if (!firstHistoryArrived)
+		connectorDiagnostic("whatsapp_web", "first_history_incomplete");
 	const chats = await settleChatList(stores, timings);
 	if (chats.length === 0) {
 		throw createConnectorFailure(
@@ -1723,7 +1813,10 @@ export async function collectWith(
 		// The phone is not asked for history that is older than the window
 		// (the chat's own last activity is), nor while only searching other
 		// chats for requested ids not found where they point.
-		const askPhone = options.askPhone && !olderThanWindow(item.lastActivityMs);
+		const inWindow = !olderThanWindow(item.lastActivityMs);
+		// Nor while the phone still sends its first history: WhatsApp offers
+		// older messages only after that.
+		const askPhone = options.askPhone && inWindow && firstHistoryArrived;
 		let history: HistoryOutcome = {
 			state: item.history_state,
 			requested: false,
@@ -1774,6 +1867,19 @@ export async function collectWith(
 			outcomes.set(item.id, "window");
 			return;
 		}
+		if (
+			walk.gap === null &&
+			!firstHistoryArrived &&
+			inWindow &&
+			!historyIsWhole(history.state)
+		) {
+			walk.gap = {
+				reason: "temporary_unavailable",
+				class: "first_history_incomplete",
+				message:
+					"the phone had not sent all of its first history when this run read the chat; open WhatsApp on the phone, and a later run reads the rest",
+			};
+		}
 		const remains = walk.gap === null && historyRemainsOnPhone(history.state);
 		if (remains && !askPhone) {
 			// The local store was read to its end and the remainder on the
@@ -1788,7 +1894,10 @@ export async function collectWith(
 			(remains
 				? {
 						reason: "retry_exhausted" as const,
-						class: "history_remains_on_phone",
+						class:
+							history.notSent === "history_sync_on_demand_disabled"
+								? "history_not_offered"
+								: "history_remains_on_phone",
 						message: `history state ${String(history.state)}; ${historyGapText(history)}. To get all of this chat's messages now, export the chat on your phone and import it with WhatsApp (chat export).`,
 					}
 				: null);
@@ -2435,10 +2544,6 @@ export async function collect(
 	);
 	const account = await readOwnAccount(main).catch(() => NO_ACCOUNT);
 	const { version } = await readPageContext(main);
-	// Run log only: whether this client may ask the phone for older history.
-	connectorDiagnostic("whatsapp_web", "history_on_demand", {
-		enabled: await readHistoryGate(main),
-	});
 	const stores = new ReloadAwareStore(
 		new WhatsAppWebStore(main),
 		main,
@@ -2474,6 +2579,11 @@ export async function collect(
 			timings,
 		);
 	} finally {
+		// Run log only: whether this client may ask the phone for older history.
+		// Read at the end: a phone that was just linked says so some time later.
+		connectorDiagnostic("whatsapp_web", "history_on_demand", {
+			enabled: await readHistoryGate(main),
+		});
 		// Diagnostics about replaced text live on stderr, never on stdout.
 		for (const [stream, count] of tally.byStream) {
 			if (count > 0) {

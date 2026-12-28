@@ -425,7 +425,7 @@ test("a reload onto the open-in-another-window screen ends the run with its own 
 	);
 });
 
-test("the history switch is read once at run start, and a chat gapped because it is off says so", async () => {
+test("the history switch is read once, and a chat gapped because it is off says so", async () => {
 	const world = fakeWorld({
 		historyState: STATE_0,
 		historyGate: false,
@@ -440,7 +440,7 @@ test("the history switch is read once at run start, and a chat gapped because it
 		['[whatsapp_web-diagnostic] history_on_demand {"enabled":false}'],
 	);
 	const lastError = asObject(gapsOf(result.harness)[0]?.last_error);
-	assert.equal(lastError.class, "history_remains_on_phone");
+	assert.equal(lastError.class, "history_not_offered");
 	assert.match(
 		String(lastError.message),
 		/WhatsApp Web has on-demand history turned off for this client/,

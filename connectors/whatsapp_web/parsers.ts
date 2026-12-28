@@ -221,6 +221,11 @@ export function historyRemainsOnPhone(historyState: string | null): boolean {
 	return historyOutOfReach(historyState) || needsHistoryRequest(historyState);
 }
 
+/** True when the chat itself says that nothing of it is left on the phone. */
+export function historyIsWhole(historyState: string | null): boolean {
+	return historyState === "COMPLETE_AND_NO_MORE_MESSAGE_REMAIN_ON_PRIMARY";
+}
+
 /** One chat record. */
 export function buildChat(
 	chat: WaChat,
@@ -710,6 +715,13 @@ export function parseHistoryAck(raw: unknown): {
 export interface SyncState {
 	mode: string | null;
 	resume_complete: boolean | null;
+	/**
+	 * The first history the phone sends after it links this browser; null when
+	 * the client does not say.
+	 */
+	history?: "not_started" | "arriving" | "done" | null | undefined;
+	/** Changes with every part of it that arrives. */
+	history_mark?: string | null | undefined;
 }
 
 export function parseSyncState(raw: unknown): SyncState | null {
@@ -717,6 +729,11 @@ export function parseSyncState(raw: unknown): SyncState | null {
 		.object({
 			mode: z.string().max(100).nullable(),
 			resume_complete: z.boolean().nullable(),
+			history: z
+				.enum(["not_started", "arriving", "done"])
+				.nullable()
+				.optional(),
+			history_mark: z.string().max(2000).nullable().optional(),
 		})
 		.safeParse(raw);
 	return parsed.success ? parsed.data : null;
