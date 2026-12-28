@@ -120,6 +120,7 @@ import {
 } from "./parsers.ts";
 import {
 	GmailProgressLedger,
+	type GmailProgressState,
 	LEDGER_STREAMS,
 	type LedgerCommit,
 	type LedgerStream,
@@ -2219,6 +2220,10 @@ interface AllMailSession {
 	existsTotal: number;
 	fullResync: boolean;
 	highestModseqCursor: number | string | null;
+	/** `messages_modseq` and `threads_modseq` of the saved place. */
+	keptModseq?: KeptModseq;
+	/** The counter saved in the conversations place itself. */
+	threadsPlaceModseq?: number | string | undefined;
 	messagesBackfill: MessagesBackfillCursor;
 	/** See `AllMailCursor.delta_holdback_runs`. Always a non-negative integer —
 	 *  tolerantly parsed, defaulting to 0 for absent/malformed prior state. */
@@ -2342,6 +2347,13 @@ function deriveAllMailSession(
 	const priorMessagesBackfill: MessagesBackfillCursor =
 		messagesState.backfill ?? {};
 	const priorUidvalidity = priorAllMail.uidvalidity;
+	const threadsState = (state.threads ?? {}) as PriorThreadsState;
+	// The server saves this place only with its rows, so it wins over the copy
+	// in the messages place.
+	const threadsPlaceModseq =
+		threadsState.uidvalidity === uidvalidityNum
+			? threadsState.threads_modseq
+			: undefined;
 	// The prior EXISTS is meaningful only in the SAME UID epoch; it is kept for
 	// the inventory disclosure, never as a bound on the current count.
 	const priorExistsTotal =
@@ -2371,6 +2383,15 @@ function deriveAllMailSession(
 					},
 		fullResync: !priorUidvalidity || priorUidvalidity !== uidvalidityNum,
 		highestModseqCursor: bigintToCursor(mailbox.highestModseq),
+		// A renumbered mailbox is read again, so an old counter has no use.
+		keptModseq:
+			priorUidvalidity === uidvalidityNum
+				? {
+						messages: priorAllMail.messages_modseq,
+						threads: threadsPlaceModseq ?? priorAllMail.threads_modseq,
+					}
+				: {},
+		threadsPlaceModseq,
 		priorDeltaHoldbackRuns: parseDeltaHoldbackRuns(
 			priorAllMail.delta_holdback_runs,
 		),
@@ -2379,6 +2400,58 @@ function deriveAllMailSession(
 		uidnext: mailbox.uidNext,
 		uidvalidityNum,
 	};
+}
+
+/** What the conversations place says its rows are current to. */
+function threadsPlace(
+	session: AllMailSession,
+	modseq: number | string | null | undefined,
+): Pick<PriorThreadsState, "threads_modseq" | "uidvalidity"> {
+	return modseq === null || modseq === undefined
+		? {}
+		: { threads_modseq: modseq, uidvalidity: session.uidvalidityNum };
+}
+
+/** The kinds whose rows a change of a label or of read and unread changes. */
+const CHANGE_KINDS = ["messages", "threads"] as const;
+
+type KeptModseq = Partial<
+	Record<(typeof CHANGE_KINDS)[number], number | string | undefined>
+>;
+
+/**
+ * The counters to save beside `highest_modseq`. A kind left out keeps the one
+ * of its last sync, never moved on. A kind asked for keeps it only while a
+ * change since then could be neither applied nor owed. A kind that was never
+ * read has nothing to catch up on.
+ */
+function keptModseqToSave(
+	session: AllMailSession,
+	requested: ReadonlyMap<string, StreamRequest>,
+	read: GmailProgressState["streams"],
+	leftBehind: Record<keyof KeptModseq, boolean>,
+): { messages_modseq?: number | string; threads_modseq?: number | string } {
+	const saved: {
+		messages_modseq?: number | string;
+		threads_modseq?: number | string;
+	} = {};
+	if (session.fullResync) return saved;
+	for (const kind of CHANGE_KINDS) {
+		const kept = session.keptModseq?.[kind];
+		let keep: number | string | null | undefined;
+		// Without a counter from the last sync, no change was looked for. A
+		// conversations place without its own counter cannot prove its rows yet.
+		const unproven =
+			kind === "threads" && session.threadsPlaceModseq === undefined;
+		if (requested.has(kind))
+			keep =
+				unproven || leftBehind[kind] || session.priorModseq == null
+					? (kept ?? (unproven ? session.priorModseq : undefined))
+					: undefined;
+		else keep = kept ?? (read[kind] ? session.priorModseq : undefined);
+		if (keep !== undefined && keep !== null) saved[`${kind}_modseq`] = keep;
+	}
+	return saved;
 }
 
 // ─── Phase A: metadata collection ───────────────────────────────────────
@@ -4849,8 +4922,21 @@ export async function runDeltaPass(
 		return { skippedAnyMessage: false };
 	}
 	const { priorModseq } = session;
-	const priorModseqBig =
-		typeof priorModseq === "bigint" ? priorModseq : BigInt(priorModseq);
+	const newest = BigInt(priorModseq);
+	// A kind that was left out catches up from its own, older counter. The
+	// others are not told of a change they already have.
+	const sinceOf = (kind: keyof KeptModseq): bigint => {
+		const kept = requested.has(kind) ? session.keptModseq?.[kind] : undefined;
+		return kept === undefined ? newest : BigInt(kept);
+	};
+	const messagesSince = sinceOf("messages");
+	const threadsSince = sinceOf("threads");
+	const since = [messagesSince, threadsSince].reduce(
+		(a, b) => (b < a ? b : a),
+		newest,
+	);
+	const newer = (msg: FetchMessageObject, than: bigint) =>
+		msg.modseq === undefined || msg.modseq > than;
 	gmailDiagnostic("flag_label_delta_fetch", {
 		prior_modseq: String(priorModseq),
 	});
@@ -4900,10 +4986,10 @@ export async function runDeltaPass(
 	const deltaMetas: FetchMessageObject[] = [];
 	for await (const msg of client.fetch("1:*", deltaQuery, {
 		uid: true,
-		changedSince: priorModseqBig,
+		changedSince: since,
 	})) {
-		changed(msg);
-		if (!requested.has("messages")) {
+		if (newer(msg, threadsSince)) changed(msg);
+		if (!(requested.has("messages") && newer(msg, messagesSince))) {
 			continue;
 		}
 		if (!String(msg.emailId ?? "")) {
@@ -5233,13 +5319,15 @@ async function refreshThreads(
 async function emitThreadsState(
 	cursor: FingerprintCursor,
 	/** Removed conversations. Forgotten, so that a restored one is sent again. */
-	gone: ReadonlySet<string> = new Set(),
+	gone: ReadonlySet<string>,
+	current: Pick<PriorThreadsState, "threads_modseq" | "uidvalidity">,
 ): Promise<void> {
 	await emit({
 		type: "STATE",
 		stream: "threads",
 		cursor: {
 			fetched_at: nowIso(),
+			...current,
 			thread_fingerprints: Object.fromEntries(
 				Object.entries(cursor.toState()).filter(([id]) => !gone.has(id)),
 			),
@@ -5705,7 +5793,12 @@ export async function runAllMailPasses(
 				failure ? { kind: "failed", failure } : { kind: "covered" },
 			);
 		}
-		await emitThreadsState(threadCursor);
+		// Not moved on before the changes are applied, at the end of the sync.
+		await emitThreadsState(
+			threadCursor,
+			new Set(),
+			threadsPlace(session, session.keptModseq?.threads),
+		);
 	}
 
 	const perMessageDeps: PerMessageDeps = {
@@ -5864,6 +5957,7 @@ export async function runAllMailPasses(
 	// already has every change up to that cursor.
 	let threadChangeSkipped = false;
 	let deletedThreadsDone = threadCursor !== null;
+	let removedThreads: ReadonlySet<string> = new Set();
 	if (threadCursor) {
 		// Mail that moved to Trash or Spam changes its conversation too, and
 		// removes it when nothing is left in All Mail.
@@ -5897,8 +5991,8 @@ export async function runAllMailPasses(
 				threadChangeSkipped = true;
 				ledger.oweChange(uid, "threads", failure);
 			}
-			await emitThreadsState(threadCursor, new Set(left.gone));
 		}
+		removedThreads = new Set(left.gone);
 	}
 
 	await recoverServedMessageGaps(client, deps);
@@ -5943,6 +6037,35 @@ export async function runAllMailPasses(
 				(deltaPassSkippedAnyMessage || threadChangeSkipped) &&
 				!commit.changesOwed,
 		});
+	if (threadCursor) {
+		// A retry is noted in the messages place only. The number must not pass
+		// it, because the server can refuse that place and keep this one. After a
+		// renumbering the held number means nothing.
+		const done =
+			session.fullResync ||
+			(session.priorModseq != null &&
+				!commit.state.debt.some((d) => d.streams.includes("threads")) &&
+				!(threadChangeSkipped && !commit.changesOwed));
+		const current =
+			(done ? nextHighestModseq : undefined) ??
+			session.keptModseq?.threads ??
+			session.priorModseq ??
+			nextHighestModseq;
+		await emitThreadsState(
+			threadCursor,
+			removedThreads,
+			threadsPlace(session, current),
+		);
+	}
+	const keptModseq = keptModseqToSave(
+		session,
+		deps.requested,
+		commit.state.streams,
+		{
+			messages: deltaPassSkippedAnyMessage && !commit.changesOwed,
+			threads: threadChangeSkipped && !commit.changesOwed,
+		},
+	);
 	const deletedMail =
 		deps.deletedMail?.positions(
 			deletedThreadsDone && !(threadChangeSkipped && !commit.changesOwed),
@@ -5957,6 +6080,7 @@ export async function runAllMailPasses(
 				forward_uidnext: commit.compat.forward_uidnext,
 				highest_modseq: nextHighestModseq,
 				delta_holdback_runs: nextHoldbackRuns,
+				...keptModseq,
 				// The mailbox's current EXISTS: an inventory count, not a cursor.
 				exists: session.existsTotal,
 			},

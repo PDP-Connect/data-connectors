@@ -27,6 +27,7 @@ import {
 	runAllMailPasses,
 } from "./index.ts";
 import { decodeBodystructureForAttachments } from "./parsers.ts";
+import { MAX_RETRY_DEBT } from "./progress-ledger.ts";
 import type {
 	AttachmentRecord,
 	EmittedMessage,
@@ -1394,4 +1395,330 @@ test("a conversation growing across a member FETCH batch boundary keeps every me
 	const third = await sync(m, second.state, ["messages", "threads"]);
 	applyOrdinaryThreadRecords(saved, third);
 	expectOrdinaryThreadStore(saved, rows, 1);
+});
+
+// ─── A kind left out, and turned on again ───────────────────────────────
+
+const EVERY_KIND = ["messages", "threads", "message_bodies", "attachments"];
+const without = (kind: string) => EVERY_KIND.filter((name) => name !== kind);
+const savedPlace = (r: RunResult) =>
+	(r.state.messages as { all_mail: Loose }).all_mail;
+const unreadOf = (protocol: EmittedMessage[]) =>
+	records(protocol, "messages").map((x) => [x.key, x.data.is_seen]);
+const keys = (protocol: EmittedMessage[], stream: string) =>
+	records(protocol, stream).map((x) => x.key);
+/** Gmail counts every change of a label or of read and unread. */
+const read = (row: Row, modseq: bigint) => {
+	row.flags = new Set(["\\Seen"]);
+	row.modseq = modseq;
+};
+
+/** Three messages, the first with a file, synced once with every kind. */
+async function copied() {
+	const rows = [
+		message(
+			1,
+			{
+				bodyStructure: multipart("mixed", [
+					plain("1"),
+					file("2", "application/pdf", "a.pdf"),
+				]),
+			},
+			{ "1": "hello" },
+		),
+		message(2),
+		message(3),
+	];
+	const m = mailbox(rows);
+	const first = await withBlobStore(() => sync(m, {}, EVERY_KIND));
+	const run = (state: Loose, names: string[]) =>
+		withBlobStore(() => sync(m, state, names));
+	return { rows: rows as [Row, Row, Row], m, first, run };
+}
+
+test("changes made while messages were off arrive, and only messages are read again", async () => {
+	const { rows, m, first, run } = await copied();
+	const counter = savedPlace(first).highest_modseq;
+	read(rows[0], 2n);
+	const offOnce = await run(first.state, without("messages"));
+	assert.equal(savedPlace(offOnce).messages_modseq, counter);
+	read(rows[1], 3n);
+	const offTwice = await run(offOnce.state, without("messages"));
+	assert.equal(savedPlace(offTwice).messages_modseq, counter, "not moved on");
+
+	const searches = m.control.threadSearches.length;
+	const downloads = m.control.downloads.length;
+	const on = await run(offTwice.state, EVERY_KIND);
+	assert.deepEqual(unreadOf(on.protocol), [["e1", true], ["e2", true]]);
+	assert.equal(savedPlace(on).messages_modseq, undefined);
+	for (const stream of ["threads", "message_bodies", "attachments"])
+		assert.deepEqual(keys(on.protocol, stream), [], stream);
+	assert.equal(m.control.threadSearches.length, searches, "no thread read");
+	assert.equal(m.control.downloads.length, downloads, "no file read");
+	const quiet = await run(on.state, EVERY_KIND);
+	assert.deepEqual(unreadOf(quiet.protocol), []);
+});
+
+test("messages off and on several times, from a place without the kept counter", async () => {
+	const { rows, first, run } = await copied();
+	// A place as the earlier version saved it has no kept counter.
+	assert.equal(savedPlace(first).messages_modseq, undefined);
+	read(rows[0], 2n);
+	const off = await run(first.state, without("messages"));
+	const on = await run(off.state, EVERY_KIND);
+	assert.deepEqual(unreadOf(on.protocol), [["e1", true]]);
+	read(rows[1], 3n);
+	const offAgain = await run(on.state, without("messages"));
+	const onAgain = await run(offAgain.state, EVERY_KIND);
+	assert.deepEqual(unreadOf(onAgain.protocol), [["e2", true]]);
+	assert.equal(savedPlace(onAgain).messages_modseq, undefined);
+});
+
+test("a catch-up cut off in the middle is done in full by the next sync", async () => {
+	const { rows, m, first, run } = await copied();
+	read(rows[0], 2n);
+	read(rows[1], 3n);
+	const off = await run(first.state, without("messages"));
+	const fetch = m.client.fetch.bind(m.client);
+	m.client.fetch = async function* (...args: Parameters<typeof fetch>) {
+		for await (const row of fetch(...args)) {
+			yield row;
+			if ((args[2] as Loose | undefined)?.changedSince !== undefined)
+				throw new Error("connection lost");
+		}
+	} as typeof m.client.fetch;
+	await assert.rejects(run(off.state, EVERY_KIND), /connection lost/);
+	m.client.fetch = fetch;
+	const next = await run(off.state, EVERY_KIND);
+	assert.deepEqual(unreadOf(next.protocol), [["e1", true], ["e2", true]]);
+});
+
+test("the kept counter stays while a change cannot be taken", async () => {
+	const { rows, first, run } = await copied();
+	// The retry list is full of work for a kind that is not asked for.
+	rows.push(message(MAX_RETRY_DEBT + 10));
+	const filled = await run(first.state, EVERY_KIND);
+	read(rows[0], 2n);
+	const off = await run(filled.state, without("messages"));
+	const kept = savedPlace(off).messages_modseq;
+	assert.notEqual(kept, undefined);
+	progressOf(off).debt = Array.from({ length: MAX_RETRY_DEBT }, (_, i) => ({
+		uid: i + 5,
+		streams: ["attachments"],
+		attempts: 1,
+		failure: "synthetic",
+	}));
+	const date = rows[0].internalDate;
+	rows[0].internalDate = undefined as unknown as Date;
+	const held = await run(off.state, ["messages"]);
+	assert.equal(savedPlace(held).messages_modseq, kept);
+	rows[0].internalDate = date;
+	progressOf(held).debt = [];
+	const next = await run(held.state, ["messages"]);
+	assert.deepEqual(unreadOf(next.protocol), [["e1", true]]);
+	assert.equal(savedPlace(next).messages_modseq, undefined);
+});
+
+test("a mailbox renumbered while messages were off is read once", async () => {
+	const { m, first, run } = await copied();
+	const off = await run(first.state, without("messages"));
+	assert.notEqual(savedPlace(off).messages_modseq, undefined);
+	(m.client.mailbox as unknown as { uidValidity: bigint }).uidValidity = 124n;
+	const renumbered = await run(off.state, without("messages"));
+	assert.equal(savedPlace(renumbered).messages_modseq, undefined);
+	const on = await run(renumbered.state, EVERY_KIND);
+	assert.deepEqual(keys(on.protocol, "messages"), ["e1", "e2", "e3"]);
+	const quiet = await run(on.state, EVERY_KIND);
+	assert.deepEqual(keys(quiet.protocol, "messages"), []);
+});
+
+test("no counter is kept for a kind that was never copied", async () => {
+	const m = mailbox([message(1)]);
+	const first = await sync(m, {}, ["threads"]);
+	const second = await sync(m, first.state, ["threads"]);
+	assert.equal(savedPlace(second).messages_modseq, undefined);
+});
+
+test("bodies whose place the server did not save are read again while messages are off", async () => {
+	const { rows, first, run } = await copied();
+	rows.push(message(4));
+	const dropped = await run(first.state, ["message_bodies"]);
+	assert.deepEqual(keys(dropped.protocol, "message_bodies"), ["e4"]);
+	const again = await run(first.state, ["message_bodies"]);
+	assert.deepEqual(keys(again.protocol, "message_bodies"), ["e4"]);
+});
+
+test("changes made while conversations were off arrive", async () => {
+	const { rows, first, run } = await copied();
+	read(rows[0], 2n);
+	const off = await run(first.state, without("threads"));
+	read(rows[1], 3n);
+	const offTwice = await run(off.state, without("threads"));
+	const on = await run(offTwice.state, EVERY_KIND);
+	assert.deepEqual(
+		records(on.protocol, "threads").map((x) => [x.key, x.data.unread_count]),
+		[["a1", 0], ["a2", 0]],
+	);
+	assert.deepEqual(unreadOf(on.protocol), [], "messages are not sent again");
+	assert.equal(savedPlace(on).threads_modseq, undefined);
+});
+
+const unreadCounts = (protocol: EmittedMessage[]) =>
+	records(protocol, "threads").map((x) => [x.key, x.data.unread_count]);
+/** A place from before the conversations place had a counter of its own. */
+const asBefore = (state: Loose): Loose => {
+	const { threads_modseq, uidvalidity, ...threads } = state.threads as Loose;
+	return { ...state, threads };
+};
+
+for (const [name, saved] of [
+	["saved now", (state: Loose) => state],
+	["saved before", asBefore],
+] as const) {
+	test(`refused conversation rows are caught up again, place ${name}`, async () => {
+		const { rows, first, run } = await copied();
+		read(rows[0], 2n);
+		const off = await run(saved(first.state), without("threads"));
+		const on = await run(off.state, EVERY_KIND);
+		// The server refused the rows: it keeps the old conversations place.
+		const next = await run(
+			{ ...on.state, threads: off.state.threads },
+			EVERY_KIND,
+		);
+		assert.deepEqual(unreadCounts(next.protocol), [["a1", 0]]);
+		const quiet = await run(next.state, EVERY_KIND);
+		assert.deepEqual(unreadCounts(quiet.protocol), []);
+		assert.equal(savedPlace(quiet).threads_modseq, undefined);
+	});
+}
+
+test("a refused messages place does not read the conversations again", async () => {
+	const { rows, first, run } = await copied();
+	read(rows[0], 2n);
+	const lost = await run(first.state, EVERY_KIND);
+	const next = await run(
+		{ ...lost.state, messages: first.state.messages },
+		EVERY_KIND,
+	);
+	assert.deepEqual(unreadOf(next.protocol), [["e1", true]]);
+	assert.deepEqual(unreadCounts(next.protocol), []);
+});
+
+test("one sync without a counter from Gmail keeps the kept number", async () => {
+	const { rows, m, first, run } = await copied();
+	read(rows[0], 2n);
+	const off = await run(first.state, without("messages"));
+	const refresh = m.refresh;
+	m.refresh = () => {
+		refresh();
+		delete (m.client.mailbox as unknown as Loose).highestModseq;
+	};
+	const none = await run(off.state, without("messages"));
+	m.refresh = refresh;
+	const on = await run(none.state, EVERY_KIND);
+	const later = await run(on.state, EVERY_KIND);
+	assert.deepEqual(
+		[...unreadOf(on.protocol), ...unreadOf(later.protocol)],
+		[["e1", true]],
+	);
+});
+
+/** A sync the server takes only in part: a refused kind keeps no row and no
+ *  place. Rows go to `stored` as the server would hold them. */
+async function syncInto(
+	stored: Map<string, Loose>,
+	m: ReturnType<typeof mailbox>,
+	state: Loose,
+	names: string[],
+	refused: readonly string[],
+): Promise<Loose> {
+	const r = await sync(m, state, names);
+	const saved = { ...r.state };
+	for (const stream of ["messages", "threads"]) {
+		if (refused.includes(stream)) {
+			if (stream in state) saved[stream] = state[stream];
+			else delete saved[stream];
+			continue;
+		}
+		for (const row of records(r.protocol, stream))
+			stored.set(`${stream}:${row.key}`, row.data);
+	}
+	return saved;
+}
+
+test("300 journeys with kinds off, unread conversations and refused rows end with the mailbox's state", async () => {
+	const wrong: number[] = [];
+	for (let seed = 1; seed <= 300; seed++) {
+		let random = seed;
+		const next = (n: number) => {
+			random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+			return (random >>> 16) % n;
+		};
+		const rows = [message(1), message(2), message(3)];
+		const m = mailbox(rows);
+		const stored = new Map<string, Loose>();
+		const both = ["messages", "threads"];
+		let state = await syncInto(stored, m, {}, both, []);
+		let counter = 1n;
+		for (let step = 0; step < 6; step++) {
+			const row = rows[next(rows.length)] as Row;
+			row.flags = new Set(row.flags?.has("\\Seen") ? [] : ["\\Seen"]);
+			row.modseq = ++counter;
+			const off = both[next(5)];
+			const names = both.filter((name) => name !== off);
+			const refused = [
+				[],
+				[],
+				["messages"],
+				["threads"],
+				["messages", "threads"],
+			][next(5)] as string[];
+			m.control.failThreadSearch = next(4) === 0;
+			state = await syncInto(stored, m, state, names, refused);
+		}
+		m.control.failThreadSearch = false;
+		for (let quiet = 0; quiet < 2; quiet++)
+			state = await syncInto(stored, m, state, both, []);
+		const right = rows.every((row) => {
+			const seen = row.flags?.has("\\Seen") ?? false;
+			return (
+				stored.get(`messages:${row.emailId}`)?.is_seen === seen &&
+				stored.get(`threads:${row.threadId}`)?.unread_count === (seen ? 0 : 1)
+			);
+		});
+		if (!right) wrong.push(seed);
+	}
+	assert.equal(wrong.length, 0, `wrong journeys: ${wrong.length} of 300`);
+});
+
+test("a conversation that cannot be read holds its counter until it can", async () => {
+	const { rows, m, first, run } = await copied();
+	read(rows[0], 2n);
+	m.control.failThreadSearch = "a1";
+	const counter = savedPlace(first).highest_modseq;
+	let last = await run(first.state, EVERY_KIND);
+	for (let i = 0; i < 3; i++) last = await run(last.state, EVERY_KIND);
+	assert.equal((last.state.threads as Loose).threads_modseq, counter);
+	m.control.failThreadSearch = false;
+	const healed = await run(last.state, EVERY_KIND);
+	assert.deepEqual(unreadCounts(healed.protocol), [["a1", 0]]);
+	const quiet = await run(healed.state, EVERY_KIND);
+	assert.equal(
+		(quiet.state.threads as Loose).threads_modseq,
+		savedPlace(quiet).highest_modseq,
+	);
+});
+
+test("a renumbered mailbox does not get the old mailbox's number while a conversation is owed", async () => {
+	const { rows, m, first, run } = await copied();
+	read(rows[0], 1005n);
+	const before = await run(first.state, EVERY_KIND);
+	assert.equal(Number((before.state.threads as Loose).threads_modseq), 1005);
+	(m.client.mailbox as unknown as { uidValidity: bigint }).uidValidity = 124n;
+	rows.forEach((row, i) => {
+		row.modseq = BigInt(10 + i);
+	});
+	m.control.failThreadSearch = "a1";
+	const renumbered = await run(before.state, EVERY_KIND);
+	assert.equal(Number((renumbered.state.threads as Loose).threads_modseq), 12);
 });
