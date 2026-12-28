@@ -988,6 +988,8 @@ interface WindowRead {
 	failure: Failure | null;
 	/** The records that could not be read: the day of each, or null when it names none. */
 	unreadable: Array<string | null>;
+	/** Those of them that the answer left out altogether. */
+	absent?: string[];
 }
 
 const unreadableAnswer = (): Failure => ({
@@ -1385,7 +1387,7 @@ function entriesOf(
 
 async function readDailyRows(
 	run: Run,
-	w: Window,
+	w: Window & { read?: true },
 	stream: Exclude<RangeStream, "training_sessions">,
 ): Promise<WindowRead> {
 	const { ctx, p } = run;
@@ -1418,7 +1420,22 @@ async function readDailyRows(
 			if (await deliver(ctx, stream, built(), run.issues[stream]))
 				unreadable.push(day);
 		}
-		return { failure: null, unreadable };
+		// loadFour answers every day of its window, a day with nothing on it too.
+		// One it leaves out among others was not read, nor was an owed one it leaves out again.
+		const absent: string[] = [];
+		const given = new Set(entries.map((entry) => entry.day));
+		if (
+			stream === "daily_activity" &&
+			(w.read || entries.some(({ day }) => day !== null && within(day, w)))
+		) {
+			for (let day = w.from; day <= w.to; day = addDays(day, 1)) {
+				if (given.has(day)) continue;
+				run.issues[stream].add("(missing day)");
+				unreadable.push(day);
+				absent.push(day);
+			}
+		}
+		return { failure: null, unreadable, absent };
 	}
 	return { failure, unreadable: [] };
 }
@@ -1434,6 +1451,8 @@ interface Walk {
 	/** How many records could not be read: those that name their day, and those that do not. */
 	unreadable: number;
 	undated: number;
+	/** The days counted in `unreadable` that Polar's answer left out. */
+	absent: Set<string>;
 	debt: DayDebt;
 }
 
@@ -1448,7 +1467,7 @@ async function readWindow(
 	w: Window,
 	walk: Walk,
 ): Promise<OwedRead> {
-	const { failure, unreadable } =
+	const { failure, unreadable, absent } =
 		stream === "training_sessions"
 			? await readTraining(run, w)
 			: await readDailyRows(run, w, stream);
@@ -1472,6 +1491,8 @@ async function readWindow(
 	const days = missed.filter((day) => day !== null).sort();
 	walk.unreadable += days.length;
 	walk.undated += missed.length - days.length;
+	for (const day of absent ?? [])
+		if (!walk.debt.isGivenUpOn(day)) walk.absent.add(day);
 	const [from] = days;
 	const to = days.at(-1);
 	return {
@@ -1576,9 +1597,21 @@ function missingText(run: Run, stream: Stream, walk: Walk, cursor: Cursor) {
 		text.push(
 			`Polar refused ${days} day(s) on three different days, so they are no longer asked for. ${FULL_REFRESH}`,
 		);
-	if (walk.unreadable > 0)
+	const gone = [...walk.absent].filter((day) =>
+		walk.debt.isGivenUpOn(day),
+	).length;
+	if (walk.absent.size > gone)
 		text.push(
-			`${walk.unreadable} record(s) were not in the shape expected and were not saved in full; ${
+			`Polar left ${walk.absent.size - gone} day(s) out of its answer; the next syncs ask for them again.`,
+		);
+	if (gone > 0)
+		text.push(
+			`Polar has nothing for ${gone} day(s), asked for on three different days, so they are no longer asked for. ${FULL_REFRESH}`,
+		);
+	const misshapen = walk.unreadable - walk.absent.size;
+	if (misshapen > 0)
+		text.push(
+			`${misshapen} record(s) were not in the shape expected and were not saved in full; ${
 				walk.debt.gaveUp.some((span) => span.read)
 					? `some were asked for on three different days and are now skipped. ${FULL_REFRESH}`
 					: "their days are read again on the next sync."
@@ -1778,6 +1811,7 @@ export async function collectPolarFlow(
 			refusedInARow: 0,
 			unreadable: 0,
 			undated: 0,
+			absent: new Set<string>(),
 			debt: new DayDebt(owed, today),
 		});
 		if (stream === "profile") {
