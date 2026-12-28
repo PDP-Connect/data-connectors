@@ -62,7 +62,10 @@ import {
 } from "@pdpp/connector-protocol/http-retry";
 import type { Page } from "playwright";
 import type { AdaptiveLaneRunContext } from "../../packages/polyfill-connectors/src/adaptive-lane.ts";
-import { CHATGPT_STORED_CREDENTIAL_REJECTED_MESSAGE } from "../../packages/polyfill-connectors/src/auto-login/chatgpt.ts";
+import {
+	CHATGPT_STORED_CREDENTIAL_REJECTED_MESSAGE,
+	CHATGPT_UNREACHABLE_MESSAGE,
+} from "../../packages/polyfill-connectors/src/auto-login/chatgpt.ts";
 import { setConnectorDiagnosticSink } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	type CollectContext,
@@ -71,6 +74,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { isOnePlainSentence } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { ProviderBudgetController } from "../../packages/polyfill-connectors/src/provider-budget.ts";
+import { buildSessionEstablishTerminalError } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import {
 	type EmittedRecord,
 	makeRecordingEmit,
@@ -508,6 +512,19 @@ test("normalizeChatGptTerminalError does not read the runtime's session_failed p
 	});
 	assert.notEqual(fillTimeout.recovery_hint, "refresh_credentials");
 	assert.ok(isOnePlainSentence(fillTimeout.message));
+});
+
+test("a ChatGPT that cannot be reached is tried again and asks nobody to sign in", () => {
+	const failure = buildSessionEstablishTerminalError(
+		"chatgpt",
+		CHATGPT_UNREACHABLE_MESSAGE,
+		CHATGPT_RETRYABLE_ERROR_PATTERN,
+	);
+	assert.deepEqual(normalizeChatGptTerminalError(failure), {
+		message: "ChatGPT could not be reached, and it will be tried again.",
+		recovery_hint: "retry_by_runtime",
+		retryable: true,
+	});
 });
 
 test("normalizeChatGptTerminalError maps a generic visible challenge to manual action", () => {

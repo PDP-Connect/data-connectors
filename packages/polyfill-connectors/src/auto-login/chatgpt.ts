@@ -79,8 +79,13 @@ interface EnsureChatGptSessionArgs {
 }
 
 interface SessionResponse {
+	/** The request got no answer, or ChatGPT's server failed. */
+	unreachable?: true;
 	user?: unknown;
 }
+
+/** `unreachable` says nothing about the sign-in: the question had no answer. */
+type SessionAnswer = "active" | "inactive" | "unreachable";
 
 type ChatGptRouteClass =
 	| "about_blank"
@@ -102,7 +107,10 @@ interface ChatGptAuthProbeDiagnostic extends ChatGptDomSessionProbe {
 	api_session_user: boolean;
 	/** How many `/api/auth/session` attempts it took before giving up (or succeeding). Honest evidence that a `false` decision survived retry, not a single transient blip. */
 	api_session_user_attempts: number;
-	decision: "accepted_by_api_session" | "credential_login_required";
+	decision:
+		| "accepted_by_api_session"
+		| "credential_login_required"
+		| "unreachable";
 	object: "chatgpt_auth_probe";
 	route_class: ChatGptRouteClass;
 	stage: "initial";
@@ -129,6 +137,9 @@ export const CHATGPT_BROWSER_LOGIN_FALLBACK_MESSAGE =
 	CHATGPT_BROWSER_LOGIN_ASSISTANCE_MESSAGE;
 export const CHATGPT_SESSION_REQUIRED_NON_INTERACTIVE_MESSAGE =
 	"chatgpt_session_required: ChatGPT session is not active; start an owner-attended manual refresh to repair authentication.";
+/** "fetch failed" makes the runtime try the sync again by itself. */
+export const CHATGPT_UNREACHABLE_MESSAGE =
+	"chatgpt_unreachable: fetch failed before ChatGPT said whether the session is active.";
 export const CHATGPT_STORED_CREDENTIAL_REJECTED_MESSAGE =
 	"chatgpt_stored_credential_rejected: ChatGPT rejected the stored username/password credential.";
 /** Declared step and expectation ids for the sign-in form (Section 3.8). */
@@ -145,8 +156,8 @@ const BROWSER_LOGIN_POLL_INTERVAL_MS = 5000;
  * still got `api_session_user: false` on a single unretried probe fired
  * exactly 3s after `page.goto` — a transient Cloudflare re-check or
  * cookie-sync race on that one fetch, not a genuinely dead session. Because
- * `checkSession` collapses every failure mode (network error, non-2xx,
- * challenge-page HTML instead of JSON) into the same `false`, that one blip
+ * `checkSession` gave the same `false` for every failure (network error, non-2xx,
+ * challenge-page HTML instead of JSON), that one blip
  * fell through to the full credential-login path, which immediately hit the
  * "ChatGPT sent an app approval notification" assistance prompt on an
  * account that never needed to re-authenticate — and when the push-approval
@@ -340,39 +351,51 @@ export function chatGptAllowsInteractiveAuthRepair(
 	return triggerKind === "manual";
 }
 
-async function checkSession(page: Page): Promise<boolean> {
+/**
+ * A challenge page or another refusal counts as inactive, because only a person
+ * can go on from there.
+ */
+async function askSession(page: Page): Promise<SessionAnswer> {
 	try {
 		const r = await page.evaluate(async (): Promise<SessionResponse | null> => {
+			let res: Response;
 			try {
-				const res = await fetch("/api/auth/session", {
-					credentials: "include",
-				});
-				if (!res.ok) {
-					return null;
-				}
-				const text = await res.text();
-				try {
-					return JSON.parse(text) as SessionResponse;
-				} catch {
-					return null;
-				}
+				res = await fetch("/api/auth/session", { credentials: "include" });
+			} catch {
+				return { unreachable: true };
+			}
+			if (res.status === 429 || res.status >= 500) {
+				return { unreachable: true };
+			}
+			if (!res.ok) {
+				return null;
+			}
+			try {
+				return JSON.parse(await res.text()) as SessionResponse;
 			} catch {
 				return null;
 			}
 		});
-		return Boolean(r?.user);
+		if (r?.user) {
+			return "active";
+		}
+		return r?.unreachable === true ? "unreachable" : "inactive";
 	} catch {
-		return false;
+		return "inactive";
 	}
+}
+
+async function checkSession(page: Page): Promise<boolean> {
+	return (await askSession(page)) === "active";
 }
 
 /**
  * Retry the `/api/auth/session` probe a bounded number of times before
  * concluding the session is genuinely inactive. See
- * `SESSION_PROBE_RETRY_ATTEMPTS` for why: `checkSession` collapses network
- * error, non-2xx, and challenge-page HTML into the same `false`, so a single
- * unretried call cannot distinguish "the cookie is dead" from "this one
- * request got a transient hiccup." Returns as soon as any attempt succeeds;
+ * `SESSION_PROBE_RETRY_ATTEMPTS` for why: a single unretried call cannot
+ * distinguish "the cookie is dead" from "this one request got a transient
+ * hiccup." Returns as soon as any attempt succeeds. `unreachable` is set when
+ * no attempt got an answer, so nothing is known about the session;
  * `attempts` in the result is how many calls it actually took, so the
  * diagnostic honestly shows whether a `false` verdict survived retry.
  *
@@ -384,16 +407,19 @@ async function checkSession(page: Page): Promise<boolean> {
 export async function checkSessionWithRetry(
 	page: Page,
 	attempts = SESSION_PROBE_RETRY_ATTEMPTS,
-): Promise<{ active: boolean; attempts: number }> {
+): Promise<{ active: boolean; attempts: number; unreachable: boolean }> {
+	let unreachable = true;
 	for (let attempt = 1; attempt <= attempts; attempt += 1) {
-		if (await checkSession(page)) {
-			return { active: true, attempts: attempt };
+		const answer = await askSession(page);
+		if (answer === "active") {
+			return { active: true, attempts: attempt, unreachable: false };
 		}
+		unreachable &&= answer === "unreachable";
 		if (attempt < attempts) {
 			await page.waitForTimeout(SESSION_PROBE_RETRY_DELAY_MS);
 		}
 	}
-	return { active: false, attempts };
+	return { active: false, attempts, unreachable };
 }
 
 async function checkLoggedInViaDOMDetails(
@@ -623,7 +649,7 @@ function classifyChatGptRoute(page: Page): ChatGptRouteClass {
 	return "other";
 }
 
-async function navigateAndProbeSession(page: Page): Promise<boolean> {
+async function navigateAndProbeSession(page: Page): Promise<SessionAnswer> {
 	await page
 		.goto("https://chatgpt.com/", {
 			waitUntil: "domcontentloaded",
@@ -632,8 +658,11 @@ async function navigateAndProbeSession(page: Page): Promise<boolean> {
 		.catch((): undefined => undefined);
 	await page.waitForTimeout(3000);
 
-	const { active: apiSessionUser, attempts: apiSessionUserAttempts } =
-		await checkSessionWithRetry(page);
+	const {
+		active: apiSessionUser,
+		attempts: apiSessionUserAttempts,
+		unreachable,
+	} = await checkSessionWithRetry(page);
 	const domProbe = await checkLoggedInViaDOMDetails(page);
 	chatGptAuthDiagnosticSink(
 		chatGptAuthProbeDiagnosticMessage({
@@ -645,10 +674,15 @@ async function navigateAndProbeSession(page: Page): Promise<boolean> {
 			route_class: classifyChatGptRoute(page),
 			decision: apiSessionUser
 				? "accepted_by_api_session"
-				: "credential_login_required",
+				: unreachable
+					? "unreachable"
+					: "credential_login_required",
 		}),
 	);
-	return apiSessionUser;
+	if (apiSessionUser) {
+		return "active";
+	}
+	return unreachable ? "unreachable" : "inactive";
 }
 
 async function openChatGptLogin(page: Page): Promise<void> {
@@ -1310,8 +1344,13 @@ async function signInToChatGpt({
 	progress,
 	sendInteraction,
 }: EnsureChatGptSessionArgs): Promise<boolean> {
-	if (await navigateAndProbeSession(page)) {
+	const answer = await navigateAndProbeSession(page);
+	if (answer === "active") {
 		return true;
+	}
+	if (answer === "unreachable") {
+		await progress?.("ChatGPT could not be reached");
+		throw new Error(CHATGPT_UNREACHABLE_MESSAGE);
 	}
 
 	const interactiveAuthRepairAllowed =

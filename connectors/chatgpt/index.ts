@@ -209,6 +209,11 @@ export const normalizeChatGptTerminalError: NormalizeTerminalError = plainStops(
 			sentence: "ChatGPT did not accept the saved sign-in, so sign in again.",
 		},
 		{
+			hint: "retry_by_runtime",
+			match: /chatgpt_unreachable/u,
+			sentence: "ChatGPT could not be reached, and it will be tried again.",
+		},
+		{
 			hint: "refresh_credentials",
 			match: CHATGPT_AUTH_FAILURE_RE,
 			retryable: false,
