@@ -89,6 +89,7 @@ import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts
 import { jellyfinPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
 import {
+	JellyfinItemSchema,
 	validateItemsResponse,
 	validateRecord,
 	validateSystemInfo,
@@ -1118,6 +1119,12 @@ async function collectItemsForLibrary(
 
 		for (const item of pageItems) {
 			const rec = itemRecord(item as Record<string, unknown>, libraryId);
+			// A damaged field reads as null here and would replace the saved value,
+			// so the item is not sent. One the record check refuses too goes on to
+			// it below, which says what is wrong.
+			if (!JellyfinItemSchema.safeParse(item).success && validateRecord("items", rec).ok) {
+				continue;
+			}
 			const alreadyEmitted =
 				typeof rec.id === "string" && emittedItems.has(rec.id);
 			if (

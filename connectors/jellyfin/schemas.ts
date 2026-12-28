@@ -99,8 +99,8 @@ export const JellyfinItemSchema = z.object({
 	Type: z.string().nullable().optional(),
 	UserData: z
 		.object({
-			PlayCount: z.number().int().optional(),
-			Played: z.boolean().optional(),
+			PlayCount: z.number().int().nonnegative().nullable().optional(),
+			Played: z.boolean().nullable().optional(),
 			LastPlayedDate: z.unknown().optional(),
 		})
 		.nullable()

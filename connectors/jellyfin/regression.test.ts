@@ -829,3 +829,70 @@ for (const [name, damaged] of [
 		);
 	});
 }
+
+async function syncItems(items: unknown[]) {
+	const messages: EmittedMessage[] = [];
+	const sent: RecordData[] = [];
+	await collectItems(
+		async () => ({ Items: items, TotalRecordCount: items.length }),
+		[{ Id: "lib" }],
+		{
+			state: {},
+			emit: async (message) => void messages.push(message),
+			emitRecord: async (_stream, record) => void sent.push(record),
+			progress: async () => {},
+		},
+		"2026-01-01T00:00:00.000Z",
+	);
+	return { sent, types: messages.map((message) => message.type) };
+}
+
+test("a damaged field does not overwrite the value saved by an earlier sync", async () => {
+	const item = {
+		Id: "item",
+		Name: "Invented",
+		UserData: { PlayCount: 3, Played: true },
+		PremiereDate: "2020-01-01T00:00:00.0000000Z",
+		ParentId: "folder",
+		ProviderIds: { Imdb: "tt0000001" },
+	};
+	const first = await syncItems([item]);
+	assert.equal(first.sent.length, 1);
+	for (const damage of [
+		{ UserData: "bad" },
+		{ UserData: { PlayCount: "3", Played: "yes" } },
+		{ UserData: { PlayCount: -1 } },
+		{ PremiereDate: 20200101 },
+		{ ParentId: 7 },
+		{ ProviderIds: ["tt0000001"] },
+		{ ImageTags: "tag" },
+	]) {
+		const later = await syncItems([{ ...item, ...damage }]);
+		assert.deepEqual(later.sent, [], JSON.stringify(damage));
+		assert.deepEqual(later.types, ["SKIP_RESULT", "DETAIL_COVERAGE"], JSON.stringify(damage));
+	}
+});
+
+test("an item with every optional field missing or null is healthy", async () => {
+	const nulls = {
+		Type: null,
+		UserData: { PlayCount: null, Played: null, LastPlayedDate: null },
+		Genres: null,
+		PremiereDate: null,
+		ImageTags: null,
+		ProviderIds: null,
+		ProductionYear: null,
+		ParentId: null,
+		SeriesId: null,
+		SeasonId: null,
+		AlbumId: null,
+	};
+	const run = await syncItems([
+		{ Id: "bare", Name: "Invented" },
+		{ Id: "nulls", Name: "Invented", ...nulls },
+		{ Id: "no-playback", Name: "Invented", UserData: null },
+		{ Id: "empty-playback", Name: "Invented", UserData: {} },
+	]);
+	assert.deepEqual(run.sent.map((record) => record.id), ["bare", "nulls", "no-playback", "empty-playback"]);
+	assert.deepEqual(run.types, ["STATE", "DETAIL_COVERAGE"]);
+});
