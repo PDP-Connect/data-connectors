@@ -1330,18 +1330,19 @@ export async function collectStravaBrowser(
 		resume?.page ?? 0,
 	);
 	// Deleted in Strava since: its details will never come. A wrong answer can
-	// repeat within one sync, so owed details are dropped only when the sync
-	// before ended with this total too. A sync that saves no total cannot wait.
+	// repeat within one sync, so owed details, also those that wait for a later
+	// retry, are dropped only when the sync before ended with this total too. A
+	// sync that saves no total cannot wait.
 	const unconfirmed =
 		unreadable === 0 &&
 		!leftOut &&
 		(stored.list_total === undefined || !totalFits());
-	let held = 0;
+	const held = new Set<string>();
 	if (reachedEnd && !resumed && unidentified === 0) {
 		for (const id of [...debt, ...unavailable, ...refreshPreserve]) {
 			if (sourceIds.has(id) || unreadableSourceIds.has(id)) continue;
-			if (unconfirmed && debt.has(id)) {
-				held += 1;
+			if (unconfirmed && (debt.has(id) || unavailable.has(id))) {
+				held.add(id);
 				continue;
 			}
 			debt.delete(id);
@@ -1409,12 +1410,15 @@ export async function collectStravaBrowser(
 			},
 			...stillListed,
 		});
-	} else if (held > 0 && held === pendingInRange.length && unavailableInRange.length === 0) {
+	} else if (
+		held.size > 0 &&
+		held.size === pendingInRange.length + unavailableInRange.length
+	) {
 		// Nothing but held details is owed: an app that drops its saved place
 		// beside a notice must still save this total.
 		for (const message of notedMissing({
 			ctx,
-			considered: listed.length + held,
+			considered: listed.length + held.size,
 			covered: listed.length,
 			message:
 				"Strava no longer lists some activities whose details are still owed. The next sync checks again.",
@@ -1486,7 +1490,8 @@ export async function collectStravaBrowser(
 		const retryOwed =
 			positionKnown &&
 			unavailableInRange.every(
-				(id) => modelsById.has(id) && unavailableRetriedAt.has(id),
+				(id) =>
+					held.has(id) || (modelsById.has(id) && unavailableRetriedAt.has(id)),
 			);
 		await ctx.emit({
 			type: "SKIP_RESULT",
@@ -1549,11 +1554,15 @@ export async function collectStravaBrowser(
 				: stored.list_total === undefined
 					? {}
 					: { list_total: stored.list_total + newlyListed.length }),
-		...(reachedEnd
-			? { list_walked_at: resumed && resume ? resume.started_at : startedAt }
-			: stored.list_walked_at
-				? { list_walked_at: stored.list_walked_at }
-				: {}),
+		// While something is held, the next sync reads the whole list again: a
+		// read of page 1 alone cannot confirm that it is gone.
+		...(held.size > 0
+			? {}
+			: reachedEnd
+				? { list_walked_at: resumed && resume ? resume.started_at : startedAt }
+				: stored.list_walked_at
+					? { list_walked_at: stored.list_walked_at }
+					: {}),
 		...(walkOwed
 			? {
 					list_walk: {

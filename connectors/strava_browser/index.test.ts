@@ -2338,6 +2338,114 @@ test("the same wrong answer twice within one sync does not wipe the owed details
 	}
 });
 
+test("the same wrong answer twice keeps the details that wait for a later retry", async () => {
+	const pages = syntheticActivityPages(45);
+	const first = harness(BOTH);
+	await withStrava(listFetcher(pages), () =>
+		collectStravaBrowser(first.ctx, FAST),
+	);
+	const all = (first.cursor() as { known_ids: string[] }).known_ids;
+	const short = JSON.stringify({
+		...JSON.parse(pages["1"] as string),
+		total: 20,
+	});
+	const onPageOne = (
+		JSON.parse(short) as { models: Array<{ id: number }> }
+	).models.map((model) => String(model.id));
+	const listed = all.find((id) => onPageOne.includes(id)) as string;
+	const gone = all.find((id) => !onPageOne.includes(id)) as string;
+	// Each was given up a moment ago, so neither is due for another try.
+	// Held ids alone are counted as short; beside a listed one they are a skip.
+	const cases: Array<[Record<string, string>, string[], unknown[][]]> = [
+		[NO_ACTIVITIES, [gone], [[1, 0]]],
+		[{ "1": short }, [gone, listed], [["strava_browser_details_deferred", 2]]],
+	];
+	for (const [wrong, waiting, said] of cases) {
+		const settled = {
+			...(first.cursor() as object),
+			pending_detail_ids: [],
+			unavailable_detail_ids: waiting,
+			unavailable_retried_at: waiting.map((id) => [
+				id,
+				new Date().toISOString(),
+			]),
+		};
+		const second = harness(
+			BOTH,
+			{ activities: settled },
+			undefined,
+			"incremental",
+		);
+		await withStrava(listFetcher(wrong), () =>
+			collectStravaBrowser(second.ctx, FAST),
+		);
+		assert.deepEqual(
+			(second.cursor() as { unavailable_detail_ids?: string[] })
+				.unavailable_detail_ids,
+			waiting,
+		);
+		assert.deepEqual(
+			second.messages.flatMap<unknown[]>((m) =>
+				m.type === "DETAIL_COVERAGE"
+					? [[m.considered, m.covered]]
+					: m.type === "SKIP_RESULT"
+						? [
+								[
+									m.reason,
+									(m.diagnostics as { details_unavailable: number })
+										.details_unavailable,
+								],
+							]
+						: [],
+			),
+			said,
+		);
+	}
+});
+
+test("a given-up activity deleted in Strava is dropped by the next sync, which reads the whole list", async () => {
+	const pages = syntheticActivityPages(45);
+	const first = harness(BOTH);
+	await withStrava(listFetcher(pages), () =>
+		collectStravaBrowser(first.ctx, FAST),
+	);
+	const last = JSON.parse(pages["3"] as string);
+	const gone = String(last.models.pop().id);
+	const now = Object.fromEntries(
+		Object.entries({ ...pages, "3": JSON.stringify(last) }).map(
+			([page, body]) => [
+				page,
+				JSON.stringify({ ...JSON.parse(body), total: 44 }),
+			],
+		),
+	);
+	let stored: unknown = {
+		...(first.cursor() as object),
+		unavailable_detail_ids: [gone],
+		unavailable_retried_at: [[gone, new Date().toISOString()]],
+	};
+	const sync = async () => {
+		const log: string[] = [];
+		const run = harness(BOTH, { activities: stored }, undefined, "incremental");
+		await withStrava(listFetcher(now, log), () =>
+			collectStravaBrowser(run.ctx, FAST),
+		);
+		stored = run.cursor();
+		return {
+			pages: log.length,
+			waiting:
+				(stored as { unavailable_detail_ids?: string[] })
+					.unavailable_detail_ids ?? [],
+			said: run.messages.filter(
+				(m) => m.type === "SKIP_RESULT" || m.type === "DETAIL_COVERAGE",
+			).length,
+		};
+	};
+	assert.deepEqual(await sync(), { pages: 4, waiting: [gone], said: 1 });
+	assert.deepEqual(await sync(), { pages: 4, waiting: [], said: 0 });
+	assert.deepEqual(await sync(), { pages: 1, waiting: [], said: 0 });
+});
+
 test("one wrong empty answer is not shown as an account without its known activities", async () => {
 	const pages = syntheticActivityPages(5);
 	const first = harness(BOTH);
