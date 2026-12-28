@@ -244,12 +244,24 @@ async function* walkDir(
 	dir: string,
 	unsupported: Map<string, number>,
 	unreadable: { count: number },
+	nested = false,
 ): AsyncGenerator<DiscoveredFile> {
-	const handle = await opendir(dir);
+	let handle: Awaited<ReturnType<typeof opendir>>;
+	try {
+		handle = await opendir(dir);
+	} catch (error) {
+		// Like a file below: a folder in the export that cannot be opened must
+		// not stop the others. The export folder itself still ends the run.
+		if (nested && isFileLocalStatError(error)) {
+			unreadable.count += 1;
+			return;
+		}
+		throw error;
+	}
 	for await (const entry of handle) {
 		const entryPath = join(dir, entry.name);
 		if (entry.isDirectory()) {
-			yield* walkDir(entryPath, unsupported, unreadable);
+			yield* walkDir(entryPath, unsupported, unreadable, true);
 			continue;
 		}
 		if (!entry.isFile()) {
@@ -606,7 +618,7 @@ runConnector({
 				stream: "photos",
 				reason: "photo_file_read_incomplete",
 				message:
-					"Some Apple Photos files could not be read. Retry to import them.",
+					"Some Apple Photos files or folders could not be read. Retry to import them.",
 				diagnostics: { unreadable_file_count: unreadableFiles },
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 			});
