@@ -205,7 +205,8 @@ function refusalText(
 /**
  * Claude Code writes a question to the person as a tool call and their answer
  * only as its result. Both are part of the conversation, so this gives the line
- * with their words as text; every other tool block stays as it is.
+ * with their words as text; every other tool block stays as it is. A line
+ * without such words comes back as the same object.
  */
 export function withPersonsAnswers(obj: JsonlObject): JsonlObject {
 	const message = obj.message as { content?: unknown } | null | undefined;
@@ -227,7 +228,21 @@ export function withPersonsAnswers(obj: JsonlObject): JsonlObject {
 		}
 		return text === null ? block : { type: "text", text };
 	});
+	if (content.every((block, index) => block === blocks[index])) return obj;
 	return { ...obj, message: { ...message, content } };
+}
+
+/** The line holds a question to the person, their answer or their refusal. */
+export function isAnswerCard(obj: JsonlObject): boolean {
+	return withPersonsAnswers(obj) !== obj;
+}
+
+/** One of these stands in every line that `withPersonsAnswers` changes. */
+const ANSWER_CARD_WORDS = ['"AskUserQuestion"', '"answers"', "the user said:"];
+
+/** Cheap test of a line before it is parsed: `false` means no card. */
+export function mayHoldAnswerCard(line: Buffer): boolean {
+	return ANSWER_CARD_WORDS.some((words) => line.includes(words));
 }
 
 // User-type lines the CLI writes that no person typed.
