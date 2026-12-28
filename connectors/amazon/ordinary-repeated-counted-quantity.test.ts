@@ -34,3 +34,14 @@ test("a product in two shipments keeps the combined number purchased", () => {
 	assert.equal(record.line_total_cents, 900);
 	assert.equal(record.unit_price_cents, 300);
 });
+
+test("a product counted past the largest saved number keeps its prices", () => {
+	const counted = parseOrderDetailDom(html)?.items.find(item => item.quantity === 2);
+	assert.ok(counted);
+	const shipment = { ...counted, quantity: 600, line_total: "$1800.00" };
+	const combined = combineRepeatedItems([shipment, shipment]);
+	assert.equal(combined.length, 1);
+	assert.equal(combined[0]!.quantity, 999);
+	assert.equal(combined[0]!.line_total, "$3600.00");
+	assert.equal(combined[0]!.unit_price, "$3.00");
+});

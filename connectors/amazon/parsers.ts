@@ -829,7 +829,7 @@ function parseDetailItem(
 				store,
 				[priceCellText],
 			)
-		: pricesFromUnitPrice(shownPrice, quantity, store, [priceCellText]);
+		: pricesFromUnitPrice(shownPrice, count >= 1 && count <= 999 ? quantity : 0, store, [priceCellText]);
 
 	const img = scanRoot.querySelector<HTMLElement>(
 		'[data-component="itemImage"] img, [data-component="purchasedItemsLeftGrid"] img',
@@ -1083,7 +1083,7 @@ function parseUfpoDetailItem(
 				store,
 				[totalText, weightText],
 			)
-		: pricesFromLineTotal(line_total, quantity, store, [totalText]);
+		: pricesFromLineTotal(line_total, count >= 1 && count <= 999 ? quantity : 0, store, [totalText]);
 	const itemStatus = normText(row.querySelector(".ufpo-item-status"));
 
 	return {
@@ -1228,7 +1228,7 @@ function addItemLines(a: DetailItem, b: DetailItem): DetailItem {
 				? (a.price_per_weight_unit ?? null)
 				: null,
 		// A weighed item is one unit whatever its weight.
-		quantity: weighed ? 1 : a.quantity + b.quantity,
+		quantity: weighed ? 1 : Math.min(999, a.quantity + b.quantity),
 		refund_status: isActualReturn(b.refund_status)
 			? b.refund_status
 			: (a.refund_status ?? b.refund_status),

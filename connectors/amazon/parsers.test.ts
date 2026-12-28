@@ -709,6 +709,30 @@ test("parseOrderDetailDom: ufpo grocery detail fixture parses current alternate 
 	});
 });
 
+test("parseOrderDetailDom: a shown count out of range does not invent a line total", () => {
+	const html = readFixture("order-detail-minimal.html").replace(
+		'<div data-component="unitPrice">',
+		'<div class="od-item-view-qty"><span>1000</span></div><div data-component="unitPrice">',
+	);
+	const item = parseOrderDetailDom(html)?.items[0];
+	assert.ok(item);
+	assert.equal(item.quantity, 1);
+	assert.equal(item.line_total, null);
+	assert.equal(item.unit_price, "$39.99");
+});
+
+test("parseOrderDetailDom: a ufpo count out of range does not invent a unit price", () => {
+	const html = readFixture("order-detail-ufpo-minimal.html").replace(
+		'role="gridcell" tabindex="0">1</div>',
+		'role="gridcell" tabindex="0">1000</div>',
+	);
+	const item = parseOrderDetailDom(html)?.items[0];
+	assert.ok(item);
+	assert.equal(item.quantity, 1);
+	assert.equal(item.line_total, "$3.00");
+	assert.equal(item.unit_price, null);
+});
+
 test("parseOrderDetailDom: uff order-card detail fixture parses alternate detail shape", () => {
 	const html = readFixture("order-detail-uff-card-minimal.html");
 	const d = parseOrderDetailDom(html);
