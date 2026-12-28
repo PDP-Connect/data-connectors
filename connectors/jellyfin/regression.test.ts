@@ -865,6 +865,10 @@ test("a damaged field does not overwrite the value saved by an earlier sync", as
 		{ PremiereDate: 20200101 },
 		{ ParentId: 7 },
 		{ ProviderIds: ["tt0000001"] },
+		{ ProviderIds: { Imdb: null } },
+		{ ProviderIds: { Imdb: 42 } },
+		{ ProviderIds: { Imdb: "tt0000001", Tmdb: 42 } },
+		{ PremiereDate: "not a date" },
 		{ ImageTags: "tag" },
 	]) {
 		const later = await syncItems([{ ...item, ...damage }]);
@@ -892,7 +896,16 @@ test("an item with every optional field missing or null is healthy", async () =>
 		{ Id: "nulls", Name: "Invented", ...nulls },
 		{ Id: "no-playback", Name: "Invented", UserData: null },
 		{ Id: "empty-playback", Name: "Invented", UserData: {} },
+		{ Id: "no-ids", Name: "Invented", ProviderIds: {} },
+		{
+			Id: "one-null-id",
+			Name: "Invented",
+			ProviderIds: { Imdb: "tt0000001", Tvdb: null },
+		},
 	]);
-	assert.deepEqual(run.sent.map((record) => record.id), ["bare", "nulls", "no-playback", "empty-playback"]);
+	assert.deepEqual(
+		run.sent.map((record) => record.id),
+		["bare", "nulls", "no-playback", "empty-playback", "no-ids", "one-null-id"],
+	);
 	assert.deepEqual(run.types, ["STATE", "DETAIL_COVERAGE"]);
 });

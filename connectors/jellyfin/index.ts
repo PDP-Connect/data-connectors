@@ -700,6 +700,22 @@ function parentLinkId(value: unknown): string | null {
 }
 
 /**
+ * Did Jellyfin send a date or external ids that the record cannot hold? Jellyfin
+ * sends ids as text and leaves out what it does not have. A null id beside a
+ * readable one loses nothing.
+ */
+function lostValue(item: Record<string, unknown>, rec: RecordData): boolean {
+	const ids = Object.values(
+		(item.ProviderIds ?? {}) as Record<string, unknown>,
+	);
+	return (
+		(item.PremiereDate != null && rec.release_date === null) ||
+		ids.some((id) => id !== null && typeof id !== "string") ||
+		(ids.length > 0 && rec.provider_ids === null)
+	);
+}
+
+/**
  * Build an items record from a Jellyfin Item with UserData and library_id.
  */
 export function itemRecord(
@@ -1122,7 +1138,10 @@ async function collectItemsForLibrary(
 			// A damaged field reads as null here and would replace the saved value,
 			// so the item is not sent. One the record check refuses too goes on to
 			// it below, which says what is wrong.
-			if (!JellyfinItemSchema.safeParse(item).success && validateRecord("items", rec).ok) {
+			const damaged =
+				!JellyfinItemSchema.safeParse(item).success ||
+				lostValue(item as Record<string, unknown>, rec);
+			if (damaged && validateRecord("items", rec).ok) {
 				continue;
 			}
 			const alreadyEmitted =
