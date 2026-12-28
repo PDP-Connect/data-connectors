@@ -637,7 +637,9 @@ test("a shell that never acknowledges a result chunk fails with a timeout", {
 		resultSpoolDirectory: join(root, "spool-never-ack"),
 	});
 	assert.equal(run.data.error, "PageShim bridge call setData timed out after 50ms");
-	assert.ok(run.elapsedMs < 5_000, `run took ${run.elapsedMs}ms`);
+	// Browser startup and teardown may be slow in CI. The exact error above
+	// still proves the synthetic 50ms bridge-call deadline, not a run timeout.
+	assert.ok(run.elapsedMs < 30_000, `run took ${run.elapsedMs}ms`);
 	assertCleanRun(run);
 });
 

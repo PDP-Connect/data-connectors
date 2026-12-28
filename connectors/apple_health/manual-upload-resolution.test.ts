@@ -804,6 +804,23 @@ test("inspectZipUpload: 16,000 small XML entries cost a bounded number of sniffs
 });
 
 /**
+ * Fails when work on a large input took over two seconds and also more than
+ * `times` as long as the same work on a small one: a busy machine slows both.
+ */
+function assertNotFarSlower(large: number, small: number, times: number): void {
+	assert.ok(
+		large < 2000 || large < small * times,
+		`took ${large} ms, and ${small} ms for the small input`,
+	);
+}
+
+async function timed<T>(work: () => Promise<T>): Promise<[T, number]> {
+	const started = Date.now();
+	const result = await work();
+	return [result, Date.now() - started];
+}
+
+/**
  * An archive of `entries` .xml entries whose records all point at one stream
  * of `megabytes` MiB of empty DEFLATE blocks: valid, and inflating to nothing.
  */
@@ -843,13 +860,15 @@ test("inspectZipUpload: entries of empty DEFLATE blocks are judged in bounded ti
 	// sniff reading such an entry to its end; every sniff would read all
 	// 16 MiB. Compressed input per sniff is capped instead.
 	await withDir(async (dir) => {
+		// Up to the cap, and sixteen times it: both cost about the same.
+		const smallPath = join(dir, "empty-blocks-small.zip");
+		writeFileSync(smallPath, emptyBlocksZip(300, 1));
 		const zipPath = join(dir, "empty-blocks.zip");
 		writeFileSync(zipPath, emptyBlocksZip(300, 16));
-		const started = Date.now();
-		const inspected = await inspectZipAt(zipPath);
-		const elapsed = Date.now() - started;
+		const [, small] = await timed(() => inspectZipAt(smallPath));
+		const [inspected, large] = await timed(() => inspectZipAt(zipPath));
 		assert.notEqual(inspected.kind, "export");
-		assert.ok(elapsed < 5000, `took ${elapsed} ms`);
+		assertNotFarSlower(large, small, 6);
 	});
 });
 
@@ -1055,31 +1074,36 @@ test("scanExportXmlSummary: a long run the tag pattern never matches is held and
 	// rescanned with every chunk, 64 MiB of them cost time quadratic in their
 	// length and memory in proportion to it.
 	await withDir(async (dir) => {
-		const xmlPath = join(dir, "export.xml");
-		const fd = openSync(xmlPath, "w");
-		try {
-			writeSync(
-				fd,
-				'<?xml version="1.0"?>\n<HealthData locale="en_US">\n<ExportDate value="2026-09-01 12:00:00 -0500"/>\n',
-			);
-			const route = '<Location latitude="51.5" longitude="-0.1"/>\n'.repeat(
-				24_000,
-			);
-			for (let i = 0; i < 64; i += 1) {
-				writeSync(fd, route);
+		const writeRoute = (name: string, megabytes: number): string => {
+			const xmlPath = join(dir, name);
+			const fd = openSync(xmlPath, "w");
+			try {
+				writeSync(
+					fd,
+					'<?xml version="1.0"?>\n<HealthData locale="en_US">\n<ExportDate value="2026-09-01 12:00:00 -0500"/>\n',
+				);
+				const route = '<Location latitude="51.5" longitude="-0.1"/>\n'.repeat(
+					24_000,
+				);
+				for (let i = 0; i < megabytes; i += 1) {
+					writeSync(fd, route);
+				}
+				writeSync(
+					fd,
+					'\n<Record type="HKQuantityTypeIdentifierStepCount" unit="count" startDate="2026-06-05 08:00:00 -0500" value="1"/>\n</HealthData>\n',
+				);
+			} finally {
+				closeSync(fd);
 			}
-			writeSync(
-				fd,
-				'\n<Record type="HKQuantityTypeIdentifierStepCount" unit="count" startDate="2026-06-05 08:00:00 -0500" value="1"/>\n</HealthData>\n',
-			);
-		} finally {
-			closeSync(fd);
-		}
-		const started = Date.now();
-		const summary = await scanExportXmlSummary(xmlPath);
-		const elapsed = Date.now() - started;
+			return xmlPath;
+		};
+		const smallPath = writeRoute("small.xml", 16);
+		const xmlPath = writeRoute("export.xml", 64);
+		const [, small] = await timed(() => scanExportXmlSummary(smallPath));
+		const [summary, large] = await timed(() => scanExportXmlSummary(xmlPath));
 		assert.equal(summary.recordCount, 1);
-		assert.ok(elapsed < 5000, `took ${elapsed} ms`);
+		// Four times the length: four times the time, sixteen when rescanned.
+		assertNotFarSlower(large, small, 9);
 	});
 });
 

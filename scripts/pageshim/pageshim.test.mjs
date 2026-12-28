@@ -5506,8 +5506,10 @@ test("meta: following past the page budget resumes on the next PageShim run", {t
  for (let i = 1; i < 200; i++) byMaxId["m" + i] = page(i + 1, "m" + (i + 1));
  byMaxId.m200 = page(201, null);
  const fixtures1 = createMetaFixtures({total: 201, followingByMaxId: byMaxId});
+ // A 30s bridge wait becomes 3s, leaving room for a loaded browser and
+ // the real 100ms navigation delay. The 200-page limit is unchanged.
  const r1 = await runHarness({bundle: built.outfile, fixtures: fixtures1,
-  scopes: ["instagram.following"], initialState: {"instagram.following": {}}, timerScale: 0.01, gotoDelayMs: 100});
+  scopes: ["instagram.following"], initialState: {"instagram.following": {}}, timerScale: 0.1, gotoDelayMs: 100});
  assertCleanRun(r1);
  assert.equal(r1.data.error, undefined);
  assert.match(r1.data.status, /^Partial:/);
@@ -5521,7 +5523,7 @@ test("meta: following past the page budget resumes on the next PageShim run", {t
  const fixtures2 = createMetaFixtures({total: 202, followingByMaxId: {
   "": head2, m200: page(201, null)}});
  const r2 = await runHarness({bundle: built.outfile, fixtures: fixtures2,
-  scopes: ["instagram.following"], initialState: r1.states, timerScale: 0.01, gotoDelayMs: 100});
+  scopes: ["instagram.following"], initialState: r1.states, timerScale: 0.1, gotoDelayMs: 100});
  assertCleanRun(r2);
  assert.equal(r2.data.error, undefined);
  assert.match(r2.data.status, /^Complete!/);

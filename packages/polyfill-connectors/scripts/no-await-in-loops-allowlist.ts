@@ -5369,7 +5369,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/meta/integration.test.ts",
-			line: 4368,
+			line: 4373,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each sync starts from the position the one before it saved.",
