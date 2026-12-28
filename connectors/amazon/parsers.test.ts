@@ -1011,6 +1011,31 @@ test("mergeOrderItems: a list item without an ASIN takes price and seller from t
 	);
 });
 
+test("mergeOrderItems: keeps a second product with the same title and another product number", () => {
+	const listOrder = makeListOrder({
+		items: [{ asin: "B01AAAAAAAA", name: "Super Widget", url: null }],
+	});
+	const row = (asin: string, unit_price: string) =>
+		makeDetailItem({ asin, name: "Super Widget", unit_price });
+	const both = mergeOrderItems(
+		listOrder,
+		makeDetail({
+			items: [row("B01AAAAAAAA", "$7.50"), row("B01BBBBBBBB", "$9.00")],
+		}),
+	);
+	assert.deepEqual(
+		both.map((item) => item.unit_price),
+		["$7.50", "$9.00"],
+	);
+
+	// The two pages give one item two numbers: still one item.
+	const renumbered = mergeOrderItems(
+		listOrder,
+		makeDetail({ items: [row("B01BBBBBBBB", "$9.00")] }),
+	);
+	assert.equal(renumbered.length, 1);
+});
+
 test("mergeOrderItems: dedups duplicate ASINs across list+detail", () => {
 	// Deduping is by final itemId (orderId|asin). If the list and detail
 	// both reference ASIN B01X only the first emission is kept.

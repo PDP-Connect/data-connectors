@@ -1774,10 +1774,15 @@ export function mergeOrderItems(
 		const dupByAsin =
 			di.asin && listOrder.items.some((x) => x.asin === di.asin);
 		const diNorm = di.name ? normalizeItemName(di.name) : "";
+		// A shared name is not the same item when the detail page also has the
+		// list item's own product number: the two are separate purchases.
 		const dupByName =
 			diNorm &&
 			listOrder.items.some(
-				(x) => x.name && normalizeItemName(x.name) === diNorm,
+				(x) =>
+					x.name &&
+					normalizeItemName(x.name) === diNorm &&
+					!(di.asin && x.asin && detailByAsin.has(x.asin)),
 			);
 		if (!(dupByAsin || dupByName)) {
 			push(di);
