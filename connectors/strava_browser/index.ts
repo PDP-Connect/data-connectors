@@ -957,6 +957,42 @@ export async function collectStravaBrowser(
 		resumed
 			? (pageNumber - 1) * PER_PAGE + onPage
 			: sourceIds.size + unreadableSourceIds.size;
+	/**
+	 * A whole read drops the details owed for what it did not show, and an app
+	 * that replaces its list drops the activity itself. A read that would drop
+	 * either is believed only when page 1 gives the same total again, so that
+	 * one mistaken answer cannot wipe them.
+	 */
+	const confirmEnd = async (): Promise<void> => {
+		const missing = [
+			...debt,
+			...unavailable,
+			...refreshPreserve,
+			...(ctx.replacesLists ? priorKnownIds : []),
+		].some((id) => !sourceIds.has(id) && !unreadableSourceIds.has(id));
+		if (resumed || unidentified > 0 || !missing) return;
+		await delay(pageDelayMs);
+		const outcome = await fetchPageWithRetry(
+			ctx,
+			1,
+			rateLimitDelayMs,
+			transientRetryDelayMs,
+		);
+		const again = outcome.ok
+			? parseTrainingActivitiesPage(outcome.body)
+			: null;
+		if (again?.ok && again.total === advertisedTotal) return;
+		reachedEnd = false;
+		stopList(
+			outcome.ok
+				? {
+						reason: "collection_interrupted",
+						message:
+							"Strava did not report the same number of activities a second time.",
+					}
+				: outcome,
+		);
+	};
 	/** Reads on until `enough`, the end of the list or a page it cannot read. */
 	const readList = async (enough: () => boolean): Promise<void> => {
 		while (true) {
@@ -988,8 +1024,9 @@ export async function collectStravaBrowser(
 						message:
 							"Strava ended the activity list before all reported activities were read.",
 					});
+					return;
 				}
-				return;
+				return confirmEnd();
 			}
 			const records = parsed.models.map((model) => ({
 				model,
@@ -1076,7 +1113,8 @@ export async function collectStravaBrowser(
 			});
 			knownReached ||= !fullListWalk && pageHasKnown;
 			reachedEnd = listPosition(parsed.models.length) >= advertisedTotal;
-			if (reachedEnd || enough()) return;
+			if (reachedEnd) return confirmEnd();
+			if (enough()) return;
 			pageNumber += 1;
 		}
 	};
