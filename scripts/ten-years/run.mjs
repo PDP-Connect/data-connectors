@@ -8,7 +8,7 @@
  *   node scripts/ten-years/run.mjs <connector>     one connector, as JSON
  *   node scripts/ten-years/run.mjs --all           every connector, as a table
  *   ... --scale 0.1                                a tenth of the history
- *   ... --stop-hours 4                             a host that ends a sync then
+ *   ... --stop-hours 1                             a host that ends a sync then, not after 4 hours; 0: never
  *   ... --scheduled                                the schedule starts the syncs, not the owner
  *
  * Needs Node 24. See README.md for what the numbers mean.
@@ -29,7 +29,7 @@ const { values, positionals } = parseArgs({
 		scale: { type: "string", default: "1" },
 		"max-syncs": { type: "string", default: "400" },
 		scheduled: { type: "boolean", default: false },
-		"stop-hours": { type: "string", default: "0" },
+		"stop-hours": { type: "string", default: "4" },
 		verbose: { type: "boolean", default: false },
 	},
 });
@@ -136,8 +136,14 @@ async function runOneConnector(name) {
 	let sync = 0;
 	let stoppedSync = -1;
 	const stopMs = Number(values["stop-hours"]) * HOUR;
+	let hostStops = () => {};
+	// The host's limit is looked at with each request, not with a timer: the
+	// clock does not see real work, so a timer would end a sync that reads a file.
+	const timeIsUp = () =>
+		stopMs > 0 && clock.now() - globalThis.__tenYearsSyncStart >= stopMs;
 	const answered = async (id) => {
 		const mine = sync;
+		if (timeIsUp()) hostStops();
 		if (stoppedSync === mine) return new Promise(() => {});
 		requests++;
 		if (id !== undefined) {
@@ -146,6 +152,7 @@ async function runOneConnector(name) {
 			seenRequests.set(id, sync);
 		}
 		await clock.latency(ANSWER_MS);
+		if (timeIsUp()) hostStops();
 		if (stoppedSync === mine) await new Promise(() => {});
 	};
 	const n = (count) => Math.max(1, Math.round(count * SCALE));
@@ -200,18 +207,13 @@ async function runOneConnector(name) {
 	const timeRangeFieldFor = consentTimeFieldResolver(name);
 	/** The host ends the sync: nothing more is answered, and collect() fails. */
 	const stopped = (collect) => async (ctx) => {
-		let timer;
 		const end = new Promise((_, reject) => {
-			timer = setTimeout(() => {
+			hostStops = () => {
 				stoppedSync = sync;
 				reject(new Error("the host's time limit"));
-			}, stopMs);
+			};
 		});
-		try {
-			await Promise.race([collect(ctx), end]);
-		} finally {
-			clearTimeout(timer);
-		}
+		await Promise.race([collect(ctx), end]);
 	};
 	async function oneSync() {
 		sync++;
@@ -425,7 +427,8 @@ async function runOneConnector(name) {
 
 async function runAll() {
 	const { sources } = await import("./sources.mjs");
-	const queue = positionals.length > 0 ? [...positionals] : Object.keys(sources);
+	const queue =
+		positionals.length > 0 ? [...positionals] : Object.keys(sources);
 	const results = [];
 	const child = (name) =>
 		new Promise((done) => {

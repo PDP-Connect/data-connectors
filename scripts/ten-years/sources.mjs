@@ -479,7 +479,8 @@ export const sources = {
 	polar_flow: {
 		make({ T, X, n, answered }) {
 			const data = T.fixtureData();
-			const count = n(DAYS);
+			// The connector starts at 2011 on purpose, so the data does too.
+			const count = Math.min(n(DAYS), (Date.UTC(2026, 11, 28) - Date.UTC(2011, 0, 1)) / 86_400_000 + 1);
 			const day = (i) => new Date(Date.UTC(2026, 11, 28) - i * 86_400_000).toISOString().slice(0, 10);
 			data.training = list(count, (i) => T.session(data, i + 1, day(i), 300 + i));
 			data.summaries = {};
