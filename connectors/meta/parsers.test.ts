@@ -107,6 +107,29 @@ test("mediaUrlOf passes over an empty picture entry", () => {
 	assert.equal(mediaUrlOf({ carousel_media: [{ image_versions2: { candidates } }] }), url);
 });
 
+test("mediaUrlOf: candidates that are not a list do not lose a later picture", () => {
+	const url = "https://example.invalid/preview.jpg";
+	const node = {
+		image_versions2: { candidates: { url: "bad" } },
+		carousel_media: [{ image_versions2: { candidates: [{ url }] } }],
+	} as unknown as Parameters<typeof mediaUrlOf>[0];
+	assert.equal(mediaUrlOf(node), url);
+});
+
+test("mediaUrlOf: an address that cannot be saved gives way to the next picture", () => {
+	const url = "https://example.invalid/preview.jpg";
+	const candidates = [{ url: "not a url" }, { url }];
+	assert.equal(mediaUrlOf({ image_versions2: { candidates } }), url);
+});
+
+test("mediaUrlOf: an empty first slide does not hide a later slide's picture", () => {
+	const url = "https://example.invalid/preview.jpg";
+	const node = {
+		carousel_media: [null, { image_versions2: { candidates: [{ url }] } }],
+	} as unknown as Parameters<typeof mediaUrlOf>[0];
+	assert.equal(mediaUrlOf(node), url);
+});
+
 test("mediaUrlOf: returns null (not empty string) when no image is present", () => {
 	assert.equal(mediaUrlOf({}), null);
 });

@@ -68,10 +68,18 @@ export function isoFromTakenAt(
 	return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 }
 
-/** Best available image URL for a post: single-image posts carry
- *  `image_versions2`; carousels nest the first slide's own
- *  `image_versions2`. Returns null rather than an empty string when
- *  neither is present. */
+function firstMediaUrl(candidates: unknown): string | null {
+	if (!Array.isArray(candidates)) return null;
+	for (const candidate of candidates) {
+		const url = candidate?.url;
+		if (typeof url === "string" && postsSchema.shape.media_url.safeParse(url).success) return url;
+	}
+	return null;
+}
+
+/** Best available image URL for a post: a usable direct image, else the
+ *  first usable image in a carousel. Returns null rather than an empty
+ *  string when no usable candidate is present. */
 export function mediaUrlOf(node: {
 	carousel_media?: Array<{
 		image_versions2?: {
@@ -82,13 +90,15 @@ export function mediaUrlOf(node: {
 		candidates?: Array<{ url?: string | null }> | null;
 	} | null;
 }): string | null {
-	const direct = node.image_versions2?.candidates?.find((candidate) => candidate?.url)?.url;
-	if (direct) {
-		return direct;
+	const direct = firstMediaUrl(node.image_versions2?.candidates);
+	if (direct) return direct;
+	if (Array.isArray(node.carousel_media)) {
+		for (const slide of node.carousel_media) {
+			const url = firstMediaUrl(slide?.image_versions2?.candidates);
+			if (url) return url;
+		}
 	}
-	const carousel =
-		node.carousel_media?.[0]?.image_versions2?.candidates?.find((candidate) => candidate?.url)?.url;
-	return carousel ?? null;
+	return null;
 }
 
 const MEDIA_TYPES: ReadonlyMap<unknown, MediaType> = new Map([
