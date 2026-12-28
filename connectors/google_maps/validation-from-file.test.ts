@@ -104,6 +104,22 @@ async function validateFile(
 	}
 }
 
+test("a missing local file asks for a local retry rather than another export", async () => {
+	const dir = mkdtempSync(join(tmpdir(), "pdpp-google-maps-missing-file-"));
+	try {
+		const result = await validateGoogleMapsTimelineArtifactFromFile(
+			join(dir, "missing.json"),
+			0,
+			{ fileSha256: "synthetic" },
+		);
+		assert.equal(result.status, "unsupported");
+		assert.match(result.remediation ?? "", /file could not be read.*try again/);
+		assert.doesNotMatch(result.remediation ?? "", /export from Google Maps/);
+	} finally {
+		rmSync(dir, { force: true, recursive: true });
+	}
+});
+
 test("validateGoogleMapsTimelineArtifactFromFile: legacy_records shape parity with the buffer-backed path", async () => {
 	const content = JSON.stringify(VALID_LEGACY);
 	const buffered = validateGoogleMapsTimelineArtifact(content, {
