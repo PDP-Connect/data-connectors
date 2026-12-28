@@ -338,3 +338,18 @@ test("an activity of the single pass that the host did not take twice arrives la
   for(let i=0;i<8&&f.stored.size===0;i++) await f.sync();
   assert.deepEqual([...f.stored.keys()],["99401"]);
 });
+test("an old activity that could not be read in the one pass through the deeper years is read again",async()=>{
+  const f=rolling(legacy);
+  const whole=activity(99201,"2018-05-20");
+  f.data.activities=[{...whole,startTimeGMT:null} as unknown as typeof whole];
+  const done=(state:unknown)=>(state as {activity_replay?:{deep_done?:boolean}})?.activity_replay?.deep_done===true;
+  let state:unknown;
+  for(let i=0;i<1100&&!done(state);i++) state=(await f.sync()).state;
+  assert.ok(done(state));
+  assert.equal(f.stored.size,0);
+  f.data.activities=[whole];
+  for(let i=0;i<8&&f.stored.size===0;i++) assert.ok((await f.sync()).requests.length<=3);
+  assert.deepEqual([...f.stored.keys()],["99201"]);
+  // Once read whole, the older years are left alone again.
+  for(let i=0;i<8;i++) assert.ok((await f.sync()).requests.at(-1)!.to>"2025-09-20");
+});
