@@ -16,6 +16,7 @@ import {
 	existsSync,
 	mkdirSync,
 	readdirSync,
+	readFileSync,
 	utimesSync,
 	writeFileSync,
 } from "node:fs";
@@ -836,7 +837,11 @@ test("attachments in a folder that cannot be read are reported, and the others a
 
 /** A server that stores uploaded files, or refuses them. */
 async function uploadServer(t: TestContext) {
-	const server = { accepts: true, env: {} as Record<string, string> };
+	const server = {
+		accepts: true,
+		env: {} as Record<string, string>,
+		uploads: 0,
+	};
 	const store = async (req: IncomingMessage) => {
 		const chunks: Buffer[] = [];
 		for await (const chunk of req) chunks.push(chunk as Buffer);
@@ -850,6 +855,7 @@ async function uploadServer(t: TestContext) {
 		};
 	};
 	const http = createServer((req, res) => {
+		server.uploads += 1;
 		store(req).then((blob) => {
 			res.writeHead(server.accepts ? 201 : 403, {
 				"Content-Type": "application/json",
@@ -933,6 +939,146 @@ test("a stored picture keeps its file while others are missing, refused or not a
 		"never stored, so its record arrives without the file",
 	);
 	assert.deepEqual(coverage(refused, "attachments"), ["1 of 3"]);
+});
+
+/** Syncs one picture, and says what the sync uploaded and which records it sent. */
+async function pictureSyncs(t: TestContext, keptFolder = false) {
+	const person = await Person.create(t);
+	const server = await uploadServer(t);
+	const exportDir = join(dirname(person.tmp), "kept");
+	const env: Record<string, string> = keptFolder
+		? { SIGNAL_ATTACHMENTS_EXPORT_DIR: exportDir }
+		: {};
+	const sync = async (
+		more: {
+			bytes?: Buffer;
+			database?: SignalExportFixtureOptions;
+			fullRefresh?: boolean;
+			resources?: string[];
+		} = {},
+	) => {
+		const before = server.uploads;
+		const messages = await person.sync(
+			more.database ?? TWO_PICTURES,
+			{
+				env: { ...server.env, ...env },
+				fullRefresh: more.fullRefresh ?? false,
+				streams: [
+					more.resources
+						? { name: "attachments", resources: more.resources }
+						: "attachments",
+				],
+			},
+			{ attachments: [exported(more.bytes ?? PICTURE, T0, "image.jpg")] },
+		);
+		return {
+			coverage: coverage(messages, "attachments"),
+			sent: sentIds(messages, "attachments").length,
+			uploads: server.uploads - before,
+		};
+	};
+	const only = () => {
+		const all = [...person.stored("attachments").values()];
+		assert.equal(all.length, 1);
+		return {
+			file: (all[0]?.blob_ref as { sha256?: string } | null)?.sha256,
+			messageId: all[0]?.message_id,
+		};
+	};
+	return { exportDir, only, person, server, sync };
+}
+
+const SENT_ONCE = { coverage: ["1 of 1"], sent: 1, uploads: 1 };
+const NOTHING_SENT = { coverage: ["1 of 1"], sent: 0, uploads: 0 };
+
+for (const keptFolder of [false, true]) {
+	const folder = keptFolder ? "kept" : "temporary";
+
+	test(`a stored picture is not uploaded again, except by a full refresh (${folder} folder)`, async (t) => {
+		const { only, sync } = await pictureSyncs(t, keptFolder);
+		assert.deepEqual(await sync(), SENT_ONCE);
+		assert.deepEqual(await sync(), NOTHING_SENT);
+		assert.deepEqual(await sync(), NOTHING_SENT, "remembered in a quiet sync");
+		assert.deepEqual(await sync({ fullRefresh: true }), SENT_ONCE);
+		assert.deepEqual(await sync(), NOTHING_SENT);
+		assert.equal(only().file, sha256(PICTURE));
+	});
+}
+
+test("a picture whose message became known is sent again, with its file", async (t) => {
+	const { only, sync } = await pictureSyncs(t);
+	await sync({ database: { ...TWO_PICTURES, messageAttachments: [] } });
+	assert.deepEqual(only(), { file: sha256(PICTURE), messageId: null });
+	assert.deepEqual(await sync(), SENT_ONCE);
+	assert.deepEqual(only(), { file: sha256(PICTURE), messageId: FIRST });
+	assert.deepEqual(await sync(), NOTHING_SENT);
+});
+
+test("a position from an older version uploads once more, and then nothing", async (t) => {
+	const { person, sync } = await pictureSyncs(t);
+	await sync();
+	const { fingerprints, ...older } = person.state.attachments as Row;
+	assert.equal(Object.keys(fingerprints as Row).length, 1);
+	assert.ok(Array.isArray(older.with_file), "older versions read this list");
+	person.state.attachments = older;
+	assert.deepEqual(await sync(), SENT_ONCE);
+	assert.deepEqual(await sync(), NOTHING_SENT);
+});
+
+test("an upload that failed is tried again, for a new picture and a changed one", async (t) => {
+	const { only, server, sync } = await pictureSyncs(t);
+	const unlinked = { database: { ...TWO_PICTURES, messageAttachments: [] } };
+	server.accepts = false;
+	for (let i = 0; i < 2; i += 1) {
+		assert.equal((await sync(unlinked)).uploads, 1);
+	}
+	server.accepts = true;
+	assert.deepEqual(await sync(unlinked), SENT_ONCE);
+	server.accepts = false;
+	for (let i = 0; i < 2; i += 1) {
+		assert.equal((await sync()).uploads, 1, "changed, so not skipped");
+		assert.deepEqual(only(), { file: sha256(PICTURE), messageId: null });
+	}
+	server.accepts = true;
+	assert.deepEqual(await sync(), SENT_ONCE);
+	assert.deepEqual(only(), { file: sha256(PICTURE), messageId: FIRST });
+	assert.deepEqual(await sync(), NOTHING_SENT);
+});
+
+test("a picture that a request leaves out is sent by the next one that includes it", async (t) => {
+	const { only, sync } = await pictureSyncs(t);
+	assert.equal((await sync({ resources: [sha256("another")] })).sent, 0);
+	assert.deepEqual(await sync(), SENT_ONCE);
+	assert.deepEqual(await sync(), NOTHING_SENT);
+	assert.equal(only().file, sha256(PICTURE));
+});
+
+test("a file that was replaced under its old name in a kept folder is sent again", async (t) => {
+	const { exportDir, only, sync } = await pictureSyncs(t, true);
+	await sync();
+	// As large as before and with the same time, so only its content differs.
+	const replaced = Buffer.from("other picture");
+	assert.equal(replaced.length, PICTURE.length);
+	assert.deepEqual(await sync({ bytes: replaced }), SENT_ONCE);
+	assert.equal(
+		sha256(readFileSync(join(exportDir, "Alex", "image.jpg"))),
+		only().file,
+	);
+	assert.equal(only().file, sha256(replaced));
+	assert.deepEqual(await sync({ bytes: replaced }), NOTHING_SENT);
+});
+
+test("doubled copies are also deleted in a sync that has nothing to upload", async (t) => {
+	const { person, sync } = await pictureSyncs(t);
+	await sync();
+	const [old = ""] = leave(person, `${OLD_FOLDER}1`, {
+		"Alex/image.jpg": PICTURE,
+	});
+	const { uploads } = await sync();
+	assert.equal(uploads, 0);
+	assert.ok(!person.stored("attachments").has(old));
+	assert.equal(person.stored("attachments").size, 1);
+	assert.deepEqual(person.folders(), []);
 });
 
 test("items that stay unreadable do not make a sync start over, and every sync says so", async (t) => {
