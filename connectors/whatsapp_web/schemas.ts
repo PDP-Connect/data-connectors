@@ -95,7 +95,7 @@ export const attachmentsSchema = z.object({
 	size_bytes: z.number().int().min(0).nullable(),
 	content_sha256: z.string().length(64).nullable(),
 	sent_at: nullableDateTime,
-	hydration_status: z.enum(["failed", "hydrated", "missing"]),
+	hydration_status: z.enum(["failed", "hydrated", "missing", "too_large"]),
 	hydration_error: z.string().max(200).nullable(),
 	blob_ref: z
 		.object({

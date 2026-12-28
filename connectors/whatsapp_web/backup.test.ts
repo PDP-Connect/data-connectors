@@ -25,7 +25,12 @@ import { ReferenceBlobUploadFailure } from "../../packages/polyfill-connectors/s
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { BackupImport, findBackup } from "./backup-import.ts";
 import { type BackupMark, type MediaMark, messageKey } from "./backup-mark.ts";
-import { findMediaFolder, sendMedia, type Upload } from "./backup-media.ts";
+import {
+	findMediaFolder,
+	sendMedia,
+	takenUnder,
+	type Upload,
+} from "./backup-media.ts";
 import { type BackupError, openBackup } from "./backup-open.ts";
 import {
 	BackupReader,
@@ -338,6 +343,14 @@ function browser(oldest: number) {
 					body: "new",
 					t: oldest + 100,
 				},
+				{
+					id: `true_${chatId}_BBB`,
+					from_me: true,
+					remote: chatId,
+					type: "image",
+					caption: "from the browser",
+					t: oldest,
+				},
 			],
 			messages: [],
 			complete: true,
@@ -364,6 +377,7 @@ async function sync(
 	limits: Record<string, unknown> = {},
 	mayFail = false,
 	upload?: Upload,
+	onlyFile?: string,
 ) {
 	let failed: string | null = null;
 	const progress: string[] = [];
@@ -378,6 +392,12 @@ async function sync(
 			},
 			backup,
 			...(upload ? { upload } : {}),
+			...(onlyFile
+				? {
+						isRecordSelected: (stream: string, data: { id?: unknown }) =>
+							stream !== "attachments" || data.id === onlyFile,
+					}
+				: {}),
 			state,
 		},
 		stores,
@@ -436,7 +456,7 @@ test("the backup adds the past once, and the browser's copy of a message stays",
 	);
 	assert.deepEqual(
 		messages.filter((m) => m.chat_id === LID_CHAT).map((m) => m.id),
-		["CCC", "NEW", "AAA", "BBB", "III"].map(
+		["CCC", "NEW", "BBB", "AAA", "III"].map(
 			(key) => `${["NEW", "BBB"].includes(key)}_${LID_CHAT}_${key}`,
 		),
 	);
@@ -468,7 +488,7 @@ test("the backup adds the past once, and the browser's copy of a message stays",
 	);
 	const later = browser(1_700_000_003);
 	const next = await sync(later.stores, null, { chats: r.cursor });
-	assert.equal(next.records("messages").length, 2);
+	assert.equal(next.records("messages").length, 3);
 	assert.deepEqual(next.gaps, []);
 	assert.equal(later.asked(), 0);
 	assert.deepEqual(next.cursor.backup, r.cursor.backup);
@@ -543,6 +563,11 @@ test("the page script writes one id for a message, whichever id it holds for the
 	);
 });
 
+/** A message somebody sent, and one of the owner's own: the proof whose backup it is. */
+const MINE: Array<[string, boolean]> = [
+	["CCC", false],
+	["BBB", true],
+];
 type Walked = Awaited<ReturnType<WhatsAppWebStores["readChatMessages"]>>;
 
 /** A browser with these chats, each holding these messages: [key, from me]. */
@@ -594,7 +619,7 @@ test("a chat only the backup has keeps its messages when its title cannot be sto
 		`UPDATE chat SET subject = ${sqlText(UNSAFE)} WHERE _id = 2;`,
 	);
 	const r = await sync(
-		browserOf({ [LID_CHAT]: { keys: [["CCC", false]] } }),
+		browserOf({ [LID_CHAT]: { keys: MINE } }),
 		await BackupImport.open(file, KEY, null),
 	);
 	const group = r.records("chats").find((c) => c.id === "120@g.us");
@@ -614,6 +639,7 @@ test("a person the backup knows by another id is found by a shared message", asy
 				keys: [
 					["AAA", false],
 					["CCC", false],
+					["BBB", true],
 				],
 			},
 		}),
@@ -634,7 +660,7 @@ test("a person the browser lists under both ids gets no message twice", async ()
 	const r = await sync(
 		browserOf({
 			"1555@c.us": { keys: [["AAA", false]] },
-			[LID_CHAT]: { keys: [["CCC", false]] },
+			[LID_CHAT]: { keys: MINE },
 		}),
 		await BackupImport.open(file, KEY, null),
 	);
@@ -737,7 +763,7 @@ test("the backup is not marked as taken while the browser withheld a chat it hol
 
 test("a backup taken without groups is read again when groups are asked for", async () => {
 	const file = await givenBackup("later-groups");
-	const world = browserOf({ [LID_CHAT]: { keys: [["CCC", false]] } });
+	const world = browserOf({ [LID_CHAT]: { keys: MINE } });
 	const r = await sync(
 		world,
 		await BackupImport.open(file, KEY, null, false),
@@ -755,13 +781,13 @@ test("a backup taken without groups is read again when groups are asked for", as
 test("a limited run says that it leaves the backup unread", async () => {
 	const file = await givenBackup("limited");
 	const r = await sync(
-		browserOf({ [LID_CHAT]: { keys: [["CCC", false]] } }),
+		browserOf({ [LID_CHAT]: { keys: MINE } }),
 		await BackupImport.open(file, KEY, null),
 		{},
 		["chats", "messages"],
 		{ resources: [LID_CHAT] },
 	);
-	assert.equal(r.records("messages").length, 1);
+	assert.equal(r.records("messages").length, MINE.length);
 	assert.match(r.progress.join("\n"), /only read when all chats/u);
 });
 
@@ -835,7 +861,15 @@ const openWithMedia = (
 	file: string,
 	mark: BackupMark | null = null,
 	media: MediaMark | null = null,
-) => BackupImport.open(file, KEY, mark, true, media?.fingerprint ?? null);
+) =>
+	BackupImport.open(
+		file,
+		KEY,
+		mark,
+		true,
+		(fingerprint) =>
+			takenUnder(fingerprint, { name: "attachments" }) === media?.taken,
+	);
 
 test("files of the backup are stored once, each with its message", async () => {
 	const phone = await phoneFolder("media", [IMAGE, VOICE, DOCUMENT]);
@@ -862,12 +896,7 @@ test("files of the backup are stored once, each with its message", async () => {
 	assert.deepEqual(
 		files.map((f) => [f.id, f.message_id, f.filename, f.content_type]),
 		[
-			[
-				`true_${LID_CHAT}_BBB`,
-				`true_${LID_CHAT}_BBB`,
-				"IMG-1.jpg",
-				"image/jpeg",
-			],
+			["true_120@g.us_EEE", "true_120@g.us_EEE", "x.pdf", "application/pdf"],
 			// The browser has this message too, and its copy is the one stored.
 			[
 				`false_${LID_CHAT}_CCC`,
@@ -875,7 +904,12 @@ test("files of the backup are stored once, each with its message", async () => {
 				"PTT-1.opus",
 				"audio/ogg",
 			],
-			["true_120@g.us_EEE", "true_120@g.us_EEE", "x.pdf", "application/pdf"],
+			[
+				`true_${LID_CHAT}_BBB`,
+				`true_${LID_CHAT}_BBB`,
+				"IMG-1.jpg",
+				"image/jpeg",
+			],
 		],
 	);
 	const ids = new Set(first.records("messages").map((m) => m.id));
@@ -883,7 +917,7 @@ test("files of the backup are stored once, each with its message", async () => {
 	assert.ok(files.every((f) => f.hydration_status === "hydrated"));
 	assert.deepEqual(
 		host.kept.map(([, content]) => content),
-		[IMAGE, VOICE, DOCUMENT].map((file) => `invented ${file}`),
+		[DOCUMENT, VOICE, IMAGE].map((file) => `invented ${file}`),
 	);
 	assert.equal(first.coverageOf("attachments")?.covered, 3);
 	assert.match(first.progress.join("\n"), /Adding 3 photos, videos and files/u);
@@ -902,7 +936,7 @@ test("files of the backup are stored once, each with its message", async () => {
 
 test("files asked for later come without sending the messages again", async () => {
 	const phone = await phoneFolder("media-later", [IMAGE, VOICE, DOCUMENT]);
-	const world = browserOf({ [LID_CHAT]: { keys: [["CCC", false]] } });
+	const world = browserOf({ [LID_CHAT]: { keys: MINE } });
 	const first = await sync(
 		world,
 		await BackupImport.open(phone.backup, KEY, null),
@@ -917,14 +951,18 @@ test("files asked for later come without sending the messages again", async () =
 		false,
 		store().upload,
 	);
-	assert.equal(r.records("messages").length, 1, "only the browser's own");
+	assert.equal(
+		r.records("messages").length,
+		MINE.length,
+		"only the browser's own",
+	);
 	assert.equal(r.records("chats").length, 1);
 	assert.equal(r.records("attachments").length, 3);
 	assert.deepEqual(r.cursor.backup, first.cursor.backup);
 });
 
 test("without a backup or its Media folder the files wait, and nothing else does", async () => {
-	const world = browserOf({ [LID_CHAT]: { keys: [["CCC", false]] } });
+	const world = browserOf({ [LID_CHAT]: { keys: MINE } });
 	const none = await sync(world, null, {}, ALL);
 	assert.deepEqual(
 		none.skips.map((s) => [s.stream, s.reason]),
@@ -960,7 +998,7 @@ test("a file is only read from inside the given folder", async () => {
 	);
 	const host = store();
 	const r = await sync(
-		browserOf({ [LID_CHAT]: { keys: [["CCC", false]] } }),
+		browserOf({ [LID_CHAT]: { keys: MINE } }),
 		await openWithMedia(phone.backup),
 		{},
 		ALL,
@@ -982,62 +1020,152 @@ test("a stopped or refused file comes with a later run, a missing one with a lat
 	const pass = async (
 		prior: MediaMark | null,
 		upload: Upload,
-		timeLimitMs = 1_000,
-		now: () => number = () => 0,
+		more: Partial<Parameters<typeof sendMedia>[0]> = {},
 	) => {
 		const backup = await openWithMedia(phone.backup);
 		assert.ok(backup);
 		backup.matchChats(new Set());
 		const sent: string[] = [];
+		const progress: string[] = [];
 		try {
 			const outcome = await sendMedia({
 				backup,
 				folder,
 				prior,
+				taken: "all",
 				upload,
 				emitRecord: async (f) => {
 					sent.push(`${String(f.hydration_status)} ${String(f.filename)}`);
 				},
-				progress: async () => undefined,
-				timeLimitMs,
-				now,
+				progress: async (message) => {
+					progress.push(message);
+				},
+				now: () => 0,
+				...more,
 			});
-			return { ...outcome, sent };
+			return { ...outcome, sent, progress };
 		} finally {
 			await backup.close();
 		}
 	};
-	// The clock runs out after the first file.
+	// The clock runs out after the first file; the newest comes first.
 	let clock = 0;
-	const stopped = await pass(null, store().upload, 2_500, () => {
-		clock += 1_000;
-		return clock;
+	const stopped = await pass(null, store().upload, {
+		timeLimitMs: 2_500,
+		now: () => {
+			clock += 1_000;
+			return clock;
+		},
 	});
 	assert.equal(stopped.timeIsUp, true);
-	assert.equal(stopped.mark.fingerprint, null, "the backup is opened again");
-	assert.deepEqual(stopped.sent, ["hydrated IMG-1.jpg"]);
+	assert.equal(stopped.mark.taken, null, "the backup is opened again");
+	assert.deepEqual(stopped.sent, ["hydrated x.pdf"]);
 
 	const refused = await pass(
 		stopped.mark,
-		store((id) => id.endsWith("_EEE")).upload,
+		store((id) => id.endsWith("_BBB")).upload,
 	);
-	assert.deepEqual(refused.sent.slice(-2), [
-		"missing PTT-1.opus",
-		"failed x.pdf",
-	]);
-	assert.equal(refused.mark.fingerprint, null);
-	assert.equal(refused.mark.owed.length, 2);
+	assert.deepEqual(refused.sent, ["missing PTT-1.opus", "failed IMG-1.jpg"]);
+	assert.equal(refused.mark.taken, null);
+
+	// A server that is away takes nothing back that is stored or named.
+	const away = await pass(refused.mark, store(() => true).upload);
+	assert.deepEqual(away.sent, []);
+	assert.equal(away.mark.stored, refused.mark.stored);
 
 	const taken = await pass(refused.mark, store().upload);
-	assert.ok(taken.sent.includes("hydrated x.pdf"));
-	assert.ok(!taken.sent.includes("missing PTT-1.opus"), "named once");
-	assert.ok(taken.mark.fingerprint);
-	assert.equal(taken.mark.owed.length, 1);
+	assert.deepEqual(taken.sent, ["hydrated IMG-1.jpg"]);
+	assert.equal(taken.mark.taken, "all");
 
+	// The phone got an older file after newer ones were stored.
 	await phone.put(VOICE);
 	const found = await pass(taken.mark, store().upload);
-	assert.ok(found.sent.includes("hydrated PTT-1.opus"));
-	assert.deepEqual(found.mark.owed, []);
+	assert.deepEqual(found.sent, ["hydrated PTT-1.opus"]);
+	assert.equal(found.mark.named, "");
+	assert.deepEqual((await pass(found.mark, store().upload)).sent, []);
+
+	// Too large for the server: named with its size, and not asked for again
+	// until the server takes more.
+	const large = await pass(null, store().upload, { largest: 10 });
+	assert.deepEqual(
+		large.sent.map((f) => f.split(" ")[0]),
+		["too_large", "too_large", "too_large"],
+	);
+	assert.equal(large.mark.taken, "all");
+	assert.match(large.progress.at(-1) ?? "", /3 are larger than/u);
+	assert.deepEqual((await pass(large.mark, store().upload)).sent.length, 3);
+	assert.notEqual(
+		takenUnder("one", undefined, 10),
+		takenUnder("one", undefined, 20),
+	);
+});
+
+test("files a limited sync leaves out are not sent, and come when the limit is gone", async () => {
+	const phone = await phoneFolder("limited-files", [IMAGE, VOICE, DOCUMENT]);
+	const host = store();
+	const run = async (state: Record<string, unknown>, only?: string) =>
+		sync(
+			browserOf({ [LID_CHAT]: { keys: MINE } }),
+			await openWithMedia(phone.backup, null, state.attachments as MediaMark),
+			state,
+			ALL,
+			{},
+			false,
+			host.upload,
+			only,
+		);
+	const narrow = await run({}, "true_120@g.us_EEE");
+	assert.deepEqual(
+		host.kept.map(([id]) => id),
+		["true_120@g.us_EEE"],
+	);
+	const wide = await run({ attachments: narrow.place });
+	assert.equal(wide.records("attachments").length, 2);
+	assert.equal(host.kept.length, 3);
+});
+
+test("a file does not point to a message or chat that is not stored", async () => {
+	const phone = await phoneFolder(
+		"unstored",
+		[IMAGE, VOICE, DOCUMENT],
+		`UPDATE message_media SET media_caption = ${sqlText(UNSAFE)} WHERE message_row_id = 6;`,
+	);
+	const r = await sync(
+		browserOf({ [LID_CHAT]: { keys: MINE } }),
+		await openWithMedia(phone.backup),
+		{},
+		ALL,
+		{},
+		false,
+		store().upload,
+	);
+	const ids = new Set(r.records("messages").map((m) => m.id));
+	const files = r.records("attachments");
+	assert.equal(files.length, 3);
+	assert.equal(files.filter((f) => f.message_id === null).length, 1);
+	assert.ok(
+		files.every(
+			(f) => f.message_id === null || ids.has(f.message_id as string),
+		),
+	);
+});
+
+test("a backup that was given and not used is not called complete", async () => {
+	const phone = await phoneFolder("alone", [IMAGE]);
+	const world = browserOf({ [LID_CHAT]: { keys: MINE } });
+	for (const prior of [
+		{},
+		{ attachments: { taken: "x", stored: "", named: "" } },
+	]) {
+		const r = await sync(world, await openWithMedia(phone.backup), prior, [
+			"attachments",
+		]);
+		assert.equal(r.coverageOf("attachments"), undefined);
+		assert.deepEqual(
+			r.skips.map((s) => [s.reason, /was not used/u.test(String(s.message))]),
+			[["backup_deferred", true]],
+		);
+	}
 });
 
 test("a host that takes no files now is not asked for every one", async () => {
@@ -1049,7 +1177,7 @@ test("a host that takes no files now is not asked for every one", async () => {
 	const phone = await phoneFolder("refusing", [IMAGE], more);
 	let asked = 0;
 	const r = await sync(
-		browserOf({ [LID_CHAT]: { keys: [["CCC", false]] } }),
+		browserOf({ [LID_CHAT]: { keys: MINE } }),
 		await openWithMedia(phone.backup),
 		{},
 		ALL,
@@ -1064,6 +1192,5 @@ test("a host that takes no files now is not asked for every one", async () => {
 	assert.deepEqual(r.skips, []);
 	assert.equal(r.coverageOf("attachments"), undefined, "not called complete");
 	assert.match(r.progress.at(-1) ?? "", /5 could not be stored/u);
-	assert.equal(r.place?.fingerprint, null);
-	assert.equal(r.place?.owed.length, 6, "and the missing voice message");
+	assert.equal(r.place?.taken, null);
 });

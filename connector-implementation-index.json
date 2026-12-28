@@ -32603,8 +32603,8 @@
 								},
 								"hydration_status": {
 									"type": "string",
-									"enum": ["failed", "hydrated", "missing"],
-									"description": "hydrated: the file is stored. missing: the phone's folder no longer has it. failed: it could not be stored yet."
+									"enum": ["failed", "hydrated", "missing", "too_large"],
+									"description": "hydrated: the file is stored. missing: it was not in the given folder. too_large: the server does not take a file of this size. failed: it could not be stored yet."
 								},
 								"hydration_error": {
 									"type": ["string", "null"],

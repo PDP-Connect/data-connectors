@@ -31,27 +31,24 @@ export function parseBackupMark(cursor: unknown): BackupMark | null {
 	};
 }
 
-/** How far the files of a backup were sent; the place of `attachments`. */
+/** Which files of the backups are here; the place of `attachments`. */
 export interface MediaMark {
-	/** The backup whose files were all taken; null while some are waiting. */
-	fingerprint: string | null;
-	/** Per chat, the time (seconds) up to which its files were handled. */
-	to: Record<string, number>;
-	/** Earlier files that were not there or could not be stored. */
-	owed: string[];
+	/** What was taken in full: a backup under one choice of records and one
+	 *  size limit. Null while some of its files are still to come. */
+	taken: string | null;
+	/** The stored files, and those named without their content: see `FileSet`. */
+	stored: string;
+	named: string;
 }
 
 export function parseMediaMark(cursor: unknown): MediaMark | null {
 	const mark = cursor as Partial<MediaMark> | null | undefined;
-	if (typeof mark?.to !== "object" || !Array.isArray(mark.owed)) return null;
+	if (typeof mark?.stored !== "string" || typeof mark.named !== "string")
+		return null;
 	return {
-		fingerprint: typeof mark.fingerprint === "string" ? mark.fingerprint : null,
-		to: Object.fromEntries(
-			Object.entries(mark.to ?? {}).filter(
-				([, time]) => typeof time === "number" && Number.isFinite(time),
-			),
-		),
-		owed: mark.owed.filter((id) => typeof id === "string"),
+		taken: typeof mark.taken === "string" ? mark.taken : null,
+		stored: mark.stored,
+		named: mark.named,
 	};
 }
 

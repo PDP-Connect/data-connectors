@@ -9,10 +9,14 @@
  * only from inside the given folder: its path comes out of a database.
  */
 
+import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import type {
+	RecordData,
+	StreamScope,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { contentTypeForFileName } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
 import {
 	makeReferenceBlobUploader,
@@ -25,9 +29,72 @@ import { cleanText, secondsToIso } from "./parsers.ts";
 
 /** A host ends a run after four hours and then keeps nothing of its place. */
 const TIME_LIMIT_MS = 90 * 60_000;
-/** A server that refuses this many files in a row is not taking files now. */
+/** A server that refuses this many files in a row may not be taking files now.
+ *  They go to the end of the next run, so that they cannot hold up the others. */
 const REFUSALS_IN_A_ROW = 5;
 const PROGRESS_EVERY_MS = 10_000;
+
+/** The largest file the server takes in one piece: the only place that says it. */
+const LARGEST_FILE_BYTES = 50 * 1024 * 1024;
+
+export function largestFileBytes(env: NodeJS.ProcessEnv = process.env): number {
+	const given = Number(env.PDPP_BLOB_UPLOAD_MAX_BYTES);
+	return Number.isSafeInteger(given) && given > 0 ? given : LARGEST_FILE_BYTES;
+}
+
+/**
+ * What a backup is taken under. With another choice of records, or a server
+ * that takes larger files, the same backup has more to give.
+ */
+export function takenUnder(
+	fingerprint: string,
+	scope: StreamScope | undefined,
+	largest = largestFileBytes(),
+): string {
+	return [
+		fingerprint,
+		String(largest),
+		JSON.stringify([scope?.resources ?? null, scope?.time_range ?? null]),
+	].join(" ");
+}
+
+const FILE_KEY_LENGTH = 8;
+
+/**
+ * Many file ids in a small text: 48 bits of each id's hash. With 200,000 files
+ * the chance that any two are the same is under one in ten thousand.
+ */
+class FileSet {
+	private readonly keys = new Set<string>();
+
+	constructor(saved = "") {
+		for (let i = 0; i + FILE_KEY_LENGTH <= saved.length; i += FILE_KEY_LENGTH)
+			this.keys.add(saved.slice(i, i + FILE_KEY_LENGTH));
+	}
+
+	private static key(id: string): string {
+		return createHash("sha256")
+			.update(id)
+			.digest("base64url")
+			.slice(0, FILE_KEY_LENGTH);
+	}
+
+	has(id: string): boolean {
+		return this.keys.has(FileSet.key(id));
+	}
+
+	add(id: string): void {
+		this.keys.add(FileSet.key(id));
+	}
+
+	delete(id: string): void {
+		this.keys.delete(FileSet.key(id));
+	}
+
+	toString(): string {
+		return [...this.keys].join("");
+	}
+}
 
 export type Upload = (args: {
 	id: string;
@@ -58,26 +125,32 @@ export function hostUpload(
 		});
 }
 
-/** The folder that holds Media, or null: the backup came without its files. */
+/** The Media folder beside the backup, or null: it came without its files. */
 export async function findMediaFolder(backup: string): Promise<string | null> {
 	const beside = path.dirname(backup);
-	for (const folder of [beside, path.dirname(beside)]) {
-		if (folder !== beside && path.basename(beside) !== "Databases") continue;
-		const media = await stat(path.join(folder, "Media")).catch(() => null);
-		if (media?.isDirectory()) return await realpath(folder);
+	const folder =
+		path.basename(beside) === "Databases" ? path.dirname(beside) : beside;
+	try {
+		const media = await realpath(path.join(folder, "Media"));
+		return (await stat(media)).isDirectory() ? media : null;
+	} catch {
+		return null;
 	}
-	return null;
 }
 
-/** The file inside the folder; null when it is not there or lies outside. */
+const IN_MEDIA = "Media/";
+
+/** The file inside the Media folder; null when it is not there or lies outside. */
 async function fileInside(
-	folder: string,
+	media: string,
 	filePath: string,
 ): Promise<{ path: string; size: number } | null> {
-	if (filePath.includes("\0") || path.isAbsolute(filePath)) return null;
+	if (!filePath.startsWith(IN_MEDIA) || filePath.includes("\0")) return null;
 	try {
-		const real = await realpath(path.join(folder, filePath));
-		if (!real.startsWith(folder + path.sep)) return null;
+		const real = await realpath(
+			path.join(media, filePath.slice(IN_MEDIA.length)),
+		);
+		if (!real.startsWith(media + path.sep)) return null;
 		const found = await stat(real);
 		return found.isFile() ? { path: real, size: found.size } : null;
 	} catch {
@@ -88,10 +161,11 @@ async function fileInside(
 type Found = OwnedMedia & {
 	file: Awaited<ReturnType<typeof fileInside>>;
 };
+type Status = "failed" | "hydrated" | "missing" | "too_large";
 
 function record(
 	{ item, chatId, messageId, file }: Found,
-	status: "failed" | "hydrated" | "missing",
+	status: Status,
 	mimeType: string,
 	blob: ReferenceBlobRef | null,
 ): RecordData {
@@ -135,123 +209,135 @@ export interface MediaOutcome {
 }
 
 export async function sendMedia(args: {
-	backup: BackupImport;
+	backup: Pick<BackupImport, "media">;
+	/** The Media folder. */
 	folder: string;
 	prior: MediaMark | null;
+	/** What `taken` says when every file was handled. */
+	taken: string;
 	upload: Upload;
 	emitRecord: (record: RecordData) => Promise<void>;
+	/** False for a record the run was not asked for: its file stays unread. */
+	isSelected?: (record: RecordData) => boolean;
 	progress: (message: string) => Promise<void>;
+	largest?: number;
 	timeLimitMs?: number;
 	now?: () => number;
 }): Promise<MediaOutcome> {
 	const now = args.now ?? Date.now;
-	const to: Record<string, number> = { ...args.prior?.to };
-	const owed = new Set(args.prior?.owed);
-	const wasOwed = new Set(owed);
-	// One list per chat, oldest first, so that a time says how far a chat is.
-	const byChat = new Map<string, Found[]>();
-	const inBackup = new Set<string>();
+	const largest = args.largest ?? largestFileBytes();
+	const stored = new FileSet(args.prior?.stored);
+	const named = new FileSet(args.prior?.named);
+	await args.progress("Looking for new files in your WhatsApp folder");
+	const waiting: Found[] = [];
 	let bytes = 0;
 	let files = 0;
 	for (const media of args.backup.media()) {
-		const { item, chatId } = media;
-		inBackup.add(item.id);
-		// Files of the very second a run ended at are sent again.
-		if (item.t < (to[chatId] ?? 0) && !owed.has(item.id)) continue;
-		const file = await fileInside(args.folder, item.filePath);
-		if (file !== null) {
+		if (stored.has(media.item.id)) continue;
+		const file = await fileInside(args.folder, media.item.filePath);
+		const found = { ...media, file };
+		const example = record(found, "missing", mimeTypeOf(found), null);
+		if (args.isSelected?.(example) === false) continue;
+		waiting.push(found);
+		if (file !== null && file.size <= largest) {
 			bytes += file.size;
 			files += 1;
 		}
-		const list = byChat.get(chatId);
-		if (list) list.push({ ...media, file });
-		else byChat.set(chatId, [{ ...media, file }]);
 	}
-	for (const id of owed) if (!inBackup.has(id)) owed.delete(id);
+	// Files that did not come before go last; else the newest come first.
+	const order = new Map(
+		waiting.map((found) => [found, named.has(found.item.id)]),
+	);
+	waiting.sort(
+		(a, b) =>
+			Number(order.get(a)) - Number(order.get(b)) || b.item.t - a.item.t,
+	);
 	await args.progress(
 		files === 0
 			? "Your WhatsApp folder holds no new photos, videos or files"
 			: `Adding ${count(files)} photos, videos and files (${amount(bytes)}) from your WhatsApp folder`,
 	);
 
+	/** A file without its content is named once, not at every backup. */
+	const name = async (found: Found, status: Status) => {
+		if (named.has(found.item.id)) return;
+		await args.emitRecord(record(found, status, mimeTypeOf(found), null));
+		named.add(found.item.id);
+	};
 	const startedMs = now();
 	let toldMs = startedMs;
 	let sentBytes = 0;
 	let sent = 0;
 	let missing = 0;
+	let tooLarge = 0;
 	let failed = 0;
-	let refused = 0;
-	let inARow = 0;
+	let serverFailures = 0;
+	let refusedInARow = 0;
 	let timeIsUp = false;
-	const isStopped = () => timeIsUp || inARow >= REFUSALS_IN_A_ROW;
-	for (const [chatId, list] of byChat) {
+	const isStopped = () => timeIsUp || refusedInARow >= REFUSALS_IN_A_ROW;
+	for (const found of waiting) {
+		const { item, file } = found;
+		timeIsUp = now() - startedMs > (args.timeLimitMs ?? TIME_LIMIT_MS);
 		if (isStopped()) break;
-		list.sort((a, b) => a.item.t - b.item.t);
-		for (const found of list) {
-			const { item, file } = found;
-			timeIsUp = now() - startedMs > (args.timeLimitMs ?? TIME_LIMIT_MS);
-			if (isStopped()) break;
+		if (file === null) {
+			missing += 1;
+			await name(found, "missing");
+			continue;
+		}
+		if (file.size > largest) {
+			tooLarge += 1;
+			await name(found, "too_large");
+			continue;
+		}
+		try {
 			const mimeType = mimeTypeOf(found);
-			if (file === null) {
-				missing += 1;
-				// Named once: the phone may have deleted it long ago.
-				if (!wasOwed.has(item.id))
-					await args.emitRecord(record(found, "missing", mimeType, null));
-				owed.add(item.id);
-			} else {
-				try {
-					const blob = await args.upload({
-						id: item.id,
-						filePath: file.path,
-						mimeType,
-					});
-					await args.emitRecord(record(found, "hydrated", mimeType, blob));
-					owed.delete(item.id);
-					inARow = 0;
-					sent += 1;
-					sentBytes += file.size;
-				} catch (error) {
-					if (!(error instanceof ReferenceBlobUploadFailure)) throw error;
-					failed += 1;
-					// A file that cannot be read says nothing about the server.
-					if (error.kind !== "source_content_failed") {
-						refused += 1;
-						inARow += 1;
-					}
-					if (!wasOwed.has(item.id))
-						await args.emitRecord(record(found, "failed", mimeType, null));
-					owed.add(item.id);
-				}
-			}
-			to[chatId] = Math.max(to[chatId] ?? 0, item.t);
-			if (now() - toldMs >= PROGRESS_EVERY_MS) {
-				toldMs = now();
-				await args.progress(
-					`Added ${count(sent)} of ${count(files)} photos, videos and files (${amount(sentBytes)} of ${amount(bytes)})`,
-				);
-			}
+			const blob = await args.upload({
+				id: item.id,
+				filePath: file.path,
+				mimeType,
+			});
+			await args.emitRecord(record(found, "hydrated", mimeType, blob));
+			stored.add(item.id);
+			named.delete(item.id);
+			refusedInARow = 0;
+			sent += 1;
+			sentBytes += file.size;
+		} catch (error) {
+			if (!(error instanceof ReferenceBlobUploadFailure)) throw error;
+			failed += 1;
+			// A file that cannot be read says nothing about the server.
+			if (error.kind !== "source_content_failed") refusedInARow += 1;
+			if (error.kind === "http_5xx" || error.kind === "transport")
+				serverFailures += 1;
+			await name(found, "failed");
+		}
+		if (now() - toldMs >= PROGRESS_EVERY_MS) {
+			toldMs = now();
+			await args.progress(
+				`Added ${count(sent)} of ${count(files)} photos, videos and files (${amount(sentBytes)} of ${amount(bytes)})`,
+			);
 		}
 	}
 	const notes = [
 		missing > 0
-			? `${count(missing)} are no longer in the folder, so only their names are here`
+			? `${count(missing)} are not in the folder, so only their names are here`
 			: "",
-		failed > 0
-			? `${count(failed)} could not be stored and are tried again`
+		tooLarge > 0
+			? `${count(tooLarge)} are larger than the ${amount(largest)} the server takes, so only their names and sizes are here`
 			: "",
+		failed > 0 ? `${count(failed)} could not be stored` : "",
 		isStopped() ? "the rest comes with the next sync" : "",
 	].filter(Boolean);
-	if (files + missing > 0)
+	if (waiting.length > 0)
 		await args.progress(
 			`Added ${count(sent)} photos, videos and files from your WhatsApp folder${notes.length > 0 ? `; ${notes.join("; ")}` : ""}`,
 		);
 	return {
 		mark: {
-			// Not taken in full: the same backup is opened again next time.
-			fingerprint:
-				timeIsUp || refused > 0 ? null : args.backup.mark.fingerprint,
-			to,
-			owed: [...owed],
+			// Else the same backup is opened again next time.
+			taken: isStopped() || serverFailures > 0 ? null : args.taken,
+			stored: stored.toString(),
+			named: named.toString(),
 		},
 		considered: files,
 		covered: sent,

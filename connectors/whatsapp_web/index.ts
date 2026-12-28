@@ -45,7 +45,6 @@
  */
 
 import { isMainModule, resourceSet } from "@pdpp/connector-protocol";
-import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
 import {
 	BrowserHandoffReadinessTimedOutError,
 	manualBrowserLogin,
@@ -1286,6 +1285,8 @@ export type WhatsAppCollectContext = Pick<
 	freshLink?: boolean;
 	/** A backup to take the past from, opened and not imported before. */
 	backup?: BackupImport | null;
+	/** A backup was given and could not be opened. */
+	isBackupUnusable?: boolean;
 	/** Stores a file; the host's own way when not given. */
 	upload?: Upload;
 	progress?: (message: string) => Promise<void>;
@@ -2052,10 +2053,11 @@ export async function collectWith(
 	let savedMark = backup === null ? priorMark : backup.mark;
 	let backupOnly: BackupChat[] = [];
 	let isOwnBackup = false;
+	const unstored = new Set(unsafeChatIds);
 	if (backup !== null && !backup.joinBrowser(readInBrowser)) {
 		savedMark = priorMark;
 		await ctx.progress?.(
-			"The WhatsApp backup was not used: WhatsApp holds none of its messages here, so it may belong to another account. Make a new backup on your phone and sync again",
+			"The WhatsApp backup was not used: no message you sent is both in it and here, so it may belong to another account. Send a message, make a new backup on your phone and sync again",
 		);
 	} else if (backup?.messagesTaken) {
 		isOwnBackup = true;
@@ -2090,6 +2092,7 @@ export async function collectWith(
 				});
 				if (built.replaced > 0 || !isStorable(MESSAGES, built.record)) {
 					unstorable += 1;
+					unstored.add(row.id);
 					continue;
 				}
 				await ctx.emitRecord(MESSAGES, built.record);
@@ -2393,9 +2396,6 @@ export async function collectWith(
 		}
 	}
 
-	if (want.has(ATTACHMENTS))
-		await sendAttachments(ctx, isOwnBackup ? backup : null);
-
 	// chats' STATE after all its records and its child's coverage. It marks
 	// only the chats this run's scope selects.
 	if (want.has(CHATS)) {
@@ -2418,6 +2418,9 @@ export async function collectWith(
 			},
 		});
 	}
+	// Last, for it can take long: a run that fails here has said all the rest.
+	if (want.has(ATTACHMENTS))
+		await sendAttachments(ctx, isOwnBackup ? backup : null, unstored);
 }
 
 /**
@@ -2428,6 +2431,7 @@ export async function collectWith(
 async function sendAttachments(
 	ctx: Parameters<typeof collectWith>[0],
 	backup: BackupImport | null,
+	unstored: ReadonlySet<string>,
 ): Promise<void> {
 	const prior = parseMediaMark(ctx.state?.[ATTACHMENTS]);
 	const waitForLater = (reason: string, message: string) =>
@@ -2450,7 +2454,12 @@ async function sendAttachments(
 			}),
 		);
 	if (backup === null) {
-		if (prior?.fingerprint) await covered(0);
+		if (ctx.backup || ctx.isBackupUnusable)
+			await waitForLater(
+				"backup_deferred",
+				"The WhatsApp backup was not used in this sync, so its photos, videos and files are not here yet.",
+			);
+		else if (prior?.taken) await covered(0);
 		else
 			await waitForLater(
 				"backup_deferred",
@@ -2458,7 +2467,7 @@ async function sendAttachments(
 			);
 		return;
 	}
-	const { findMediaFolder, hostUpload, sendMedia } = await import(
+	const { findMediaFolder, hostUpload, sendMedia, takenUnder } = await import(
 		"./backup-media.ts"
 	);
 	const folder = await findMediaFolder(backup.file);
@@ -2471,18 +2480,25 @@ async function sendAttachments(
 	}
 	const upload = ctx.upload ?? hostUpload("whatsapp-web");
 	if (upload === null) {
-		await makeBlobUploadGapReporter({
-			connector: "whatsapp_web",
-			emit: ctx.emit,
-			stream: ATTACHMENTS,
-		})();
+		await waitForLater(
+			"file_store_unavailable",
+			"This server gave the sync no way to store files, so photos, videos and files are not here yet.",
+		);
 		return;
 	}
+	const { isRecordSelected } = ctx;
 	const outcome = await sendMedia({
-		backup,
+		backup: { media: () => backup.media(unstored) },
 		folder,
 		prior,
+		taken: takenUnder(
+			backup.mark.fingerprint,
+			ctx.requested?.get(ATTACHMENTS) as StreamScope | undefined,
+		),
 		upload,
+		...(isRecordSelected
+			? { isSelected: (record) => isRecordSelected(ATTACHMENTS, record) }
+			: {}),
 		emitRecord: (record) => ctx.emitRecord(ATTACHMENTS, record),
 		progress: async (message) => ctx.progress?.(message),
 	});
@@ -2776,19 +2792,20 @@ export type WhatsAppRunContext = Pick<
  */
 async function openGivenBackup(
 	ctx: Pick<WhatsAppRunContext, "progress" | "requested" | "state">,
-): Promise<BackupImport | null> {
+): Promise<BackupImport | "unusable" | null> {
 	const env = typeof process === "undefined" ? undefined : process.env;
 	const given = env?.WHATSAPP_BACKUP_DIR;
 	const key = env?.WHATSAPP_BACKUP_KEY;
 	if (!given || !key) return null;
 	const { BackupImport, findBackup } = await import("./backup-import.ts");
 	const { BackupError } = await import("./backup-open.ts");
+	const { takenUnder } = await import("./backup-media.ts");
 	const file = findBackup(given);
 	if (file === null) {
 		await ctx.progress?.(
 			"No WhatsApp backup (msgstore.db.crypt15) was found in the given folder",
 		);
-		return null;
+		return "unusable";
 	}
 	try {
 		return await BackupImport.open(
@@ -2797,7 +2814,9 @@ async function openGivenBackup(
 			parseBackupMark(ctx.state?.[CHATS]),
 			ctx.requested.has(GROUPS),
 			ctx.requested.has(ATTACHMENTS)
-				? (parseMediaMark(ctx.state?.[ATTACHMENTS])?.fingerprint ?? null)
+				? (fingerprint) =>
+						takenUnder(fingerprint, ctx.requested.get(ATTACHMENTS)) ===
+						parseMediaMark(ctx.state?.[ATTACHMENTS])?.taken
 				: undefined,
 		);
 	} catch (error) {
@@ -2815,7 +2834,7 @@ async function openGivenBackup(
 				? error.message
 				: "The WhatsApp backup could not be read",
 		);
-		return null;
+		return "unusable";
 	}
 }
 
@@ -2866,11 +2885,13 @@ export async function collect(
 		{ startedMs, version, account },
 	);
 	const tally = new TextTally();
-	const backup = ctx.recoveryOnly ? null : await openGivenBackup(ctx);
+	const opened = ctx.recoveryOnly ? null : await openGivenBackup(ctx);
+	const backup = opened === "unusable" ? null : opened;
 	try {
 		await collectWith(
 			{
 				backup,
+				isBackupUnusable: opened === "unusable",
 				emit: ctx.emit,
 				emitRecord: ctx.emitRecord,
 				...(ctx.isRecordSelected

@@ -45,8 +45,6 @@ export interface OwnedMedia {
 /** Per chat of the browser, its messages' ids by `messageKey`. */
 export type BrowserMessages = ReadonlyMap<string, ReadonlyMap<string, string>>;
 
-/** The chat in which WhatsApp itself writes to everybody. */
-const WHATSAPP_ITSELF = "0@c.us";
 const FILE_NAME = "msgstore.db.crypt15";
 
 /** The backup in the folder a person gave: beside its Media folder, or in Databases. */
@@ -94,25 +92,20 @@ export class BackupImport {
 
 	/**
 	 * Null when this very file was imported before, with all that is asked for
-	 * now. `mediaTaken` is the backup whose files were taken, or undefined when
-	 * files are not asked for.
+	 * now. `isMediaTaken` is not given when files are not asked for.
 	 */
 	static async open(
 		file: string,
 		key: string,
 		done: BackupMark | null,
 		groups = true,
-		mediaTaken?: string | null,
+		isMediaTaken?: (fingerprint: string) => boolean,
 	): Promise<BackupImport | null> {
 		await removeLeftovers();
 		const fingerprint = await backupFingerprint(file);
 		const messagesTaken =
 			fingerprint === done?.fingerprint && (done.groups || !groups);
-		if (
-			messagesTaken &&
-			(mediaTaken === undefined || mediaTaken === fingerprint)
-		)
-			return null;
+		if (messagesTaken && (isMediaTaken?.(fingerprint) ?? true)) return null;
 		const { database, close } = await openBackup(file, key);
 		try {
 			const reader = new BackupReader(database, "internal");
@@ -159,41 +152,35 @@ export class BackupImport {
 	 * After the browser was read, with the message keys of each of its chats. A
 	 * person whose two ids the backup cannot connect is found by a message both
 	 * sides hold. False when the backup is not proven to be this account's: no
-	 * message the owner sent, or got in a chat with one person, is in both. A
-	 * common group proves nothing, for its messages are the same for everybody.
+	 * message the owner sent is in both. What others wrote proves nothing: a
+	 * group's messages, or one sent to a list, are the same for everybody.
 	 */
 	joinBrowser(inBrowser: BrowserMessages): boolean {
 		this.inBrowser = inBrowser;
 		const receivedIn = new Map<string, string>();
 		const proof = new Set<string>();
 		for (const [id, keys] of inBrowser) {
-			// WhatsApp's own chat may bring everybody the same messages.
-			const isPerson = chatKind(id) === "user" && id !== WHATSAPP_ITSELF;
+			const isPerson = chatKind(id) === "user";
 			for (const key of keys.keys()) {
 				const isOwn = key.startsWith("true_");
 				if (isPerson) this.keysOfPeople.add(key);
 				if (isPerson && !isOwn) receivedIn.set(key, id);
-				if (isPerson || isOwn) proof.add(key);
+				if (isOwn) proof.add(key);
 			}
 		}
 		let proven = false;
 		this.entries = this.entries.map((entry) => {
 			const { id } = entry.chat;
-			const unpaired =
-				chatKind(id) === "user" && id !== WHATSAPP_ITSELF && !inBrowser.has(id);
-			if (proven && !unpaired) return entry;
+			const unpaired = chatKind(id) === "user" && !inBrowser.has(id);
+			let same: string | undefined;
 			for (const key of this.reader.keys(entry)) {
-				proven ||= id !== WHATSAPP_ITSELF && proof.has(key);
-				const known = unpaired ? receivedIn.get(key) : undefined;
-				if (known !== undefined)
-					return {
-						...entry,
-						chat: { ...entry.chat, id: known },
-						otherId: id,
-					};
-				if (proven && !unpaired) break;
+				if (proven && (!unpaired || same !== undefined)) break;
+				proven ||= proof.has(key);
+				if (unpaired) same ??= receivedIn.get(key);
 			}
-			return entry;
+			return same === undefined
+				? entry
+				: { ...entry, chat: { ...entry.chat, id: same }, otherId: id };
 		});
 		this.measure();
 		return proven;
@@ -249,9 +236,13 @@ export class BackupImport {
 		}
 	}
 
-	/** Every file of every chat, with the id its message is stored under. */
-	*media(): Generator<OwnedMedia> {
+	/**
+	 * Every file of every stored chat, with the id its message is stored under.
+	 * `unstored` holds the chats and messages this run could not store.
+	 */
+	*media(unstored: ReadonlySet<string> = new Set()): Generator<OwnedMedia> {
 		for (const entry of this.entries) {
+			if (unstored.has(entry.chat.id)) continue;
 			const known = this.known(entry);
 			const isDoubtful = this.doubt(entry);
 			for (const item of this.reader.media(entry)) {
@@ -260,7 +251,10 @@ export class BackupImport {
 					item,
 					chatId: entry.chat.id,
 					messageId:
-						known(key) ?? (isDoubtful(key, item.fromMe) ? null : item.id),
+						known(key) ??
+						(isDoubtful(key, item.fromMe) || unstored.has(item.id)
+							? null
+							: item.id),
 				};
 			}
 		}
