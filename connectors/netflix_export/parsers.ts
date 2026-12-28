@@ -597,7 +597,9 @@ export function parseDirectHistoryDate(
 	}
 
 	const selfEvidentOrder = unambiguousOrderFor(components);
-	const effectiveOrder = selfEvidentOrder ?? order;
+	// An equal day and month is the same day in either order.
+	const effectiveOrder =
+		selfEvidentOrder ?? order ?? (components.a === components.b ? "DMY" : null);
 	if (!effectiveOrder) {
 		// Ambiguous row, and no dataset-level order was established (or supplied).
 		return null;

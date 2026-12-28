@@ -303,3 +303,13 @@ test("validateNetflixExportArtifact refuses a file with more rows than the impor
 
 	assert.equal(validation.status, "too_large");
 });
+
+test("validateNetflixExportArtifact reads a date whose day and month are equal", () => {
+	const validation = validateNetflixExportArtifact(
+		`Title,Date\n"Same either way",03/03/2024`,
+		{ fileName: "NetflixViewingHistory.csv" },
+	);
+
+	assert.equal(validation.status, "valid");
+	assert.equal(validation.estimated_records, 1);
+});
