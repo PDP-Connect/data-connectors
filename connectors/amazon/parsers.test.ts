@@ -994,6 +994,21 @@ test("mergeOrderItems: a list item without an ASIN takes price and seller from t
 		}),
 	);
 	assert.equal(two[0]?.unit_price, undefined);
+
+	// The same product listed twice, once without its link: one price only.
+	const twice = mergeOrderItems(
+		makeListOrder({
+			items: [
+				{ asin: null, name: "Super Widget", url: null },
+				{ asin: "B01AAAAAAAA", name: "Super Widget", url: null },
+			],
+		}),
+		makeDetail({ items: [row("B01AAAAAAAA", "$7.50")] }),
+	);
+	assert.deepEqual(
+		twice.map((item) => item.unit_price),
+		[undefined, "$7.50"],
+	);
 });
 
 test("mergeOrderItems: dedups duplicate ASINs across list+detail", () => {

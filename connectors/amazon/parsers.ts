@@ -1705,19 +1705,24 @@ export function isActualReturn(status: string | null | undefined): boolean {
 
 /**
  * The detail row of a list item without an ASIN, when just one row has its
- * name. The row's ASIN is left out: it would change the item's id, and a
+ * name and no other list item has the row's ASIN: that one takes the row, and
+ * a second item with its price would count the money twice. The row's ASIN is left out: it would change the item's id, and a
  * stored item would come back as a second one.
  */
 function onlyNamesake(
 	item: ListPageOrder["items"][number],
+	listItems: ListPageOrder["items"],
 	detailItems: DetailItem[],
 ): Partial<DetailItem> | undefined {
-	if (item.asin || !item.name) return undefined;
-	const name = normalizeItemName(item.name);
+	const name = normalizeItemName(item.name ?? "");
+	if (item.asin || !name) return undefined;
 	const [row, ...others] = detailItems.filter(
 		(di) => di.name && normalizeItemName(di.name) === name,
 	);
-	return row && others.length === 0 ? { ...row, asin: null } : undefined;
+	if (!row || others.length > 0) return undefined;
+	if (listItems.some((other) => other.asin && other.asin === row.asin))
+		return undefined;
+	return { ...row, asin: null };
 }
 
 /**
@@ -1753,7 +1758,7 @@ export function mergeOrderItems(
 		const d: Partial<DetailItem> =
 			(it.asin ? detailByAsin.get(it.asin) : undefined) ??
 			(it.name ? detailByName.get(normalizeItemName(it.name)) : undefined) ??
-			onlyNamesake(it, detailItems) ??
+			onlyNamesake(it, listOrder.items, detailItems) ??
 			{};
 		push({ ...it, ...d });
 	}
