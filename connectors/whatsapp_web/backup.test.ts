@@ -21,6 +21,10 @@ import { DatabaseSync } from "node:sqlite";
 import { after, before, test } from "node:test";
 import vm from "node:vm";
 import { deflateSync } from "node:zlib";
+import {
+	makeEmitRecord,
+	withholdsBoundedProgress,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { ReferenceBlobUploadFailure } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import { BackupImport, findBackup } from "./backup-import.ts";
@@ -1251,6 +1255,97 @@ test("an end date leaves later files out without asking the runtime about them",
 	);
 	assert.equal(host.kept.length, 2);
 	assert.ok(r.place?.taken);
+});
+
+test("with an end date the runtime saves the place of the files, and no other", async () => {
+	const phone = await phoneFolder("until-runtime", [IMAGE, VOICE, DOCUMENT]);
+	const host = store();
+	const time_range = { until: new Date(1_700_000_005_000).toISOString() };
+	const run = async (limited: string[], state: Record<string, unknown>) => {
+		const requested = new Map(
+			ALL.map((name) => [
+				name,
+				{ name, ...(limited.includes(name) ? { time_range } : {}) },
+			]),
+		);
+		const out: Array<Record<string, unknown>> = [];
+		const gate = makeEmitRecord({
+			requested,
+			emit: async (message) => {
+				out.push(message as unknown as Record<string, unknown>);
+			},
+			emittedAt: "2026-01-01T00:00:00.000Z",
+			validateRecord,
+			isTombstone: undefined,
+			timeRangeFieldFor: (stream) =>
+				stream === "groups"
+					? null
+					: {
+							field: stream === "chats" ? "last_activity_at" : "sent_at",
+							format: "date-time",
+						},
+		});
+		const scope = requested.get("attachments") as { name: string };
+		const backup = await BackupImport.open(
+			phone.backup,
+			KEY,
+			null,
+			true,
+			(fingerprint) =>
+				takenUnder(fingerprint, scope) ===
+				(state.attachments as MediaMark | undefined)?.taken,
+		);
+		try {
+			await collectWith(
+				{
+					emit: async (message) => {
+						if (!withholdsBoundedProgress(message, gate.withheldAtOrAfterUntil))
+							out.push(message as unknown as Record<string, unknown>);
+					},
+					emitRecord: gate.emit,
+					isRecordSelected: gate.isSelected,
+					requested,
+					backup,
+					upload: host.upload,
+					state,
+				},
+				browserOf({ [LID_CHAT]: { keys: MINE } }),
+				new TextTally(),
+				{ settleAttempts: 1, settleMs: 0, historyAttempts: 1, historyMs: 0 },
+			);
+		} finally {
+			await backup?.close();
+		}
+		const places = out.filter((m) => m.type === "STATE");
+		return {
+			messages: out.filter(
+				(m) => m.type === "RECORD" && m.stream === "messages",
+			),
+			saved: places.map((m) => m.stream),
+			state: Object.fromEntries(places.map((m) => [m.stream, m.cursor])),
+		};
+	};
+	for (const limited of [
+		["messages"],
+		["chats", "messages"],
+		["chats", "messages", "attachments"],
+	]) {
+		host.kept.length = 0;
+		const first = await run(limited, {});
+		assert.ok(host.kept.length > 0);
+		assert.ok(
+			first.messages.every(
+				(m) =>
+					String((m.data as { sent_at: string }).sent_at) < time_range.until,
+			),
+		);
+		assert.deepEqual(first.saved, ["attachments"], limited.join());
+		host.kept.length = 0;
+		await run(limited, first.state);
+		assert.deepEqual(host.kept, [], limited.join());
+	}
+	const all = await run([], {});
+	assert.ok(all.saved.includes("chats"));
 });
 
 test("a host that takes no files now is not asked for every one", async () => {

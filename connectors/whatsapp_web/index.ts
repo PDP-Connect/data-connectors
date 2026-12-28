@@ -1295,6 +1295,45 @@ export type WhatsAppCollectContext = Pick<
 	progress?: (message: string) => Promise<void>;
 };
 
+/** Where a chat and a message say their time, as the manifest does. */
+const TIME_FIELDS: Readonly<Record<string, string>> = {
+	[CHATS]: "last_activity_at",
+	[MESSAGES]: "sent_at",
+};
+
+/**
+ * Leaves chats and messages past the end date out here, and then saves no
+ * place, as the runtime does. The runtime would hold the files' place back
+ * too, and every file would be sent again at each sync. That place names each
+ * stored file, so it can pass nothing that was left out.
+ */
+function withEndDates(ctx: WhatsAppCollectContext): WhatsAppCollectContext {
+	let isAnyLeftOut = false;
+	return {
+		...ctx,
+		emitRecord: async (stream, record, options) => {
+			const field = TIME_FIELDS[stream];
+			const scope = ctx.requested?.get(stream) as StreamScope | undefined;
+			const until = scope?.time_range?.until;
+			if (
+				field !== undefined &&
+				until !== undefined &&
+				isOutsideTimeRange({ until }, record[field], "date-time")
+			) {
+				isAnyLeftOut = true;
+				return;
+			}
+			await ctx.emitRecord(stream, record, options);
+		},
+		emit: async (message) => {
+			const isPlace =
+				message.type === "DETAIL_GAP_RECOVERED" ||
+				(message.type === "STATE" && message.stream !== ATTACHMENTS);
+			if (!(isPlace && isAnyLeftOut)) await ctx.emit(message);
+		},
+	};
+}
+
 /** The requested streams this connector serves. */
 function wantedStreams(ctx: WhatsAppCollectContext): Set<string> {
 	if (ctx.requested === undefined) return new Set(ALL_STREAMS);
@@ -1717,11 +1756,12 @@ async function requestHistory(
  * gaps and nothing else.
  */
 export async function collectWith(
-	ctx: WhatsAppCollectContext,
+	given: WhatsAppCollectContext,
 	stores: WhatsAppWebStores,
 	tally: TextTally,
 	timings: CollectionTimings = DEFAULT_TIMINGS,
 ): Promise<void> {
+	const ctx = withEndDates(given);
 	const want = wantedStreams(ctx);
 	if (want.has(MESSAGES) && !want.has(CHATS)) {
 		await ctx.emit({
@@ -2492,9 +2532,7 @@ async function sendAttachments(
 	const { isRecordSelected } = ctx;
 	const scope = ctx.requested?.get(ATTACHMENTS) as StreamScope | undefined;
 	const until = scope?.time_range?.until;
-	// Asked about a record after the end date, the runtime keeps no place for
-	// this run, and every file would be sent again. The place names each file,
-	// so it cannot pass one that was left out.
+	// The runtime is not asked about a file past the end date: see `withEndDates`.
 	const isSelected = (record: RecordData) =>
 		(until === undefined ||
 			!isOutsideTimeRange({ until }, record.sent_at, "date-time")) &&
