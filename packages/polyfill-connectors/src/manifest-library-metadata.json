@@ -20,6 +20,8 @@
 				"selector_drift": "The page layout changed and we couldn't find what we needed",
 				"source_auth_or_challenge": "We need you to sign in or pass a verification check to continue",
 				"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read, so pick the store where you shop and connect again",
+				"amazon_order_unread_deferred": "Some of your Amazon orders could not be read, so a later sync tries them again",
+				"amazon_short_page_deferred": "Amazon did not show some of your orders, so a later sync asks for them again",
 				"order_history_deferred": "Your Amazon order history is too long for one sync, so the next syncs read the rest",
 				"amazon_stopped_early": "Amazon stopped showing older orders part way, so connect again later to read the rest"
 			}
@@ -1111,6 +1113,8 @@
 			"connector_key": "ynab",
 			"reason_display_messages": {
 				"ynab_budget_transaction_window_unavailable": "The transactions of one YNAB budget could not be read, so the next sync tries them again.",
+				"ynab_list_unread": "YNAB did not give one of the lists of one or more budgets, so the next sync asks for it again.",
+				"ynab_list_unread_deferred": "YNAB did not give one of the lists of one or more budgets, so the next sync asks for it again.",
 				"ynab_month_history_deferred": "Your monthly category history takes more than one sync, so the next syncs read the rest.",
 				"ynab_months_unread_deferred": "YNAB did not give some months of your category history, so the next sync asks for them again.",
 				"ynab_transaction_unrepresentable": "YNAB sent a transaction this connector cannot read, also after several tries, so it was not saved.",

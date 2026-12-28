@@ -71,6 +71,8 @@
 	},
 	"reason_display_messages": {
 		"ynab_budget_transaction_window_unavailable": "The transactions of one YNAB budget could not be read, so the next sync tries them again.",
+		"ynab_list_unread": "YNAB did not give one of the lists of one or more budgets, so the next sync asks for it again.",
+		"ynab_list_unread_deferred": "YNAB did not give one of the lists of one or more budgets, so the next sync asks for it again.",
 		"ynab_month_history_deferred": "Your monthly category history takes more than one sync, so the next syncs read the rest.",
 		"ynab_months_unread_deferred": "YNAB did not give some months of your category history, so the next sync asks for them again.",
 		"ynab_transaction_unrepresentable": "YNAB sent a transaction this connector cannot read, also after several tries, so it was not saved.",

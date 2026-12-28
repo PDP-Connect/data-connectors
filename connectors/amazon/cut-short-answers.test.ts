@@ -1223,6 +1223,26 @@ test("an unreadable card is said in the form in which each app keeps the positio
 	assert.equal(coverage[0]?.covered, 24);
 });
 
+test("a sync with several short years sends one count for all of them", async () => {
+	const h = syncHarness();
+	const unread = { ...full2024, withoutId: [3] };
+	const both = { ...short2024, withoutId: [3] };
+	await h.sync(listPages({ 2023: unread, 2024: both }, []), [2024, 2023]);
+	assert.deepEqual(
+		h.messages
+			.filter((m) => m.type === "DETAIL_COVERAGE")
+			.map((m) => [m.considered, m.covered]),
+		// 25 orders each: one unread, and 7 not shown with one unread.
+		[[50, 24 + 17]],
+	);
+	assert.ok(h.messages.every((m) => m.type !== "SKIP_RESULT"));
+	assert.equal(
+		h.messages.filter((m) => m.type === "PROGRESS").length,
+		3,
+		"each reason in each year is said",
+	);
+});
+
 test("a reading dated in the future does not keep a year from being read again", () => {
 	const years = {
 		"2024": {

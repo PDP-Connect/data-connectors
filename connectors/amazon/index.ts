@@ -3026,6 +3026,8 @@ interface YearCompletionArgs {
 	emit?: EmitFn;
 	collectionMode?: BrowserCollectContext["collectionMode"] | undefined;
 	replacesLists?: boolean | undefined;
+	/** Where the counts of a short year go, for the walk's one report. */
+	shortYears?: ShortYears;
 }
 
 /**
@@ -3056,9 +3058,14 @@ function ordersPhrase(count: number): string {
 	return `${count} ${count === 1 ? "order" : "orders"}`;
 }
 
-/** Whether a year was left with orders that no sync could store. */
-function leftWithMissingOrders(saved: YearState | undefined): boolean {
-	return Boolean(saved?.undated_given_up || saved?.short_given_up);
+/** Whether a year holds orders that no sync could store, tried again or not. */
+function hasMissingOrders(saved: YearState | undefined): boolean {
+	return Boolean(
+		saved?.undated_given_up ||
+			saved?.short_given_up ||
+			saved?.undated_rows ||
+			saved?.short_pages,
+	);
 }
 
 function skippedYearNotice(
@@ -3077,6 +3084,27 @@ function skippedYearNotice(
 	return `Skipping year ${year} (${missing.join("; ") || otherwise})`;
 }
 
+/** The counts of the years of one sync that hold an order it could not store. */
+type ShortYears = Map<number, { considered: number; covered: number }>;
+
+async function reportShortYears(
+	emit: EmitDeps["emit"],
+	shortYears: ShortYears,
+): Promise<void> {
+	const counts = [...shortYears.values()];
+	await emitDetailCoverage(
+		{ emit },
+		{
+			stream: "orders",
+			stateStream: "orders",
+			requiredKeys: [],
+			hydratedKeys: [],
+			considered: counts.reduce((sum, year) => sum + year.considered, 0),
+			covered: counts.reduce((sum, year) => sum + year.covered, 0),
+		},
+	);
+}
+
 export async function applyYearCompletionState({
 	collectionMode,
 	emit,
@@ -3087,6 +3115,7 @@ export async function applyYearCompletionState({
 	replacesLists,
 	short,
 	shortListPages,
+	shortYears,
 	truncated,
 	unparseableDateCount,
 	year,
@@ -3142,7 +3171,16 @@ export async function applyYearCompletionState({
 			reason,
 			stream: "orders",
 		})) {
-			await emit(notice);
+			// An app takes one count for each list in a sync, so the walk sends
+			// the counts of all its years together (reportShortYears).
+			if (notice.type === "DETAIL_COVERAGE") {
+				shortYears?.set(year, {
+					considered,
+					covered: notice.covered ?? 0,
+				});
+			} else {
+				await emit(notice);
+			}
 		}
 	};
 	// Given up on in this sync, or in a sync that stopped before it could
@@ -4032,6 +4070,7 @@ export async function walkOrderYears(
 	// unclaimed: its denominator only counts the orders this run listed, so it
 	// would read as complete while other pages were not read this run.
 	let yearSweepFinished = true;
+	const shortYears: ShortYears = new Map();
 	let unreadYearFinished = false;
 	for (const year of [...reReads, ...unread, ...retries]) {
 		const prior = yearsState[String(year)];
@@ -4216,6 +4255,7 @@ export async function walkOrderYears(
 			replacesLists: deps.replacesLists,
 			short,
 			shortListPages,
+			shortYears,
 			truncated,
 			unparseableDateCount,
 			year,
@@ -4234,8 +4274,9 @@ export async function walkOrderYears(
 		});
 		ordersStateEmitted = true;
 	}
-	// Nor is a run that skipped a year left with missing orders.
-	if (Object.values(newYearsState).some(leftWithMissingOrders)) {
+	if (shortYears.size > 0) await reportShortYears(emit, shortYears);
+	// Nor is a run that skipped a year with missing orders.
+	if (Object.values(newYearsState).some(hasMissingOrders)) {
 		yearSweepFinished = false;
 	}
 	return { ordersSeen, ordersStateEmitted, yearSweepFinished };
