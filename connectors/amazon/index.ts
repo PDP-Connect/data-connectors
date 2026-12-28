@@ -178,6 +178,11 @@ export interface OrdersStateShape {
 	 *  kept, and in one from the first cut-short patch: no page is kept,
 	 *  and a saved place in `resume` is read as it stands. */
 	shortListPages?: Record<string, ShortListPage>;
+	/** The Amazon store (`AmazonStore.id`) the saved years, resume points
+	 *  and short pages belong to. Absent in a cursor written before this
+	 *  was saved: that position counts as the current store's, so nobody
+	 *  reads everything again after the update. */
+	store?: string;
 	years?: YearsCursor;
 }
 
@@ -3164,9 +3169,11 @@ function buildAmazonOrdersStateCursor(
 	enrichedOrders: ReadonlyMap<string, string>,
 	waitingOrders: ReadonlyMap<string, ListPageOrder>,
 	shortDetailReads?: ReadonlyMap<string, number>,
+	store?: AmazonStore,
 ): OrdersStateShape {
 	const cursor: OrdersStateShape = {
 		item_price_epoch: ITEM_PRICE_EPOCH,
+		...(store ? { store: store.id } : {}),
 		years: walked.years ?? {},
 	};
 	if (walked.resume && Object.keys(walked.resume).length > 0) {
@@ -3208,6 +3215,7 @@ export function buildRecoveryOrdersStateCursor(
 		| "shortDetailReads"
 		| "waitingOrders"
 	>,
+	store?: AmazonStore,
 ): OrdersStateShape {
 	const {
 		enrichedOrders: _priorEnriched,
@@ -3215,6 +3223,15 @@ export function buildRecoveryOrdersStateCursor(
 		waitingOrders: _priorWaiting,
 		...rest
 	} = prior;
+	// A recovery-only run on another store must not carry the old
+	// store's years, resume points or short pages into this store's
+	// position. A position with no store counts as this store's.
+	if (store && rest.store && rest.store !== store.id) {
+		delete rest.years;
+		delete rest.resume;
+		delete rest.shortListPages;
+	}
+	if (store) rest.store = store.id;
 	const {
 		enrichedOrders,
 		hydratedOrders,
@@ -3756,6 +3773,33 @@ export type YearWalkProgress = Pick<
 	OrdersStateShape,
 	"years" | "resume" | "shortListPages"
 >;
+
+/**
+ * The saved year position as this store may use it. Amazon keeps order
+ * history per store, so years read on one store say nothing about
+ * another: when a store is saved and the current one differs, years,
+ * resume points and short pages start empty, and the older years are
+ * read on this store instead of skipped. A saved position with no
+ * store counts as the current store's.
+ */
+export function yearPositionForStore(
+	prior: {
+		resume?: OrdersStateShape["resume"];
+		shortListPages?: OrdersStateShape["shortListPages"];
+		store?: string | undefined;
+		years?: YearsCursor | undefined;
+	},
+	store: AmazonStore,
+): YearWalkProgress {
+	if (prior.store && prior.store !== store.id) {
+		return { years: {} };
+	}
+	return {
+		years: prior.years ?? {},
+		...(prior.resume ? { resume: prior.resume } : {}),
+		...(prior.shortListPages ? { shortListPages: prior.shortListPages } : {}),
+	};
+}
 
 /** What `walkOrderYears` leaves for `collect()` to finish the run with. */
 export interface YearWalkResult {
@@ -4381,7 +4425,13 @@ if (isMainModule(import.meta.url)) {
 			const enrichedOrders = readPriorHydratedOrders(state, "enrichedOrders");
 			const waitingOrders = readPriorWaitingOrders(state);
 			const shortDetailReads = readPriorShortDetailReads(state);
-			const shortListPages = readPriorShortListPages(state);
+			// Short pages kept on another store are not this store's pages.
+			// A saved position with no store counts as this store's.
+			const savedStore = (state.orders as OrdersStateShape | undefined)?.store;
+			const shortListPages =
+				savedStore && savedStore !== store.id
+					? new Map<string, ShortListPage>()
+					: readPriorShortListPages(state);
 
 			// Per-order fingerprint cursor (excludes the run-clock `fetched_at`).
 			// One cursor for the whole orders stream — order ids are globally
@@ -4471,6 +4521,7 @@ if (isMainModule(import.meta.url)) {
 						cursor: buildRecoveryOrdersStateCursor(
 							(state.orders ?? {}) as OrdersStateShape,
 							deps,
+							store,
 						),
 					});
 				}
@@ -4486,7 +4537,19 @@ if (isMainModule(import.meta.url)) {
 			// cursor={years:{...}}, so reads must go through state.orders.
 			const ordersState = (state.orders ?? {}) as OrdersStateShape;
 			const legacyYears = (state as { years?: YearsCursor }).years;
-			const priorYears: YearsCursor = ordersState.years ?? legacyYears ?? {};
+			// Years, resume points and short pages saved on another store
+			// start empty here; with no store saved they count as this
+			// store's (see `yearPositionForStore`).
+			const priorPosition = yearPositionForStore(
+				{
+					years: ordersState.years ?? legacyYears ?? {},
+					resume: ordersState.resume,
+					shortListPages: ordersState.shortListPages,
+					store: ordersState.store,
+				},
+				store,
+			);
+			const priorYears: YearsCursor = priorPosition.years ?? {};
 			// Years an earlier run finished listing are listed once more when
 			// grocery orders may still carry old item prices.
 			const priceReplay = reopenYearsForItemPriceReplay(
@@ -4546,7 +4609,7 @@ if (isMainModule(import.meta.url)) {
 
 			const priorWalk: YearWalkProgress = {
 				years: yearsState,
-				...(ordersState.resume ? { resume: ordersState.resume } : {}),
+				...(priorPosition.resume ? { resume: priorPosition.resume } : {}),
 				...(shortListPages.size > 0
 					? { shortListPages: Object.fromEntries(shortListPages) }
 					: {}),
@@ -4561,6 +4624,7 @@ if (isMainModule(import.meta.url)) {
 					enrichedOrders,
 					waitingOrders,
 					shortDetailReads,
+					store,
 				);
 			const {
 				ordersSeen,
