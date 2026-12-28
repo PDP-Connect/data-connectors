@@ -1704,7 +1704,7 @@ export function isActualReturn(status: string | null | undefined): boolean {
 	}
 	// Affirmative phrases win even when eligibility text is also present.
 	// Window/eligibility wording alone does not match these phrases.
-	const actions = status.replace(/\b(?:can|may)\s+be\s+returned\b/gi, "");
+	const actions = status.replace(/\b(?:can|may)(?:\s+(?:also|still|only|\w+ly))?\s+be\s+returned\b/gi, "");
 	return /\breturned\b|\breturn\s+(?:is\s+)?(?:started|complete|received)\b|\brefund\s+(?:has\s+been\s+)?issued\b|\brefunded\b/i.test(
 		actions,
 	);
