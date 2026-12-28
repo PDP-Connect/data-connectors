@@ -75,6 +75,10 @@ import {
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
+import {
+	keepsPlaceOfStoppedRun,
+	NO_RUN_LIMIT,
+} from "../../packages/polyfill-connectors/src/place-of-stopped-run.ts";
 import { RetryBudget } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { githubPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
@@ -3170,6 +3174,7 @@ function stateForFullRefresh(
 export async function collectGithub(
 	{
 		collectionMode,
+		dropsPlaceBesideNotice,
 		state,
 		requested,
 		credentials,
@@ -3181,7 +3186,7 @@ export async function collectGithub(
 		reportStreamFailure,
 	}: CollectContext,
 	governor?: ConnectorHttpGovernor,
-	budget: Pick<RunBudget, "shouldStop"> = startRunWallClockBudget(),
+	runBudget?: Pick<RunBudget, "shouldStop">,
 ): Promise<void> {
 	const token =
 		credentials.GITHUB_PERSONAL_ACCESS_TOKEN || credentials.GITHUB_TOKEN;
@@ -3192,7 +3197,9 @@ export async function collectGithub(
 	// interval (line 1 of the seam: restore).
 	const httpGovernor = governor ?? restoreGithubPacing(state);
 	const ctx: StreamCtx = {
-		budget,
+		budget: keepsPlaceOfStoppedRun({ dropsPlaceBesideNotice })
+			? (runBudget ?? startRunWallClockBudget())
+			: NO_RUN_LIMIT,
 		token,
 		state:
 			collectionMode === "full_refresh" ? stateForFullRefresh(state) : state,

@@ -470,3 +470,37 @@ test("a list that fails with no place to keep still fails the sync", async (t) =
 	const run = await sync(t, {}, new Map(), undefined, ["gists"]);
 	assert.equal(run.threw, true);
 });
+
+test("a sync stops for time only where the app keeps the place", async (t) => {
+	const run = async (host: Partial<CollectContext>): Promise<string[]> => {
+		const mocked = t.mock.method(
+			globalThis,
+			"fetch",
+			async (input: string | URL | Request) => answer(new URL(String(input))),
+		);
+		const reasons: string[] = [];
+		await collectGithub(
+			{
+				...host,
+				collectionMode: "incremental",
+				credentials: { GITHUB_PERSONAL_ACCESS_TOKEN: "fixture-only" },
+				emit: async (message) => {
+					if (message.type === "SKIP_RESULT") reasons.push(message.reason);
+				},
+				emitRecord: async () => {},
+				progress: async () => {},
+				requested: new Map([["pull_requests", { name: "pull_requests" }]]),
+				state: {},
+			} as unknown as CollectContext,
+			createGithubHttpGovernor({ now: () => 0, sleep() {}, retrySleep() {} }),
+			{ shouldStop: () => true },
+		);
+		mocked.mock.restore();
+		return reasons;
+	};
+	assert.deepEqual(await run({ dropsPlaceBesideNotice: false }), [
+		"github_history_deferred",
+	]);
+	assert.deepEqual(await run({ dropsPlaceBesideNotice: true }), []);
+	assert.deepEqual(await run({}), [], "an app that does not say");
+});
