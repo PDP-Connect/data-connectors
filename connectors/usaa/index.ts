@@ -4265,7 +4265,9 @@ export async function runInboxStream(
 		const resolvedRows: InboxCoverageRow[] = [];
 		for (const m of msgs) {
 			const record = buildInboxMessageRecord(m, year, nowIso());
-			resolvedRows.push({ resolved: record !== null });
+			// A message with a date in a form not known is kept, but is not all
+			// of what the page showed, so it does not count.
+			resolvedRows.push({ resolved: Boolean(record?.date_received) });
 			if (!record) {
 				continue;
 			}
@@ -4320,7 +4322,7 @@ export async function runInboxStream(
 				type: "SKIP_RESULT",
 				stream: "inbox_messages",
 				reason: "inbox_rows_unresolved",
-				message: `Inbox scrape found ${inboxCoverage.considered} row(s) but none resolved into a record (likely a table structure change); retry by runtime`,
+				message: `Inbox scrape found ${inboxCoverage.considered} row(s) but read no date from any of them (likely a table structure change); retry by runtime`,
 				diagnostics: { considered: inboxCoverage.considered },
 			});
 		}

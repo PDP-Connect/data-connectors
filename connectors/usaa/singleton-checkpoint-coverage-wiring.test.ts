@@ -188,8 +188,8 @@ test("wiring: runInboxStream emits DETAIL_COVERAGE with considered/covered after
 	await withFastTimers(async () => {
 		const run = makeHarness();
 		const page = makeInboxPage([
-			{ status: "Read", date_short: "6/1", preview: "Statement ready" },
-			{ status: "Unread", date_short: "6/2", preview: "New alert" },
+			{ status: "Read", date_short: "Jun 1", preview: "Statement ready" },
+			{ status: "Unread", date_short: "Jun 2", preview: "New alert" },
 		]);
 		await runInboxStream(
 			run.deps,
@@ -221,7 +221,7 @@ test("wiring: runInboxStream emits SKIP_RESULT and NO coverage when page.goto th
 	await withFastTimers(async () => {
 		const run = makeHarness();
 		const page = makeInboxPage(
-			[{ status: "Read", date_short: "6/1", preview: "x" }],
+			[{ status: "Read", date_short: "Jun 1", preview: "x" }],
 			/* gotoFails */ true,
 		);
 		await runInboxStream(
@@ -356,7 +356,7 @@ test("wiring: runInboxStream does NOT emit a diagnostic SKIP_RESULT when only so
 	await withFastTimers(async () => {
 		const run = makeHarness();
 		const rows: InboxRow[] = [
-			{ status: "Unread", date_short: "6/1", preview: "resolves fine" },
+			{ status: "Unread", date_short: "Jun 1", preview: "resolves fine" },
 			{ status: "Read", date_short: "", preview: "missing date" },
 		];
 		const page = makeInboxPage(rows);
