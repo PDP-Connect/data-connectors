@@ -9,7 +9,7 @@
 	},
 	"connector_key": "character-ai",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-	"version": "0.1.28",
+	"version": "0.1.29",
 	"display_name": "Character.AI",
 	"brand": {
 		"icon": "icon.svg",
@@ -19,10 +19,7 @@
 		"bindings": {
 			"network": {
 				"required": true,
-				"features": ["same_origin_page_fetch"],
-				"constraints": {
-					"hosts": ["https://character.ai", "https://neo.character.ai"]
-				}
+				"features": ["same_origin_page_fetch"]
 			},
 			"browser": {
 				"required": true,

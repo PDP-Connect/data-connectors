@@ -9,7 +9,7 @@
 	},
 	"connector_key": "perplexity",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-	"version": "0.1.29",
+	"version": "0.1.30",
 	"display_name": "Perplexity",
 	"brand": {
 		"icon": "icon.svg",
@@ -19,17 +19,11 @@
 		"bindings": {
 			"network": {
 				"required": true,
-				"features": ["same_origin_page_fetch"],
-				"constraints": {
-					"hosts": ["https://www.perplexity.ai"]
-				}
+				"features": ["same_origin_page_fetch"]
 			},
 			"browser": {
 				"required": true,
-				"features": ["page_navigation", "page_script_evaluation"],
-				"constraints": {
-					"navigate": ["https://www.perplexity.ai"]
-				}
+				"features": ["page_navigation", "page_script_evaluation"]
 			}
 		}
 	},
