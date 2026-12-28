@@ -121,7 +121,16 @@ export const JellyfinViewsResponseSchema = z.object({
 });
 
 export const JellyfinItemsResponseSchema = z.object({
-	Items: z.array(JellyfinItemSchema),
+	// One damaged item is passed on as it came, for the record check to refuse;
+	// refusing the page here would hide every item after it on every sync.
+	Items: z.array(
+		z.union([
+			JellyfinItemSchema,
+			z.record(z.string(), z.unknown()),
+			// Null, a text or a list: an item with nothing in it.
+			z.unknown().transform((): Record<string, unknown> => ({})),
+		]),
+	),
 	TotalRecordCount: z.number().int().optional(),
 });
 
