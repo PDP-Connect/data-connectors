@@ -6719,7 +6719,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.60",
+				"version": "0.3.61",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -6991,7 +6991,7 @@
 						},
 						"display": {
 							"label": "Claude Code events",
-							"detail": "System events attached to sessions: tool calls, hook outputs, file-history snapshots, permission-mode changes, and persisted tool-result files."
+							"detail": "System events attached to sessions: tool calls, hook outputs, file-history snapshots, permission-mode changes, and persisted tool-result files. Claude Code deletes its own session files after 30 days unless you change that, so events you leave out now may be gone if you want them later."
 						},
 						"semantics": "mutable_state",
 						"schema": {
