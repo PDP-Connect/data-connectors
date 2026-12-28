@@ -356,3 +356,30 @@ test("iterJsonlLinesFromOffset: a single large line is buffered to one line, not
 		assert.deepEqual(resumed[0]?.obj, { n: 2 });
 	});
 });
+
+test("iterJsonlLinesFromOffset: a line of many chunks is joined once, not once per chunk", async () => {
+	await withTempDir(async (dir) => {
+		const path = join(dir, "rollout.jsonl");
+		const first = `${JSON.stringify({ type: "a", text: "é".repeat(2_000_000) })}\n`;
+		const second = `${JSON.stringify({ type: "b" })}\n`;
+		await writeFile(path, `${first}${second}{"type":"unfinished`);
+		const originalConcat = Buffer.concat;
+		let joined = 0;
+		Buffer.concat = (list, totalLength) => {
+			joined += list.reduce((sum, part) => sum + part.length, 0);
+			return originalConcat(list, totalLength);
+		};
+		let lines: Awaited<ReturnType<typeof collect>>;
+		try {
+			lines = await collect(path, 0);
+		} finally {
+			Buffer.concat = originalConcat;
+		}
+		assert.deepEqual(
+			lines.map((line) => line.committedOffset),
+			[byteLen(first), byteLen(first) + byteLen(second)],
+		);
+		assert.deepEqual(lines[0]?.obj, JSON.parse(first));
+		assert.ok(joined <= 2 * byteLen(first), `joined ${joined} bytes`);
+	});
+});
