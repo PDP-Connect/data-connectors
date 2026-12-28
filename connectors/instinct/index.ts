@@ -1670,6 +1670,7 @@ interface HistoryRun {
 	readonly budget: Pick<RunBudget, "shouldStop">;
 	/** Windows read after a chat's newest one, over all chats of this run. */
 	olderWindows: number;
+	readonly readWindow: ReadWindow;
 }
 
 /** A failure that says the cursor is no good, not that Instinct is busy. */
@@ -1772,6 +1773,62 @@ async function readHistoryWindow(
 	return { cursor: history.cursor, events: history.events, kind: "window" };
 }
 
+/** Chats in a row without an answer before the account question below. */
+const MAX_SILENT_CHATS = 3;
+
+type ReadWindow = (
+	chatId: string,
+	cursor: string | null,
+	limit: number,
+) => Promise<HistoryWindow>;
+
+/**
+ * Reads the history windows of one run, until Instinct itself has gone silent:
+ * each request without an answer takes 25 seconds, and many of them would use
+ * up the run before anything is saved. After three such chats in a row one
+ * small account question tells the two cases apart. Without an answer to that
+ * either, every further chat is a gap that was not asked for. With one, only
+ * those chats are silent, and the others must still get their turn, or the same
+ * chats would keep them away at each sync. The first silent chat after the run's
+ * time limit ends the asking in any case, so that what was read is saved.
+ */
+function historyWindowReader(args: CollectInstinctArgs): ReadWindow {
+	const budget = args.budget ?? startRunWallClockBudget();
+	let silent = 0;
+	let ended = false;
+	return async (chatId, cursor, limit) => {
+		if (ended) {
+			return {
+				errorClass: INSTINCT_SERVER_ERROR,
+				kind: "gap",
+				message:
+					"Instinct stopped answering, so this chat is left for the next sync.",
+				reason: "temporary_unavailable",
+			};
+		}
+		const window = await readHistoryWindow(args, chatId, cursor, limit);
+		const answered =
+			window.kind === "window" ||
+			window.errorClass !== INSTINCT_SERVER_ERROR ||
+			window.httpStatus !== undefined;
+		silent = answered ? 0 : silent + 1;
+		if (!answered && budget.shouldStop()) {
+			ended = true;
+		} else if (silent >= MAX_SILENT_CHATS) {
+			const failure = transportFailure(
+				await args.graphql(SESSION_QUERY),
+				"authSession",
+			);
+			if (failure !== null && errorCode(failure) === INSTINCT_AUTH_FAILED) {
+				throw failure;
+			}
+			silent = 0;
+			ended = failure !== null;
+		}
+		return window;
+	};
+}
+
 /**
  * Read one chat's history from the newest window down to where this run may
  * stop: the start of the history, or the first window holding an event older
@@ -1824,7 +1881,7 @@ async function readChatHistory(
 		const window: HistoryWindow =
 			page === 0 && first !== undefined
 				? first
-				: await readHistoryWindow(args, chatId, cursor, CHAT_HISTORY_PAGE_SIZE);
+				: await run.readWindow(chatId, cursor, CHAT_HISTORY_PAGE_SIZE);
 		const again = inTail && place !== null && cursor === place.resume;
 		if (page > 0 && !again) {
 			run.olderWindows += 1;
@@ -2017,6 +2074,7 @@ async function hydrateChats(
 	prior: Readonly<Record<string, ChatCheckpoint>>,
 	plan: ChatReadPlan,
 	firstWindows: ReadonlyMap<string, HistoryWindow>,
+	readWindow: ReadWindow,
 	headFingerprints?: HeadFingerprints,
 ): Promise<{
 	readonly marks: Record<string, ChatCheckpoint>;
@@ -2028,6 +2086,7 @@ async function hydrateChats(
 	const run: HistoryRun = {
 		budget: args.budget ?? startRunWallClockBudget(),
 		olderWindows: 0,
+		readWindow,
 	};
 	const paused = new Set<string>();
 	const required: string[] = [];
@@ -2241,6 +2300,7 @@ async function readNewestWindows(
 	args: CollectInstinctArgs,
 	chats: readonly Chat[],
 	wantEvents: boolean,
+	readWindow: ReadWindow,
 ): Promise<Map<string, HistoryWindow>> {
 	const windows = new Map<string, HistoryWindow>();
 	for (const chat of chats) {
@@ -2249,8 +2309,7 @@ async function readNewestWindows(
 		}
 		windows.set(
 			chat.id,
-			await readHistoryWindow(
-				args,
+			await readWindow(
 				chat.id,
 				null,
 				wantEvents ? CHAT_HISTORY_PAGE_SIZE : 1,
@@ -2331,6 +2390,7 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 	const saved = stateOfAccount(args, account);
 	const prior = readChatCheckpoints(saved);
 	const savedHeads = readHeadFingerprints(saved);
+	const readWindow = historyWindowReader(args);
 
 	if (args.recoveryOnly === true) {
 		// Recovery-only: re-read just the chats earlier runs left gaps for,
@@ -2347,7 +2407,7 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 			});
 		}
 		if (pendingChatGaps(firstGapPage).size > 0) {
-			await hydrateChats(args, [], firstGapPage, prior, plan, new Map());
+			await hydrateChats(args, [], firstGapPage, prior, plan, new Map(), readWindow);
 		}
 		return;
 	}
@@ -2380,7 +2440,7 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 			return saved === undefined ? [] : [[id, saved]];
 		}),
 	);
-	const windows = await readNewestWindows(args, chats, wantEvents);
+	const windows = await readNewestWindows(args, chats, wantEvents, readWindow);
 	const latest = new Map(
 		chats.map(
 			(chat) =>
@@ -2437,6 +2497,7 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 			prior,
 			plan,
 			windows,
+			readWindow,
 			heads,
 		);
 		marks = hydrated.marks;
