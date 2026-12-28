@@ -4877,6 +4877,48 @@ test("meta: late logout remains a terminal session failure on both hosts", {time
  }
 });
 
+test("meta: at the end only a refusal, a login page or another account asks for a new sign-in", {timeout: 180_000}, async () => {
+ const {createMetaFixtures, owner} = await import("./fixtures/meta.mjs");
+ const built = await buildPageshim({connector: "meta", outfile: join(out, "meta-last-read.js")});
+ const page = (body, status = 200) => ({status, contentType: "text/html", body: `<!doctype html><body>${body}</body>`});
+ const viewer = data => page(`<script type="application/json" data-sjs>${JSON.stringify(["PolarisViewer", data.id, {data}])}</script>`);
+ const atEnd = answer => read => read >= 4 ? answer : undefined;
+ const cases = [
+  // The ads pages name no owner, so their list depends on this last read too.
+  {name: "server error at the end", webInfo: atEnd(page("", 503)), signIn: false, streams: ["following", "ads"]},
+  {name: "page without an account at the end", webInfo: atEnd(page("Something went wrong")), signIn: false},
+  {name: "server error at the start", webInfo: read => read >= 2 && read <= 4 ? page("", 503) : undefined, signIn: false},
+  {name: "refused at the end", webInfo: atEnd(page("", 401)), signIn: true},
+  {name: "forbidden at the end", webInfo: atEnd(page("", 403)), signIn: true},
+  {name: "login page at the end", webInfo: atEnd(page('<form><input type="password"></form>')), signIn: true},
+  {name: "another account at the end", webInfo: atEnd(viewer({...owner, id: "other", username: "other"})), signIn: true},
+  {name: "lost at the start, then two accounts", webInfo: read => read >= 2 && read <= 4 ? page("", 503) : read >= 6 ? viewer({...owner, id: "other", username: "other"}) : undefined, signIn: true},
+  {name: "another account in the middle, lost at the end", webInfo: read => read === 3 ? viewer({...owner, id: "other", username: "other"}) : read >= 4 ? page("", 503) : undefined, signIn: true},
+  {name: "one lost answer at the end", webInfo: read => read === 4 ? page("", 503) : undefined, complete: true},
+ ];
+ for (const c of cases) {
+  const scopes = (c.streams ?? ["following"]).map(name => "instagram." + name);
+  const r = await runHarness({bundle: built.outfile, fixtures: createMetaFixtures({webInfo: c.webInfo}),
+   scopes, initialState: {"instagram.following": {old: true}}});
+  assertCleanRun(r);
+  if (c.complete) {
+   assert.deepEqual(r.stateMessages.map(m => m.stream), scopes, c.name);
+   assert.deepEqual(r.result.errors, [], c.name);
+   continue;
+  }
+  assert.deepEqual(r.stateMessages, [], c.name);
+  assert.deepEqual(r.states, {"instagram.following": {old: true}}, c.name);
+  assert.doesNotMatch(r.data.status ?? "", /^Complete!/, c.name);
+  if (c.signIn) {
+   assert.equal(r.data.error, "meta_session_required: Instagram authentication was rejected or challenged during this run", c.name);
+   continue;
+  }
+  assert.doesNotMatch(JSON.stringify([r.data, r.result.errors]), /meta_session_required|manual_action_required|auth_failed/, c.name);
+  assert.deepEqual(r.result.errors.map(e => e.scope), scopes, c.name);
+  for (const error of r.result.errors) assert.match(error.reason, /did not say which account is signed in/, c.name);
+ }
+});
+
 test("meta: missing profile fields remain a partial owner profile and legacy hosts never receive STATE", {timeout: 180_000}, async () => {
  const {createMetaFixtures} = await import("./fixtures/meta.mjs");
  const built = await buildPageshim({connector: "meta", outfile: join(out, "meta-profile-partial.js")});

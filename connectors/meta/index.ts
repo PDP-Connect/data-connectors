@@ -451,6 +451,9 @@ export async function fetchWebInfoUser(
 	page: Page,
 	navigate = true,
 	delay: (ms: number) => Promise<void> = politeDelay,
+	/** Called when Instagram refuses or shows its login page. Null alone also
+	 *  stands for an answer that never came. */
+	onSignedOut: () => void = () => {},
 ): Promise<InstagramWebInfoUser | null> {
 	if (navigate && !(await ensureInstagramOrigin(page))) {
 		return null;
@@ -469,6 +472,8 @@ export async function fetchWebInfoUser(
 				return {
 					unread_status: response?.status ?? 0,
 					retry_after: response?.headers.get("retry-after") ?? null,
+					login: false,
+					url: response?.url ?? "",
 				};
 			}
 			const html = await response.text();
@@ -517,14 +522,19 @@ export async function fetchWebInfoUser(
 					// Not every data-sjs script is the Polaris viewer blob; skip.
 				}
 			}
-			return null;
+			return {
+				unread_status: response.status,
+				retry_after: null,
+				login: doc.querySelectorAll('input[type="password"], form[action*="/login"], form[action*="/challenge/"]').length > 0,
+				url: response.url,
+			};
 		} catch {
 			return null;
 		}
-			}, INSTAGRAM_ORIGIN)) as InstagramWebInfoUser | { retry_after: string | null; unread_status: number } | null;
-			return answer && "unread_status" in answer
-				? { retryAfter: answer.retry_after, status: answer.unread_status, user: null }
-				: { status: 200, user: answer };
+			}, INSTAGRAM_ORIGIN)) as InstagramWebInfoUser | { login: boolean; retry_after: string | null; unread_status: number; url: string } | null;
+			if (!answer || !("unread_status" in answer)) return { status: 200, user: answer };
+			if (answer.login || authenticationRejected(null, answer.unread_status, answer.url)) onSignedOut();
+			return { retryAfter: answer.retry_after, status: answer.unread_status, user: null };
 		}, delay);
 		return user;
 	} catch {
@@ -3112,7 +3122,16 @@ export async function collectAllStreams(
 	const { capture, emitRecord, page, progress, requested } = ctx;
 	const authentication = {blocked: false};
 	authenticationEvidence.set(page, authentication);
-	const mobileOwner = mobile ? await fetchWebInfoUser(page, true, delay) : null;
+	const mobileOwners = new Set<string>();
+	/** Null when Instagram did not say. Two accounts in one sync end it. */
+	const readMobileOwner = async (): Promise<InstagramWebInfoUser | null> => {
+		const user = await fetchWebInfoUser(page, true, delay, () => { authentication.blocked = true; });
+		const owner = user ? profileRecord(user) : null;
+		if (owner) mobileOwners.add(JSON.stringify([owner.id, owner.username]));
+		authentication.blocked ||= mobileOwners.size > 1;
+		return owner ? user : null;
+	};
+	const mobileOwner = mobile ? await readMobileOwner() : null;
 	const pending: Array<{stream: string; read: number; outcome: InventoryOutcome; why?: string; failedRead?: string; evidence?: InventoryEvidence; position?: Record<string, unknown>}> = [];
 	const checkAuthentication = async (): Promise<void> => {
 		const url = mobile ? await page.evaluate(() => location.href) : page.url();
@@ -3151,7 +3170,8 @@ export async function collectAllStreams(
 
 		const needsInstagramIdentity =
 			wantsProfile || wantsPosts || wantsPostLikes || wantsFollowing;
-		const user = needsInstagramIdentity ? await fetchWebInfoUser(page, true, delay) : null;
+		const user = !needsInstagramIdentity ? null
+			: mobile ? await readMobileOwner() : await fetchWebInfoUser(page, true, delay);
 		const identity = user ? profileRecord(user) : null;
 		if (needsInstagramIdentity && !identity) {
 			const unavailable = ["profile", "posts", "post_likes", "following"].filter(
@@ -3349,12 +3369,10 @@ export async function collectAllStreams(
 		}
 		await Promise.all(responseReads);
 		await checkAuthentication();
+		let ownerUnread = false;
 		if (mobile) {
-			const finalOwner = await fetchWebInfoUser(page, true, delay);
-			const before = mobileOwner ? profileRecord(mobileOwner) : null;
-			const after = finalOwner ? profileRecord(finalOwner) : null;
-			authentication.blocked ||= !before || !after ||
-				before.id !== after.id || before.username !== after.username;
+			ownerUnread = !(await readMobileOwner()) || !mobileOwner;
+			if (ownerUnread) await checkAuthentication();
 		}
 		// A signed-out or challenged session is the run's failure, not a list
 		// that failed to prove its end: end the run as a session failure.
@@ -3365,6 +3383,14 @@ export async function collectAllStreams(
 			);
 		}
 		for (const result of pending) {
+			// Nothing proves that these rows are all of one account: the ads pages
+			// name no owner. So no list counts as complete and no place is saved.
+			if (ownerUnread) {
+				await reportCollectionFailure(ctx, result.stream,
+					`Instagram did not say which account is signed in, so the ${result.stream} list could not be confirmed.`,
+					{ items_read: result.read, source_reason: "authenticated_profile_unavailable" });
+				continue;
+			}
 			if (result.failedRead !== undefined) {
 				await reportCollectionFailure(ctx, result.stream,
 					`The ${result.stream} read failed before the source's end.`,
