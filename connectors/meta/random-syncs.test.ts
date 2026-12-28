@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import { consentTimeFieldResolver, type BrowserCollectContext, type DetailGapStartEntry, type RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { assertLeftOut } from "../_conformance/host-model/left-out.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { collectPostInventory, emitInventoryResult, reportCollectionFailure, PartialWalkFailure, META_RECORD_KEY_FIELDS } from "./index.ts";
@@ -144,3 +145,25 @@ test("server reaches healthy tail beside a permanently unreadable post without p
 	assert.deepEqual(result.pageBudgets, [100,200,300]);
 	assert.ok(result.completions.every(streams => !streams.includes(POST) && !streams.includes(LIKE)));
 });
+
+// The other lists of this connector share nothing that could be left out.
+test("posts or post likes left out, and turned on again", () =>
+	assertLeftOut(() => {
+		const source = Array.from({ length: 205 }, (_, i) => edge(i + 1, i));
+		return {
+			manifest: MANIFEST, validateRecord, recordKeyFields: META_RECORD_KEY_FIELDS, streams: [POST, LIKE],
+			rows: () => ({
+				[POST]: source.map(row => String(row.node.id)),
+				[LIKE]: source.flatMap(row => postLikeRecords(row).map(value => JSON.stringify([value.post_id, value.liker_ordinal]))),
+			}),
+			changes: { 2: () => source.push(edge(1001, 41), edge(2001, 1)) },
+			collect: (ctx) => collectPostInventory(ctx as BrowserCollectContext, async before => {
+				const sorted = [...source].sort((a, b) => Number(b.node.taken_at) - Number(a.node.taken_at) || String(b.node.id).localeCompare(String(a.node.id)));
+				const limit = before + 100, edges = sorted.slice(0, limit), truncated = sorted.length > limit;
+				return { edges, sourceEdgeCount: edges.length, sourceEnd: !truncated, truncated, ownerBound: true,
+					stoppedAfterPages: truncated ? limit : null, pagesRead: edges.length };
+			}, source.length, async (context, stream, read, outcome, why, _failed, evidence, position) => {
+				await emitInventoryResult(context, stream, read, outcome, why, evidence, position);
+			}),
+		};
+	}));

@@ -281,6 +281,30 @@
 			"first": "export function planBindingPlacement(",
 			"last": "}",
 			"sha256": "0fce877892f16db5dba274eedf7a7fe3e1638d36d1a8c41dc28acac72f08feb3"
+		},
+		{
+			"host": "server",
+			"rule": "a list that was left out is not asked for",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "function withoutLeftOut(",
+			"last": "}",
+			"sha256": "aad70a5330217e808d44efea16883b8e3b4c97f6f8b53d8fa7b4a520b08578ba"
+		},
+		{
+			"host": "server",
+			"rule": "what is stored of a list that was left out",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "      if (handler && msg.type !== \"STATE\" && typeof msg.stream === \"string\" && leftOut.has(msg.stream)) {",
+			"last": "      }",
+			"sha256": "739eb409492b53106552ec9e20a0f729b2442da827a4c8c70cb8c4300a5496d3"
+		},
+		{
+			"host": "server",
+			"rule": "which gaps a sync is handed",
+			"file": "reference-implementation/runtime/index.ts",
+			"first": "    const page = await readDetailGapPage({",
+			"last": "    });",
+			"sha256": "459c1c591c33fac056d6fed3cde5b88b2dc4a6e90c8c7a7046a78248e9d787aa"
 		}
 	]
 }

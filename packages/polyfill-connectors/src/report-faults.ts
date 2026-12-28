@@ -9,9 +9,13 @@
 
 let listener: ((fault: string) => void) | undefined;
 
-/** For tests. */
-export function onReportFault(heard: (fault: string) => void): void {
+/** For tests. Gives back who heard before, so that a test can put it back. */
+export function onReportFault(
+	heard: ((fault: string) => void) | undefined,
+): typeof listener {
+	const before = listener;
 	listener = heard;
+	return before;
 }
 
 export function noteReportFault(fault: string): void {

@@ -740,6 +740,8 @@ interface MessagePlace {
 type AttachmentRecordEmitter = (
 	data: RecordData,
 	place?: MessagePlace,
+	/** Keep the row already sent for this file, if one was. */
+	keepSent?: boolean,
 ) => Promise<void>;
 
 export function attachmentContentType(att: GroupMeAttachment): string {
@@ -1658,6 +1660,34 @@ function savableAttachments(
 }
 
 /**
+ * Build one message record and send its file rows. `keepStored` says to leave
+ * the stored message as it is: it may be stored with a picture that GroupMe does
+ * not give now, and sending the message without it would erase it.
+ */
+async function recordWithFiles(
+	build: (add: AttachmentRecordEmitter) => Promise<RecordData>,
+	isStored: boolean,
+	emitAttachmentRecord: AttachmentRecordEmitter | undefined,
+	place?: MessagePlace,
+): Promise<{ record: RecordData; keepStored: boolean }> {
+	const files: RecordData[] = [];
+	const record = await build((file) => {
+		files.push(file);
+		return Promise.resolve();
+	});
+	const keepStored =
+		isStored && files.some((f) => f.hydration_status !== "hydrated");
+	for (const file of files) {
+		await emitAttachmentRecord?.(
+			file,
+			place,
+			keepStored && file.hydration_status !== "hydrated",
+		);
+	}
+	return { record, keepStored };
+}
+
+/**
  * What a page read does with messages that are remembered as sent:
  * - `changed`: send them when they differ;
  * - `missing`: pass over them, so their pictures are not downloaded again;
@@ -1684,24 +1714,8 @@ async function emitInScopeGroupMessages(
 		if (sinceEpochSeconds !== null && msg.created_at < sinceEpochSeconds) {
 			continue;
 		}
-		const isStored =
-			stored !== "changed" && cursor.priorFingerprint(msg.id) !== undefined;
+		const isStored = cursor.priorFingerprint(msg.id) !== undefined;
 		if (isStored && stored === "missing") {
-			continue;
-		}
-		const files: RecordData[] = [];
-		const record = await toGroupMessageRecord(
-			msg,
-			groupId,
-			uploader,
-			(file) => {
-				files.push(file);
-				return Promise.resolve();
-			},
-		);
-		if (isStored && files.some((f) => f.hydration_status !== "hydrated")) {
-			// It may be stored with its picture, and GroupMe does not give that
-			// picture now. Sending the message without it would erase it.
 			continue;
 		}
 		const neighbour = messages[index - 1]?.id;
@@ -1713,13 +1727,21 @@ async function emitInScopeGroupMessages(
 				? { after_id: neighbour ?? edge.after_id }
 				: beforeMessage(neighbour ?? edge.before_id)),
 		};
-		for (const file of files) {
-			await emitAttachmentRecord?.(file, place);
-		}
+		const { record, keepStored } = await recordWithFiles(
+			(add) => toGroupMessageRecord(msg, groupId, uploader, add),
+			isStored,
+			emitAttachmentRecord,
+			place,
+		);
 		for (const { attachment, id } of savableAttachments(record)) {
-			saved.next[id] = attachment.blob_id ?? null;
+			const before = saved.prior[id];
+			if (!keepStored) saved.next[id] = attachment.blob_id ?? null;
+			else if (before !== undefined) saved.next[id] = before;
 		}
-		if (cursor.shouldEmit(record) || isStored) {
+		if (keepStored) {
+			continue;
+		}
+		if (cursor.shouldEmit(record) || (isStored && stored === "again")) {
 			await emitRecord("group_messages", record);
 		}
 	}
@@ -2290,7 +2312,7 @@ interface AttachmentRecordEmitterDeps {
 function createAttachmentRecordEmitter(
 	deps: AttachmentRecordEmitterDeps,
 ): AttachmentRecordEmitter {
-	return async (data: RecordData, place?: MessagePlace): Promise<void> => {
+	return async (data, place, keepSent): Promise<void> => {
 		const parent = data.message_stream as AttachmentParentStream;
 		recordAttachmentCoverage(deps.coverageByParent[parent], data);
 		if (data.hydration_status === "failed" && place) {
@@ -2299,7 +2321,10 @@ function createAttachmentRecordEmitter(
 		if (data.hydration_status === "deferred") {
 			await deps.reportBlobUploadGap();
 		}
-		if (deps.attachmentCursor.shouldEmit(data)) {
+		const sent =
+			keepSent &&
+			deps.attachmentCursor.priorFingerprint(String(data.id)) !== undefined;
+		if (!sent && deps.attachmentCursor.shouldEmit(data)) {
 			await deps.emitRecord("attachments", data);
 		}
 	};
@@ -2617,13 +2642,12 @@ async function collectDirectChatMessagesForChat(
 			total_seen: totalSeen,
 		});
 		for (const msg of inScope) {
-			const record = await toDirectChatMessageRecord(
-				msg,
-				chatId,
-				uploader,
+			const { record, keepStored } = await recordWithFiles(
+				(add) => toDirectChatMessageRecord(msg, chatId, uploader, add),
+				cursor.priorFingerprint(msg.id) !== undefined,
 				emitAttachmentRecord,
 			);
-			if (cursor.shouldEmit(record)) {
+			if (!keepStored && cursor.shouldEmit(record)) {
 				await emitRecord("direct_chat_messages", record);
 			}
 		}
@@ -3659,6 +3683,7 @@ async function retryFailedFiles(
 			continue;
 		}
 		const stillFailed = new Set<string>();
+		let allSaved = true;
 		const record = await toGroupMessageRecord(
 			msg,
 			group_id,
@@ -3667,13 +3692,20 @@ async function retryFailedFiles(
 				if (file.hydration_status === "failed") {
 					stillFailed.add(String(file.id));
 				}
-				await emitAttachmentRecord(file, place);
+				const unsaved = file.hydration_status !== "hydrated";
+				if (unsaved) allSaved = false;
+				await emitAttachmentRecord(file, place, unsaved);
 			},
 		);
+		// As in the history read, a stored message is not sent with less.
+		const keepStored =
+			!allSaved && cursor.priorFingerprint(message_id) !== undefined;
 		for (const { attachment, id } of savableAttachments(record)) {
-			saved.next[id] = attachment.blob_id ?? null;
+			const before = saved.prior[id];
+			if (!keepStored) saved.next[id] = attachment.blob_id ?? null;
+			else if (before !== undefined) saved.next[id] = before;
 		}
-		if (cursor.shouldEmit(record)) {
+		if (!keepStored && cursor.shouldEmit(record)) {
 			await emitRecord("group_messages", record);
 		}
 		for (const gap of noted) {
@@ -3744,6 +3776,7 @@ export async function collect(
 	}: CollectContext,
 	testDependencies: { uploader?: BlobUploader } = {},
 ): Promise<void> {
+	const attachmentsRequested = requested.has("attachments");
 	const startedAt = Date.now();
 	const progressWithSignals = progress as ProgressFn;
 	const token = credentials.GROUPME_ACCESS_TOKEN;
@@ -3782,7 +3815,10 @@ export async function collect(
 	);
 	const attachmentCursor = openFingerprintCursor(state.attachments);
 
-	const attachmentsRequested = requested.has("attachments");
+	// Messages copied while attachments were left out, or could not be saved,
+	// have no attachment rows yet. The mark says to read them once more.
+	const attachmentsUnread =
+		attachmentsRequested && uploader ? {} : { attachments_unread: true };
 	const attachmentCoverageByParent: Record<
 		AttachmentParentStream,
 		AttachmentDetailCoverage
@@ -3838,6 +3874,16 @@ export async function collect(
 				new Set([...Object.keys(cursors), ...Object.keys(historyLeft)]),
 				historyLeft,
 				(state.group_messages as ReadSince).read_since === undefined,
+			);
+		}
+		const unread = (
+			state.group_messages as { attachments_unread?: boolean } | undefined
+		)?.attachments_unread;
+		if (attachmentsRequested && uploader && unread) {
+			historyLeft = allHistoryLeft(
+				new Set([...Object.keys(cursors), ...Object.keys(historyLeft)]),
+				historyLeft,
+				true,
 			);
 		}
 		if (Object.keys(historyLeft).length > 0) {
@@ -3968,6 +4014,7 @@ export async function collect(
 					? { recent_like_rereads: groupMessagesOutcome.recentLikeRereads }
 					: {}),
 				saved_attachments: savedAttachments.next,
+				...attachmentsUnread,
 				...groupMessagesPlan.finished,
 			},
 		});
