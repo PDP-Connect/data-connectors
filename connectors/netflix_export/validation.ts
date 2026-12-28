@@ -3,10 +3,12 @@
 
 import { createHash } from "node:crypto";
 import {
+	AMBIGUOUS_DATE_ORDER_MESSAGE,
 	buildViewingActivityRecord,
 	detectViewingActivitySchema,
 	extractViewingActivityArtifact,
 	extractViewingActivityArtifactFromFile,
+	hasAmbiguousDirectHistoryDates,
 	inferDirectHistoryDateOrderFromRows,
 	type NetflixExportExtractionResult,
 	parseCSVContentForValidation,
@@ -65,7 +67,7 @@ function remediationFor(status: NetflixExportValidationStatus): string | null {
 		case "unsupported":
 			return "Choose the CSV from Download all on netflix.com/viewingactivity, ViewingActivity.csv, or the .zip archive from netflix.com/account/getmyinfo. Other files are not supported.";
 		case "ambiguous_date_order":
-			return "Every date in this file is ambiguous between DD/MM and MM/DD order (no row's day exceeds 12), so the connector can't tell which order Netflix used for your account's locale. Re-export a file that includes at least one date with a day above 12, or wait until your history includes one.";
+			return AMBIGUOUS_DATE_ORDER_MESSAGE;
 		case "valid":
 			return null;
 		default:
@@ -144,13 +146,10 @@ function buildValidationFromArtifact(
 	if (
 		schema === "direct_history" &&
 		!dateOrder &&
-		records.length === 0 &&
-		rows.some((row) => row.date)
+		hasAmbiguousDirectHistoryDates(rows)
 	) {
-		// Every non-ISO date in the dataset is itself ambiguous (no row
-		// disambiguates DD/MM vs MM/DD) — the whole file failed to parse as a
-		// direct result, not because it's empty. Distinct, actionable status;
-		// never silently reported as "empty" or guessed at.
+		// The import's own rule: a date that needs an order, and no row or no
+		// agreement to give it, refuses the whole file. Never guessed at.
 		return {
 			...base,
 			detected_schema: schema,

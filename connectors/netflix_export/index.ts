@@ -43,10 +43,12 @@ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/conn
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
+	AMBIGUOUS_DATE_ORDER_MESSAGE,
 	buildViewingActivityRecord,
 	detectViewingActivitySchema,
 	directHistoryOccurrences,
 	extractViewingActivityArtifactFromFile,
+	hasAmbiguousDirectHistoryDates,
 	inferDirectHistoryDateOrderFromRows,
 	parseCSVContentForValidation,
 	parseCSVFile,
@@ -227,32 +229,6 @@ function isLoadRowsSkip(
 }
 
 /**
- * True when at least one direct_history row's date is genuinely ambiguous
- * without a dataset-inferred order: no-order parsing fails, but at least
- * one explicit field order builds a record. Malformed dates that fail both
- * orders remain per-row skips rather than blocking the entire import.
- * Used only after inferDirectHistoryDateOrderFromRows already found no
- * disambiguating row, to distinguish "no ambiguous dates at all" (fine, the
- * whole file might just be empty/malformed for unrelated reasons) from
- * "genuinely all-ambiguous, needs a typed coverage gap."
- */
-function hasAmbiguousDirectHistoryDates(
-	rows: Record<string, string | undefined>[],
-): boolean {
-	return rows.some((row) => {
-		const dateRaw = row.date;
-		if (!dateRaw) {
-			return false;
-		}
-		return (
-			buildViewingActivityRecord(row, "direct_history", null) === null &&
-			(buildViewingActivityRecord(row, "direct_history", "DMY") !== null ||
-				buildViewingActivityRecord(row, "direct_history", "MDY") !== null)
-		);
-	});
-}
-
-/**
  * Resolve direct_history's dataset-level DD/MM-vs-MM/DD date order (see
  * inferDirectHistoryDateOrderFromRows). Returns the inferred order, or a
  * skip when the entire dataset is ambiguous — never guessed, never silently
@@ -275,8 +251,7 @@ function resolveDateOrder(
 	// surface a typed, actionable coverage gap instead.
 	return {
 		reason: "ambiguous_date_order",
-		message:
-			"Some dates in this Netflix viewing history CSV need DD/MM or MM/DD order, but the rows either do not establish an order or disagree. Re-export with unambiguous dates, or supply a file whose date-order evidence is consistent.",
+		message: AMBIGUOUS_DATE_ORDER_MESSAGE,
 	};
 }
 
