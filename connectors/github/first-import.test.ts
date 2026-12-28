@@ -484,7 +484,7 @@ test("a sync stops for time only where the app keeps the place", async (t) => {
 				...host,
 				collectionMode: "incremental",
 				credentials: { GITHUB_PERSONAL_ACCESS_TOKEN: "fixture-only" },
-				emit: async (message) => {
+				emit: async (message: EmittedMessage) => {
 					if (message.type === "SKIP_RESULT") reasons.push(message.reason);
 				},
 				emitRecord: async () => {},
