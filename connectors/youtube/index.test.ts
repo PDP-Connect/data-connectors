@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { parseHTML } from "linkedom";
 import {
 	assertUserFacingProgress,
@@ -23,6 +23,9 @@ import {
 	readListEnd,
 } from "./page-evidence.ts";
 import { validateRecord } from "./schemas.ts";
+import { consentTimeFieldResolver } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { desktop } from "../_conformance/host-model/hosts.ts";
+import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 
 const VIDEO = {
 	video_id: "abc123XYZ0",
@@ -36,6 +39,7 @@ const VIDEO = {
 	views_text: "1.2K views",
 	description: "Snippet",
 };
+const SYNC_LIMIT_MS = 3 * 60 * 60_000;
 const VIDEO_HISTORY_KEY = (videoId: string) =>
 	`${videoId}|${resolveWatchedDate(VIDEO.watched_date_label, new Date())}`;
 
@@ -611,7 +615,7 @@ test("history resumes after the last seen video checkpoint", async () => {
 	assert.equal(secondState.complete, true);
 });
 
-test("finding the history anchor does not start a second clock", async (t) => {
+test("the way back and the new reading share the one limit of the sync, earlier streams included", async (t) => {
 	let now = 0;
 	t.mock.method(performance, "now", () => now);
 	const videos = [0, 1, 2, 3].map((i) => ({
@@ -619,23 +623,32 @@ test("finding the history anchor does not start a second clock", async (t) => {
 		video_id: `video${i}`,
 		video_url: `https://www.youtube.com/watch?v=video${i}`,
 	}));
+	const page = historyFixturePage(videos);
+	const goto = page.goto.bind(page);
+	page.goto = async (...args: Parameters<typeof goto>) => {
+		// The liked videos, read before the history, take almost the whole limit.
+		if (String(args[0]).includes("list=LL")) now = SYNC_LIMIT_MS - 1_000;
+		return goto(...args);
+	};
 	const ids: unknown[] = [];
 	const messages: Record<string, unknown>[] = [];
 	await collectYoutubeBrowser({
-		page: historyFixturePage(videos) as never,
-		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
+		page: page as never,
+		requested: new Map([["likes", { name: "likes" }], ["watch_history", { name: "watch_history" }]]) as never,
 		state: { watch_history: { last_seen_video_id: "video1", position: 1 } },
-		emitRecord: async (_stream, data) => {
+		emitRecord: async (stream, data) => {
+			if (stream !== "watch_history") return;
 			ids.push(data.video_id);
-			if (data.video_id === "video0") now = 179_500;
-			if (data.video_id === "video1") now = 180_100;
+			if (data.video_id === "video0") now = SYNC_LIMIT_MS - 500;
+			if (data.video_id === "video1") now = SYNC_LIMIT_MS + 100;
 		},
 		emit: async (message) => { messages.push(message as Record<string, unknown>); },
 		reportStreamFailure: async () => undefined,
 		progress: async () => undefined,
 	});
 	assert.deepEqual(ids, ["video0", "video1"]);
-	const cursor = messages.find((message) => message.type === "STATE")?.cursor as Record<string, unknown>;
+	const cursor = messages.find((message) => message.type === "STATE" && message.stream === "watch_history")
+		?.cursor as Record<string, unknown>;
 	assert.equal(cursor.complete, false);
 	assert.equal(cursor.stop_reason, "time-budget");
 });
@@ -651,7 +664,7 @@ test("a clean history budget yield retains a moved place without a plain failure
 	await collectYoutubeBrowser({
 		page: historyFixturePage(videos) as never,
 		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
-		emitRecord: async () => { now = 181_000; },
+		emitRecord: async () => { now = SYNC_LIMIT_MS + 1_000; },
 		emit: async (message) => { messages.push(message as Record<string, unknown>); },
 		reportStreamFailure: async (_stream, message) => { failures.push(message); },
 		progress: async () => undefined,
@@ -731,7 +744,7 @@ test("a long history with a start date keeps its place, although older rows are 
 		page: historyFixturePage(videos) as never,
 		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
 		isRecordSelected: () => false,
-		emitRecord: async () => { now = 181_000; },
+		emitRecord: async () => { now = SYNC_LIMIT_MS + 1_000; },
 		emit: async (message) => { messages.push(message as Record<string, unknown>); },
 		reportStreamFailure: async (_stream, message) => { failures.push(message); },
 		progress: async () => undefined,
@@ -3585,7 +3598,7 @@ const historyVideos = (count: number) =>
 		video_url: `https://www.youtube.com/watch?v=video${i}`,
 	}));
 
-async function runHistory(page: FixturePage, state: Record<string, unknown> = {}) {
+async function runHistory(page: FixturePage, state: Record<string, unknown> = {}, host: Record<string, unknown> = { collectionMode: "incremental" }) {
 	const records: Record<string, unknown>[] = [];
 	const messages: Record<string, unknown>[] = [];
 	const failures: string[] = [];
@@ -3594,6 +3607,7 @@ async function runHistory(page: FixturePage, state: Record<string, unknown> = {}
 		page: page as never,
 		requested: new Map([["watch_history", { name: "watch_history" }]]) as never,
 		state,
+		...host,
 		emitRecord: async (_stream, data) => {
 			records.push(data);
 		},
@@ -3608,7 +3622,9 @@ async function runHistory(page: FixturePage, state: Record<string, unknown> = {}
 		},
 	});
 	const states = messages.filter((message) => message.type === "STATE").map((message) => message.cursor as Record<string, unknown>);
-	return { records, states, failures, progress };
+	// What the sync says beside its position: how much is missing, and why.
+	const notices = messages.filter((message) => message.type !== "STATE");
+	return { records, states, failures, progress, notices };
 }
 
 const completeHistoryCursor = (count: number) => ({
@@ -3677,7 +3693,7 @@ test("after a complete run, history that runs out of time keeps its rows and is 
 	page.evaluate = async (fn: Function, arg?: unknown) => {
 		// The clock passes the history read deadline after the fourth scroll.
 		if (arg === "yt-lockup-view-model" && ++jump === 4) {
-			Object.defineProperty(performance, "now", { configurable: true, value: () => realNow() + 10 * 60_000 });
+			Object.defineProperty(performance, "now", { configurable: true, value: () => realNow() + SYNC_LIMIT_MS + 60_000 });
 		}
 		return base(fn, arg);
 	};
@@ -3712,7 +3728,7 @@ test("a place saved under an older date reading does not stop a history longer t
 		const page = growingHistoryPage(historyVideos(400), { loaded: 50, perScroll: 50 });
 		const base = page.evaluate.bind(page);
 		page.evaluate = async (fn: Function, arg?: unknown) => {
-			if (arg === "yt-lockup-view-model") now += 50_000;
+			if (arg === "yt-lockup-view-model") now += 50 * 60_000;
 			return base(fn, arg);
 		};
 		const { states } = await runHistory(page, { watch_history: {
@@ -3785,27 +3801,121 @@ test("zero readable history rows do not write STATE or report end after an earli
 		line.includes("watch history incomplete (empty-unproven; 0 rows parsed, 0 repeated rows)")));
 });
 
-test("history needing cap+1 scroll loads resumes across runs with a new watch between them", async () => {
-	const videos = historyVideos(403);
-	const first = await runHistory(growingHistoryPage(videos, { loaded: 1, perScroll: 1 }));
-	assert.equal(first.records.length, 401);
-	assert.equal(first.failures.length, 0);
-	assert.equal(first.states.length, 1);
+/** A history that loads while one scrolls, on a clock that each scroll moves. */
+function timedHistoryPage(
+	t: TestContext,
+	videos: Record<string, unknown>[],
+	{ msPerScroll, ...growth }: { msPerScroll: number; loaded: number; perScroll: number; growUntil?: number; silentScrolls?: { after: number; count: number } },
+) {
+	let now = 0;
+	t.mock.method(performance, "now", () => now);
+	const { silentScrolls, ...options } = growth;
+	const page = growingHistoryPage(videos, options);
+	const base = page.evaluate.bind(page);
+	const count = { scrolls: 0 };
+	let asked = 0;
+	let lastPosition: unknown = null;
+	page.evaluate = async (fn: Function, arg?: unknown) => {
+		if (arg !== "yt-lockup-view-model") return base(fn, arg);
+		count.scrolls += 1;
+		now += msPerScroll;
+		// A slow answer: for a while a scroll brings no row and moves nothing.
+		if (silentScrolls && count.scrolls > silentScrolls.after && count.scrolls <= silentScrolls.after + silentScrolls.count)
+			return lastPosition;
+		asked += 1;
+		lastPosition = await base(fn, arg);
+		assert.ok(asked < 100_000, "the history read does not end");
+		return lastPosition;
+	};
+	return { page, count };
+}
+
+test("a history of 1,000 entries arrives in one sync, with a progress line for each 100", async (t) => {
+	const videos = historyVideos(1_000);
+	const { page } = timedHistoryPage(t, videos, { loaded: 1, perScroll: 1, msPerScroll: 5_000 });
+	const { records, states, failures, progress } = await runHistory(page);
+	assert.deepEqual(failures, []);
+	assert.equal(records.length, 1_000);
+	assert.equal(states[0]?.complete, true);
+	assert.deepEqual(progress.slice(0, -1), Array.from({ length: 10 }, (_, i) =>
+		`YouTube: ${(i + 1) * 100} watch history items read`));
+	assertUserFacingProgress(progress.map((message) => ({ type: "PROGRESS", message })));
+});
+
+test("the limit saves a place, and the next sync brings new watches first and gets further", async (t) => {
+	const videos = historyVideos(300);
+	const first = await runHistory(timedHistoryPage(t, videos, { loaded: 1, perScroll: 1, msPerScroll: 60_000 }).page);
+	assert.deepEqual(first.failures, []);
 	assert.equal(first.states[0]?.complete, false);
-	assert.equal(first.states[0]?.stop_reason, "scroll-budget");
-	assert.equal(first.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video400"));
-	const added = { ...VIDEO, video_id: "new-watch", video_url: "https://www.youtube.com/watch?v=new-watch" };
-	const updated = [added, ...videos];
+	assert.equal(first.states[0]?.stop_reason, "time-budget");
+	assert.equal(first.records.length, 180);
+	assert.equal(first.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video179"));
+	assert.equal(first.notices.find((notice) => notice.type === "SKIP_RESULT")?.message,
+		"This sync reached its time limit. Not all of your watch history was read.");
+	// Two videos watched since then. This time the answers come twice as fast.
+	const added = ["new-1", "new-2"].map((id) => ({ ...VIDEO, video_id: id, video_url: `https://www.youtube.com/watch?v=${id}` }));
 	const second = await runHistory(
-		growingHistoryPage(updated, { loaded: 1, perScroll: 1 }),
+		timedHistoryPage(t, [...added, ...videos], { loaded: 1, perScroll: 1, msPerScroll: 30_000 }).page,
 		{ watch_history: first.states[0] },
 	);
 	assert.deepEqual(second.failures, []);
-	assert.equal(second.records[0]?.video_id, "new-watch");
-	assert.ok(second.records.some((record) => record.video_id === "video402"));
-	assert.equal(second.states.length, 1);
+	assert.deepEqual(second.records.slice(0, 2).map((record) => record.video_id), ["new-1", "new-2"]);
+	assert.equal(second.records.at(-1)?.video_id, "video299");
 	assert.equal(second.states[0]?.complete, true);
-	assert.equal(second.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video402"));
+});
+
+test("a limit that ends the way back keeps the old place and says so", async (t) => {
+	const videos = historyVideos(300);
+	const first = await runHistory(timedHistoryPage(t, videos, { loaded: 1, perScroll: 1, msPerScroll: 60_000 }).page);
+	const second = await runHistory(
+		timedHistoryPage(t, videos, { loaded: 1, perScroll: 1, msPerScroll: 120_000 }).page,
+		{ watch_history: first.states[0] },
+	);
+	assert.equal(second.records.length, 90);
+	assert.equal(second.states[0]?.backfill_anchor_id, first.states[0]?.backfill_anchor_id);
+	assert.equal(second.states[0]?.position, first.states[0]?.position);
+	assert.equal(second.states[0]?.complete, false);
+	// A failed sync would lose these rows on the desktop app.
+	assert.deepEqual(second.failures, []);
+	assert.deepEqual(second.notices.map((notice) => notice.type), ["PROGRESS", "DETAIL_COVERAGE"]);
+	assert.equal(second.notices[0]?.message,
+		"This sync reached its time limit. It read your newest watch history entries, not the older ones.");
+});
+
+test("a way back that brings nothing stops long before the limit", async (t) => {
+	const videos = historyVideos(400);
+	const { page, count } = timedHistoryPage(t, videos, { loaded: 50, perScroll: 0, msPerScroll: 1_000 });
+	const { records, failures } = await runHistory(page, { watch_history: {
+		...completeHistoryCursor(200), complete: false, phase: "backfill",
+	} });
+	assert.equal(records.length, 50);
+	assert.equal(failures.length, 1);
+	// It waits for a slow answer, goes back to the top once, waits again and ends.
+	assert.ok(count.scrolls >= 40 && count.scrolls <= 45, `${count.scrolls} scrolls`);
+});
+
+test("a saved entry that was deleted starts the read from the top, once", async (t) => {
+	const videos = historyVideos(300);
+	const { page, count } = timedHistoryPage(t, videos, { loaded: 50, perScroll: 50, msPerScroll: 60_000 });
+	const { records, states, failures } = await runHistory(page, { watch_history: {
+		...completeHistoryCursor(3), complete: false, backfill_anchor_id: VIDEO_HISTORY_KEY("deleted"),
+	} });
+	assert.deepEqual(failures, []);
+	assert.deepEqual(records.map((record) => record.video_id), videos.map((video) => video.video_id));
+	assert.equal(states[0]?.complete, true);
+	assert.equal(count.scrolls, 5);
+});
+
+test("a history page that is slow once does not end the read", async (t) => {
+	const videos = historyVideos(150);
+	// 15 scrolls of about one second each pass before the next rows come.
+	const { page } = timedHistoryPage(t, videos, {
+		loaded: 50, perScroll: 50, msPerScroll: 1_000, silentScrolls: { after: 1, count: 15 },
+	});
+	const { records, states, failures } = await runHistory(page);
+	assert.deepEqual(failures, []);
+	assert.equal(records.length, 150);
+	assert.equal(states[0]?.complete, true);
 });
 
 test("repeated watches on different days are kept and an exact repeat after 500 rows is not re-emitted", async () => {
@@ -3820,18 +3930,17 @@ test("repeated watches on different days are kept and an exact repeat after 500 
 	assert.equal(states[0]?.complete, true);
 });
 
-test("an old bare last_seen_video_id cursor backfills older history across the scroll budget", async () => {
+test("an old bare last_seen_video_id cursor is found again and older history is read", async (t) => {
 	const videos = historyVideos(406);
 	const first = await runHistory(
-		growingHistoryPage(videos, { loaded: 1, perScroll: 1 }),
+		timedHistoryPage(t, videos, { loaded: 1, perScroll: 1, msPerScroll: 27_000 }).page,
 		{ watch_history: { last_seen_video_id: "video2" } },
 	);
-	// Two scrolls reach the old cursor's video; 400 more use the budget.
 	assert.equal(first.failures.length, 0);
 	assert.equal(first.states[0]?.complete, false);
-	assert.equal(first.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video402"));
+	assert.equal(first.states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video399"));
 	const second = await runHistory(
-		growingHistoryPage(videos, { loaded: 1, perScroll: 1 }),
+		timedHistoryPage(t, videos, { loaded: 1, perScroll: 1, msPerScroll: 1_000 }).page,
 		{ watch_history: first.states[0] },
 	);
 	assert.deepEqual(second.failures, []);
@@ -4503,4 +4612,159 @@ test("a host that cannot delete records gets no delete and no list position", as
 		["https://www.youtube.com/@stays"],
 	);
 	assert.deepEqual(messages, []);
+});
+
+const NEWEST_ONLY = "This sync read your newest 20,000 watch history entries. It did not read older ones.";
+const newWatches = (...ids: string[]) =>
+	ids.map((id) => ({ ...VIDEO, video_id: id, video_url: `https://www.youtube.com/watch?v=${id}` }));
+
+test("one sync stops at 20,000 history entries and says that older ones are not here yet", async () => {
+	const videos = historyVideos(30_000);
+	// All loaded at once, and loaded by scrolling up to exactly 20,000.
+	for (const page of [historyFixturePage(videos), growingHistoryPage(videos, { loaded: 500, perScroll: 500 })]) {
+		const { records, states, failures, notices, progress } = await runHistory(page);
+		// The closing line shows no internal word.
+		assert.match(progress.at(-1) ?? "", /watch history incomplete \(20000 rows parsed, 0 repeated rows\)/);
+		assert.equal(records.length, 20_000);
+		assert.equal(records.at(-1)?.video_id, "video19999");
+		assert.deepEqual(failures, []);
+		assert.equal(states[0]?.complete, false);
+		assert.equal(states[0]?.stop_reason, "entry-limit");
+		assert.equal(states[0]?.backfill_anchor_id, VIDEO_HISTORY_KEY("video19999"));
+		// No SKIP_RESULT, and no promise that the next sync continues.
+		assert.deepEqual(notices.map((notice) => notice.type), ["PROGRESS", "DETAIL_COVERAGE"]);
+		assert.equal(notices[0]?.message, NEWEST_ONLY);
+		assert.deepEqual([notices[1]?.considered, notices[1]?.covered], [20_001, 20_000]);
+	}
+});
+
+test("a history of exactly 20,000 entries is complete", async () => {
+	const { records, states, failures, notices } = await runHistory(historyFixturePage(historyVideos(20_000)));
+	assert.equal(records.length, 20_000);
+	assert.equal(states[0]?.complete, true);
+	assert.deepEqual([failures, notices], [[], []]);
+});
+
+test("with 30,000 entries the next syncs bring the new watches and keep the saved place", async () => {
+	const videos = historyVideos(30_000);
+	const first = await runHistory(historyFixturePage(videos));
+	// The saved entry is now below the 20,000, so the way back does not reach it.
+	const second = await runHistory(
+		historyFixturePage([...newWatches("new-1", "new-2"), ...videos]),
+		{ watch_history: first.states[0] },
+	);
+	assert.deepEqual(second.records.slice(0, 2).map((record) => record.video_id), ["new-1", "new-2"]);
+	assert.equal(second.records.length, 20_000);
+	assert.deepEqual(second.failures, []);
+	assert.equal(second.notices[0]?.message, NEWEST_ONLY);
+	assert.deepEqual(
+		[second.states[0]?.backfill_anchor_id, second.states[0]?.position, second.states[0]?.complete],
+		[first.states[0]?.backfill_anchor_id, 19_999, false],
+	);
+	const third = await runHistory(
+		historyFixturePage([...newWatches("new-3", "new-1", "new-2"), ...videos]),
+		{ watch_history: second.states[0] },
+	);
+	assert.equal(third.records[0]?.video_id, "new-3");
+	assert.deepEqual(third.failures, []);
+});
+
+test("a video that goes private after a sync at the limit does not replace its stored title", async () => {
+	const videos = historyVideos(30_000);
+	const first = await runHistory(historyFixturePage(videos));
+	const [watched] = newWatches("private-later");
+	// The saved entry slides below the 20,000, so the way back does not reach it.
+	const second = await runHistory(historyFixturePage([watched!, ...videos]), { watch_history: first.states[0] });
+	assert.equal(second.records[0]?.video_id, "private-later");
+	const gone = { ...watched, video_title: "[Private video]", channel_title: null, channel_url: null, unavailable: true };
+	// A host keeps the old position when a sync saves none.
+	const third = await runHistory(
+		historyFixturePage([...newWatches("new-1"), gone, ...videos]),
+		{ watch_history: second.states[0] ?? first.states[0] },
+	);
+	assert.equal(third.records[0]?.video_id, "new-1");
+	assert.deepEqual(third.records.filter((record) => record.video_id === "private-later"), []);
+});
+
+/** One sync of the history as the desktop app before 0.20.0 runs and judges it. */
+async function oldDesktopSync(source: Record<string, unknown>[], positions: Record<string, unknown>, fullRefresh: boolean) {
+	const run = await runOnce(
+		{
+			host: desktop,
+			manifest: (JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8")) as SyncPlan["manifest"]),
+			streams: ["watch_history"],
+			collect: (ctx) => collectYoutubeBrowser({ ...ctx, page: historyFixturePage(source) as never }),
+			validateRecord,
+			timeRangeFieldFor: consentTimeFieldResolver("youtube"),
+		},
+		{ gaps: new Map(), positions },
+		fullRefresh,
+	);
+	return { run, decision: desktop.decide(run) };
+}
+
+test("the desktop app before 0.20.0 does not show a history cut at 20,000 as complete", async () => {
+	const { run, decision } = await oldDesktopSync(historyVideos(30_000), {}, false);
+	assert.equal(run.done.status, "succeeded");
+	assert.deepEqual([decision.rows, decision.complete], [true, []]);
+	// What that costs: this app saves no position beside a notice.
+	assert.deepEqual(decision.positions, []);
+});
+
+test("the 20,000 stop removes nothing from an app that replaces lists, over two syncs", async () => {
+	const videos = historyVideos(30_000);
+	// The person already has 25,000 entries stored.
+	const stored = new Set(Array.from({ length: 25_000 }, (_, i) => `stored-${i}`));
+	let source = videos;
+	const kept: Record<string, unknown> = {};
+	for (let sync = 1; sync <= 2; sync += 1) {
+		const { run, decision } = await oldDesktopSync(source, kept, true);
+		assert.equal(run.done.status, "succeeded");
+		assert.equal(decision.rows, true);
+		assert.deepEqual([decision.complete, decision.replaced], [[], []]);
+		if (decision.replaced.includes("watch_history")) stored.clear();
+		for (const message of run.messages)
+			if (message.type === "RECORD") stored.add(String(message.key));
+		source = [...newWatches(`new-${sync}`), ...source];
+	}
+	// 25,000 from before, 20,000 from the first sync, one new watch in the second.
+	assert.equal(stored.size, 45_001);
+});
+
+/** One answer of YouTube that the connector does not recognise, at the first scroll. */
+function unrecognisedAtFirstScroll(page: FixturePage): FixturePage {
+	const base = page.evaluate.bind(page);
+	let sent = false;
+	page.evaluate = async (fn: Function, arg?: unknown) => {
+		if (arg === "yt-lockup-view-model" && !sent) {
+			sent = true;
+			const response = {
+				url: () => "https://www.youtube.com/youtubei/v1/browse",
+				request: () => ({ postDataJSON: () => ({ browseId: "FEhistory" }) }),
+				status: () => 200,
+				json: async () => ({ somethingNew: true }),
+			};
+			const { responseListeners } = page as unknown as { responseListeners: Set<(value: unknown) => void> };
+			for (const listener of responseListeners) listener(response);
+		}
+		return base(fn, arg);
+	};
+	return page;
+}
+
+test("an unrecognised answer does not turn a stop at the limit into a failed sync", async (t) => {
+	const { page } = timedHistoryPage(t, historyVideos(300), { loaded: 1, perScroll: 1, msPerScroll: 60_000 });
+	const { records, states, failures, notices } = await runHistory(unrecognisedAtFirstScroll(page));
+	assert.equal(records.length, 180);
+	assert.deepEqual(failures, []);
+	assert.equal(states[0]?.complete, false);
+	// Nor does it promise that the next sync continues.
+	assert.deepEqual(notices.map((notice) => notice.type), ["PROGRESS", "DETAIL_COVERAGE"]);
+});
+
+test("an unrecognised answer without a limit still fails the list", async () => {
+	// The list stops growing far below the limit.
+	const page = unrecognisedAtFirstScroll(growingHistoryPage(historyVideos(300), { loaded: 1, perScroll: 1, growUntil: 100 }));
+	const { failures } = await runHistory(page);
+	assert.equal(failures.length, 1);
 });

@@ -16,6 +16,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { pausePage } from "../../packages/polyfill-connectors/src/page-wait.ts";
 import {
 	type BrowserVideo,
@@ -50,9 +51,33 @@ export { readPageReadiness } from "./page-evidence.ts";
 
 const HOME = "https://www.youtube.com/";
 const HISTORY_READ_BATCH_SIZE = 50;
-const HISTORY_MAX_SCROLL_ROUNDS = 400;
-const HISTORY_TIME_BUDGET_MS = 180_000;
+/**
+ * The one limit of a history read, counted from the start of the sync. The host
+ * stops a whole sync at 4 hours, so the last hour is left for the final check
+ * and the save (sign-in, up to 30 minutes, comes before this clock).
+ */
+const HISTORY_SYNC_LIMIT_MS = 3 * 60 * 60_000;
+/** The most entries of one sync, because the page gets too big: at 20,000, 3 GB measured, 4 GB with preview pictures. */
+const HISTORY_SYNC_ENTRY_LIMIT = 20_000;
+/** What stops a walk early with its rows good: the two limits and a dead page. */
+const HISTORY_CUT_SHORT: Partial<Record<string, string>> = {
+	"entry-limit": "This sync read your newest 20,000 watch history entries. It did not read older ones.",
+	"time-budget": "This sync reached its time limit. It read your newest watch history entries, not the older ones.",
+	"page-died": "The YouTube page stopped working during this sync. It read your newest watch history entries, not the older ones.",
+};
+/** What Playwright says when the tab crashed or was closed. */
+const DEAD_PAGE = /(Target|Page) crashed|Target page, context or browser has been closed/;
+/** To open the history page. It does not limit how long the list is read. */
+const HISTORY_PAGE_LOAD_TIMEOUT_MS = 180_000;
 const HISTORY_SCROLL_WAIT_MS = 1_000;
+/**
+ * The list has stopped growing after this many scrolls in a row that bring no
+ * row and move no further down. At least 20 seconds, so that a slow answer is
+ * not taken for the end.
+ */
+const HISTORY_STALL_ROUNDS = 20;
+/** One progress line for each of this many history rows read. */
+const HISTORY_PROGRESS_ROWS = 100;
 const PAGE_HYDRATION_WAIT_MS = 2_000;
 /** YouTube shows at most this many videos of one playlist. */
 const PLAYLIST_VIDEO_LIMIT = 5_000;
@@ -1081,6 +1106,8 @@ async function readPlaylistIndex(
 interface VideoReadResult extends ListRead<BrowserVideo> {
 	readonly verifiedEmpty: boolean;
 	readonly partialCheckpointAllowed: boolean;
+	/** Stopped by a limit or a dead page: incomplete, not failed. */
+	readonly cutShort?: boolean;
 	/** The end check a playlist read failed; null when its end was proven. */
 	readonly endGap?: ListEndGap | null;
 	readonly stopReason?: string;
@@ -1301,28 +1328,17 @@ async function readHistoryVideoList(
 	cursor: HistoryCursor | undefined,
 	emitRecord: HistoryStreamRecord,
 	identityForVideo: (video: BrowserVideo) => string,
+	deadline: number,
 ): Promise<VideoReadResult> {
-	const startedAt = performance.now();
 	const responseTracker = new HistoryResponseTracker(page);
 	await page.goto(inEnglish(url), {
 		waitUntil: "domcontentloaded",
-		timeout: HISTORY_TIME_BUDGET_MS,
+		timeout: HISTORY_PAGE_LOAD_TIMEOUT_MS,
 	});
-	let remainingMs = HISTORY_TIME_BUDGET_MS - (performance.now() - startedAt);
-	if (remainingMs <= 0) {
-		responseTracker.dispose();
-		throw new Error("youtube_history_page_unreadable");
-	}
-	await pausePage(
-		page,
-		Math.min(PAGE_HYDRATION_WAIT_MS, remainingMs),
-		"youtube_list_hydration",
-	);
-	remainingMs = HISTORY_TIME_BUDGET_MS - (performance.now() - startedAt);
+	await pausePage(page, PAGE_HYDRATION_WAIT_MS, "youtube_list_hydration");
 	const state = await waitForContent(
 		page,
 		"ytd-item-section-renderer yt-lockup-view-model, ytd-item-section-renderer ytd-video-renderer",
-		{ timeoutMs: Math.max(1, Math.min(10_000, remainingMs)) },
 	);
 	if (state === "unreadable") {
 		responseTracker.dispose();
@@ -1382,274 +1398,282 @@ async function readHistoryVideoList(
 	let evidence: ExhaustionEvidence = { kind: "unproven", page: null };
 	// Identities and continuation tokens are held for the whole run so a
 	// long history is neither re-emitted nor loses end evidence; one
-	// 50-row parse batch is read at a time. The 180-second and
-	// 400-new-scroll-round budgets yield resumably (see below).
+	// 50-row parse batch is read at a time. The sync's one time limit yields
+	// resumably (see below).
 	// No eviction: an identity repeated after any number of distinct rows
 	// must not be re-emitted, and distinct watch dates stay distinct.
 	const rememberIdentity = (key: string): void => {
 		rowsSeen.add(key);
 	};
 
-	// Navigation, replay and tail reads share one clock.
-	while (true) {
-		const elapsed = performance.now() - startedAt;
-		remainingMs = HISTORY_TIME_BUDGET_MS - elapsed;
-		if (remainingMs <= 0) {
-			stopReason = "time-budget";
-			break;
-		}
-		const request = {
-			mode: "history",
-			offset,
-			limit: HISTORY_READ_BATCH_SIZE,
-		} as const;
-		const rawBatch: unknown = await page.evaluate(
-			readHistoryPageInBrowser,
-			request,
-		);
-		const batch = decodeHistoryVideoPage(rawBatch);
-		if (!batch) {
-			stopReason = "unreadable-batch";
-			parseGap = true;
-			break;
-		}
-		totalRows = batch.totalRows;
-		if (offset === 0) {
-			rowsAtStart = batch.totalRows;
-			headAnchorIds = batch.rows
-				.slice(0, 3)
-				.flatMap((video) => (video ? [identityForVideo(video)] : []));
-		}
-		if (offset >= totalRows) {
-			await responseTracker.flush();
-			currentEnd = await page.evaluate(readListEndInBrowser, {
-				kind: "history" as const,
-				sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
-				latestHistoryResponse: responseTracker.latest,
-			});
-			if (currentEnd.pageBlocked) {
-				blocked = true;
-				stopReason = "blocked-page";
-				break;
-			}
-			const latest = currentEnd.latestHistoryResponse;
-			if (latest?.repeatedContinuation) {
-				stopReason = "continuation-cycle";
-				break;
-			}
-			if (totalRows === 0) {
-				const emptyEvidence = exhaustionEvidence(currentEnd, 0, false);
-				if (!parseGap && emptyEvidence.kind === "page-data-empty") {
-					verifiedEmpty = true;
-					sourceEnded = true;
-					evidence = emptyEvidence;
-					stopReason = "source-end";
-					break;
-				}
-				stopReason = "empty-unproven";
-				break;
-			}
-			// The saved boundary can be below the rows loaded so far: keep
-			// scrolling to it. It is missing only once the list ends or stops
-			// growing without it.
-			const anchorUnreachable =
-				!parseGap &&
-				resumeAnchor &&
-				!resumeAnchorFound &&
-				(unchangedRounds >= 2 ||
-					exhaustionEvidence(currentEnd, parsedCount, false).kind !==
-						"unproven");
-			if (anchorUnreachable) {
-				// The saved boundary was deleted or moved out of this traversal.
-				// Restart from the head and reconcile every visible row; never treat
-				// a missing anchor as permission to skip an unknown prefix.
-				resumeAnchor = null;
-				resumeAnchorFound = true;
-				unchangedRounds = 0;
-				phase = "backfill";
-				offset = 0;
-				parsedCount = 0;
-				lastAccounted = null;
-				continue;
-			}
-			// The rendered boundary can stop further scrolling, but the walk
-			// cannot prove complete if one of those slots did not parse.
-			const end = exhaustionEvidence(
-				currentEnd,
-				parseGap ? offset : parsedCount,
-				false,
-			);
-			if (parseGap && offset === totalRows && end.kind !== "unproven") {
-				stopReason = "parse-gap";
-				break;
-			}
-			if (!parseGap && end.kind !== "unproven" && parsedCount === totalRows) {
-				sourceEnded = true;
-				evidence = end;
-				stopReason = "source-end";
-				break;
-			}
-			// Scrolls that only fast-forward over the already-copied prefix
-			// (before the resume anchor) do not consume the budget; otherwise
-			// a history needing >400 loads could never reach unread rows.
-			if (resumeAnchorFound && scrollRounds >= HISTORY_MAX_SCROLL_ROUNDS) {
-				stopReason = "scroll-budget";
-				break;
-			}
-			remainingMs = HISTORY_TIME_BUDGET_MS - (performance.now() - startedAt);
-			if (remainingMs <= 0) {
+	let stableEnd = false;
+	try {
+		// The way back and the new reading share the sync's one limit.
+		while (true) {
+			if (performance.now() >= deadline) {
 				stopReason = "time-budget";
 				break;
 			}
-			lastScrollGeometry = await scrollHistoryOnce(page, remainingMs);
-			if (performance.now() - startedAt >= HISTORY_TIME_BUDGET_MS) {
-				stopReason = "time-budget";
-				break;
-			}
-			const scrollPosition =
-				lastScrollGeometry.containerTop ?? lastScrollGeometry.windowScrollY;
-			if (resumeAnchorFound) scrollRounds += 1;
-			await responseTracker.flush();
-			const afterScrollRaw: unknown = await page.evaluate(
+			const request = {
+				mode: "history",
+				offset,
+				limit: HISTORY_READ_BATCH_SIZE,
+			} as const;
+			const rawBatch: unknown = await page.evaluate(
 				readHistoryPageInBrowser,
-				{
-					mode: "history" as const,
-					offset: 0,
-					limit: 1,
-				},
+				request,
 			);
-			const afterScroll = decodeHistoryVideoPage(afterScrollRaw);
-			currentEnd = await page.evaluate(readListEndInBrowser, {
-				kind: "history" as const,
-				sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
-				latestHistoryResponse: responseTracker.latest,
-			});
-			const latestAfterScroll = responseTracker.latest;
-			if (currentEnd.pageBlocked) {
-				blocked = true;
-				stopReason = "blocked-page";
+			const batch = decodeHistoryVideoPage(rawBatch);
+			if (!batch) {
+				stopReason = "unreadable-batch";
+				parseGap = true;
 				break;
 			}
-			if (latestAfterScroll?.repeatedContinuation) {
-				stopReason = "continuation-cycle";
+			totalRows = batch.totalRows;
+			// More is loaded than one sync takes.
+			if (offset >= HISTORY_SYNC_ENTRY_LIMIT && offset < totalRows) {
+				stopReason = "entry-limit";
 				break;
 			}
-			if (!parseGap && afterScroll && parsedCount === afterScroll.totalRows) {
-				const refreshedEnd = exhaustionEvidence(currentEnd, parsedCount, false);
-				if (refreshedEnd.kind !== "unproven") {
-					sourceEnded = true;
-					evidence = refreshedEnd;
-					stopReason = "source-end";
+			if (offset === 0) {
+				rowsAtStart = batch.totalRows;
+				headAnchorIds = batch.rows
+					.slice(0, 3)
+					.flatMap((video) => (video ? [identityForVideo(video)] : []));
+			}
+			if (offset >= totalRows) {
+				await responseTracker.flush();
+				currentEnd = await page.evaluate(readListEndInBrowser, {
+					kind: "history" as const,
+					sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
+					latestHistoryResponse: responseTracker.latest,
+				});
+				if (currentEnd.pageBlocked) {
+					blocked = true;
+					stopReason = "blocked-page";
 					break;
 				}
-			}
-			if (!afterScroll || afterScroll.totalRows <= totalRows) {
-				const scrollAdvanced =
-					scrollPosition !== null &&
-					lastScrollPosition !== null &&
-					scrollPosition > lastScrollPosition;
-				lastScrollPosition = scrollPosition;
-				if (scrollAdvanced) {
+				const latest = currentEnd.latestHistoryResponse;
+				if (latest?.repeatedContinuation) {
+					stopReason = "continuation-cycle";
+					break;
+				}
+				if (totalRows === 0) {
+					const emptyEvidence = exhaustionEvidence(currentEnd, 0, false);
+					if (!parseGap && emptyEvidence.kind === "page-data-empty") {
+						verifiedEmpty = true;
+						sourceEnded = true;
+						evidence = emptyEvidence;
+						stopReason = "source-end";
+						break;
+					}
+					stopReason = "empty-unproven";
+					break;
+				}
+				// The saved boundary can be below the rows loaded so far: keep
+				// scrolling to it. It is missing only once the list ends or stops
+				// growing without it.
+				const anchorUnreachable =
+					!parseGap &&
+					resumeAnchor &&
+					!resumeAnchorFound &&
+					(unchangedRounds >= HISTORY_STALL_ROUNDS ||
+						exhaustionEvidence(currentEnd, parsedCount, false).kind !==
+							"unproven");
+				if (anchorUnreachable) {
+					// The saved boundary was deleted or moved out of this traversal.
+					// Restart from the head and reconcile every visible row; never treat
+					// a missing anchor as permission to skip an unknown prefix.
+					resumeAnchor = null;
+					resumeAnchorFound = true;
 					unchangedRounds = 0;
+					phase = "backfill";
+					offset = 0;
+					parsedCount = 0;
+					lastAccounted = null;
 					continue;
 				}
-				unchangedRounds += 1;
-				if (unchangedRounds >= 2) {
-					// Without the anchor, the top of the loop restarts from the head.
-					if (resumeAnchor && !resumeAnchorFound && !parseGap) continue;
-					stopReason = "stalled";
+				// The rendered boundary can stop further scrolling, but the walk
+				// cannot prove complete if one of those slots did not parse.
+				const end = exhaustionEvidence(
+					currentEnd,
+					parseGap ? offset : parsedCount,
+					false,
+				);
+				if (parseGap && offset === totalRows && end.kind !== "unproven") {
+					stopReason = "parse-gap";
 					break;
 				}
-			} else {
-				unchangedRounds = 0;
-				lastScrollPosition = scrollPosition;
-			}
-			continue;
-		}
-		const rows = batch.rows;
-		if (rows.length === 0) {
-			stopReason = "empty-batch";
-			parseGap = true;
-			break;
-		}
-		for (const video of rows) {
-			if (performance.now() - startedAt >= HISTORY_TIME_BUDGET_MS) break;
-			if (!video) {
-				parseGap = true;
-				stopReason = "parse-gap";
-				scannedCount += 1;
-				offset += 1;
+				if (!parseGap && end.kind !== "unproven" && parsedCount === totalRows) {
+					sourceEnded = true;
+					evidence = end;
+					stopReason = "source-end";
+					break;
+				}
+				if (offset >= HISTORY_SYNC_ENTRY_LIMIT) {
+					stopReason = "entry-limit";
+					break;
+				}
+				const remainingMs = deadline - performance.now();
+				if (remainingMs <= 0) {
+					stopReason = "time-budget";
+					break;
+				}
+				lastScrollGeometry = await scrollHistoryOnce(page, remainingMs);
+				if (performance.now() >= deadline) {
+					stopReason = "time-budget";
+					break;
+				}
+				const scrollPosition =
+					lastScrollGeometry.containerTop ?? lastScrollGeometry.windowScrollY;
+				scrollRounds += 1;
+				await responseTracker.flush();
+				const afterScrollRaw: unknown = await page.evaluate(
+					readHistoryPageInBrowser,
+					{
+						mode: "history" as const,
+						offset: 0,
+						limit: 1,
+					},
+				);
+				const afterScroll = decodeHistoryVideoPage(afterScrollRaw);
+				currentEnd = await page.evaluate(readListEndInBrowser, {
+					kind: "history" as const,
+					sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
+					latestHistoryResponse: responseTracker.latest,
+				});
+				const latestAfterScroll = responseTracker.latest;
+				if (currentEnd.pageBlocked) {
+					blocked = true;
+					stopReason = "blocked-page";
+					break;
+				}
+				if (latestAfterScroll?.repeatedContinuation) {
+					stopReason = "continuation-cycle";
+					break;
+				}
+				if (!parseGap && afterScroll && parsedCount === afterScroll.totalRows) {
+					const refreshedEnd = exhaustionEvidence(currentEnd, parsedCount, false);
+					if (refreshedEnd.kind !== "unproven") {
+						sourceEnded = true;
+						evidence = refreshedEnd;
+						stopReason = "source-end";
+						break;
+					}
+				}
+				if (!afterScroll || afterScroll.totalRows <= totalRows) {
+					const scrollAdvanced =
+						scrollPosition !== null &&
+						lastScrollPosition !== null &&
+						scrollPosition > lastScrollPosition;
+					lastScrollPosition = scrollPosition;
+					if (scrollAdvanced) {
+						unchangedRounds = 0;
+						continue;
+					}
+					unchangedRounds += 1;
+					if (unchangedRounds >= HISTORY_STALL_ROUNDS) {
+						// Without the anchor, the top of the loop restarts from the head.
+						if (resumeAnchor && !resumeAnchorFound && !parseGap) continue;
+						stopReason = "stalled";
+						break;
+					}
+				} else {
+					unchangedRounds = 0;
+					lastScrollPosition = scrollPosition;
+				}
 				continue;
 			}
-			const position = offset;
-			const key = identityForVideo(video);
-			const matchesResumeAnchor =
-				!parseGap &&
-				(key === resumeAnchor || videoIdentity(video) === resumeAnchor);
-			if (resumeAnchor && !resumeAnchorFound && !matchesResumeAnchor) {
+			const rows = batch.rows;
+			if (rows.length === 0) {
+				stopReason = "empty-batch";
+				parseGap = true;
+				break;
+			}
+			for (const video of rows) {
+				if (performance.now() >= deadline || offset >= HISTORY_SYNC_ENTRY_LIMIT) break;
+				if (!video) {
+					parseGap = true;
+					stopReason = "parse-gap";
+					scannedCount += 1;
+					offset += 1;
+					continue;
+				}
+				const position = offset;
+				const key = identityForVideo(video);
+				const matchesResumeAnchor =
+					!parseGap &&
+					(key === resumeAnchor || videoIdentity(video) === resumeAnchor);
+				if (resumeAnchor && !resumeAnchorFound && !matchesResumeAnchor) {
+					if (rowsSeen.has(key)) {
+						dedupedCount += 1;
+					} else {
+						rememberIdentity(key);
+						await emitRecord(video, position);
+					}
+					parsedCount += 1;
+					scannedCount += 1;
+					offset += 1;
+					continue;
+				}
+				const matchingResumeAnchor = matchesResumeAnchor;
+				if (matchingResumeAnchor) {
+					resumeAnchorFound = true;
+					phase = "backfill";
+				}
 				if (rowsSeen.has(key)) {
 					dedupedCount += 1;
 				} else {
 					rememberIdentity(key);
 					await emitRecord(video, position);
 				}
+				// Before a movable saved identity is found, every observed row belongs
+				// to head reconciliation. Upsert the full prefix; never infer delivery
+				// from its position above that identity.
+				// Preserve the resume checkpoint at the last row before the gap.
+				if (!parseGap) {
+					lastAccounted = video;
+					lastAccountedPosition = position;
+				}
 				parsedCount += 1;
 				scannedCount += 1;
 				offset += 1;
-				continue;
 			}
-			const matchingResumeAnchor = matchesResumeAnchor;
-			if (matchingResumeAnchor) {
-				resumeAnchorFound = true;
-				phase = "backfill";
-			}
-			if (rowsSeen.has(key)) {
-				dedupedCount += 1;
-			} else {
-				rememberIdentity(key);
-				await emitRecord(video, position);
-			}
-			// Before a movable saved identity is found, every observed row belongs
-			// to head reconciliation. Upsert the full prefix; never infer delivery
-			// from its position above that identity.
-			// Preserve the resume checkpoint at the last row before the gap.
-			if (!parseGap) {
-				lastAccounted = video;
-				lastAccountedPosition = position;
-			}
-			parsedCount += 1;
-			scannedCount += 1;
-			offset += 1;
 		}
-	}
-	let stableEnd = false;
-	for (let refresh = 0; refresh < 3; refresh += 1) {
-		if (performance.now() - startedAt >= HISTORY_TIME_BUDGET_MS) {
-			sourceEnded = false;
-			verifiedEmpty = false;
-			// A real failure already found is not a budget yield.
-			if (!parseGap && stopReason === "source-end") stopReason = "time-budget";
-			break;
+		for (let refresh = 0; refresh < 3; refresh += 1) {
+			if (performance.now() >= deadline) {
+				sourceEnded = false;
+				verifiedEmpty = false;
+				// A real failure already found is not a budget yield.
+				if (!parseGap && stopReason === "source-end") stopReason = "time-budget";
+				break;
+			}
+			await responseTracker.flush();
+			if (!responseTracker.allArrivalsProcessed) continue;
+			const snapshot = {
+				version: responseTracker.version,
+				latest: responseTracker.latest,
+			};
+			currentEnd = await page.evaluate(readListEndInBrowser, {
+				kind: "history" as const,
+				sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
+				latestHistoryResponse: snapshot.latest,
+			});
+			await responseTracker.flush();
+			if (
+				responseTracker.version === snapshot.version &&
+				responseTracker.allArrivalsProcessed
+			) {
+				stableEnd = true;
+				break;
+			}
 		}
-		await responseTracker.flush();
-		if (!responseTracker.allArrivalsProcessed) continue;
-		const snapshot = {
-			version: responseTracker.version,
-			latest: responseTracker.latest,
-		};
-		currentEnd = await page.evaluate(readListEndInBrowser, {
-			kind: "history" as const,
-			sessionPresent: await page.evaluate(hasYoutubeSessionOnCurrentPage),
-			latestHistoryResponse: snapshot.latest,
-		});
-		await responseTracker.flush();
-		if (
-			responseTracker.version === snapshot.version &&
-			responseTracker.allArrivalsProcessed
-		) {
-			stableEnd = true;
-			break;
-		}
+	} catch (error) {
+		// A page that dies stops the walk like a limit: its rows are handed over.
+		if (!DEAD_PAGE.test(String(error))) throw error;
+		stopReason = "page-died";
+		sourceEnded = false;
+		verifiedEmpty = false;
 	}
 	responseTracker.dispose();
 	blocked ||= currentEnd.pageBlocked;
@@ -1668,7 +1692,7 @@ async function readHistoryVideoList(
 			stopReason = "final-proof-invalidated";
 		}
 	}
-	if ((!stableEnd && stopReason !== "time-budget") || !responseTracker.trackingComplete) {
+	if ((!stableEnd && !(stopReason in HISTORY_CUT_SHORT)) || !responseTracker.trackingComplete) {
 		sourceEnded = false;
 		verifiedEmpty = false;
 		evidence = { kind: "unproven", page: currentEnd };
@@ -1677,18 +1701,18 @@ async function readHistoryVideoList(
 			: "history-response-buffer-overflow";
 	}
 	const hasSafePrefix = lastAccounted !== null;
-	const partialCheckpointAllowed =
-		!blocked &&
-		hasSafePrefix &&
-		!sourceEnded &&
-		!parseGap &&
-		["time-budget", "scroll-budget"].includes(stopReason);
+	// With no row handed over there is nothing to call "here".
+	const cutShort =
+		rowsSeen.size > 0 && !blocked && !sourceEnded && !parseGap &&
+		stopReason in HISTORY_CUT_SHORT;
+	const partialCheckpointAllowed = cutShort && hasSafePrefix;
 	return {
 		items: [],
 		exhausted: sourceEnded && !blocked,
 		evidence,
 		verifiedEmpty: verifiedEmpty && !blocked,
 		partialCheckpointAllowed,
+		cutShort,
 		blocked,
 		stopReason,
 		scannedCount,
@@ -1887,6 +1911,7 @@ function readWatchHistoryList(
 	historyCursor?: HistoryCursor,
 	emitRecord?: HistoryStreamRecord,
 	identityForVideo?: (video: BrowserVideo) => string,
+	deadline = performance.now() + HISTORY_SYNC_LIMIT_MS,
 ): Promise<VideoReadResult> {
 	return readHistoryVideoList(
 		page,
@@ -1895,6 +1920,7 @@ function readWatchHistoryList(
 		historyCursor,
 		emitRecord ?? (async () => undefined),
 		identityForVideo ?? videoIdentity,
+		deadline,
 	);
 }
 
@@ -1906,6 +1932,7 @@ async function readableVideos(
 	historyCursor?: HistoryCursor,
 	historyRecord?: HistoryStreamRecord,
 	historyIdentityForVideo?: (video: BrowserVideo) => string,
+	historyDeadline?: number,
 ): Promise<VideoReadResult | null> {
 	if (stream !== "watch_history")
 		return readablePlaylistVideos(ctx, streams, url, stream);
@@ -1917,6 +1944,7 @@ async function readableVideos(
 			historyCursor,
 			historyRecord,
 			historyIdentityForVideo,
+			historyDeadline,
 		);
 		// The caller decides whether a budget stop actually moved a valid place.
 		return result;
@@ -1983,6 +2011,8 @@ type BrowserContext = Pick<
 	| "reportStreamFailure"
 	| "isRecordSelected"
 > & {
+	replacesLists?: BrowserCollectContext["replacesLists"];
+	dropsPlaceBesideNotice?: BrowserCollectContext["dropsPlaceBesideNotice"];
 	state?: BrowserCollectContext["state"];
 	capture?: BrowserCollectContext["capture"];
 	/** False on a host that can only add records (the phone). */
@@ -2011,8 +2041,12 @@ async function emitCoverageProgress(
 	const saved = sorted.reduce((sum, fact) => sum + fact.emitted_count, 0);
 	const history = sorted.find((fact) => fact.stream === "watch_history");
 	if (history?.incomplete) {
+		// A stop that has its own sentence is not named again by its code.
+		const why = HISTORY_CUT_SHORT[history.stop_reason ?? ""]
+			? ""
+			: `${history.stop_reason ?? "unproven"}; `;
 		await ctx.progress(
-			`YouTube: ${saved} items saved; watch history incomplete (${history.stop_reason ?? "unproven"}; ${history.parsed_count ?? 0} rows parsed, ${history.deduped_count ?? 0} repeated rows).`,
+			`YouTube: ${saved} items saved; watch history incomplete (${why}${history.parsed_count ?? 0} rows parsed, ${history.deduped_count ?? 0} repeated rows).`,
 		);
 		return;
 	}
@@ -2026,6 +2060,8 @@ export async function collectYoutubeBrowser(
 	ctx: BrowserContext,
 ): Promise<void> {
 	const capturedAt = new Date().toISOString();
+	// The other streams are read first, and their time counts too.
+	const historyDeadline = performance.now() + HISTORY_SYNC_LIMIT_MS;
 	const { page, requested } = ctx;
 	const streams = createStreamReporter(ctx);
 	const refusedLists = new Set<string>();
@@ -2508,7 +2544,8 @@ export async function collectYoutubeBrowser(
 			const now = new Date();
 			return [now.getFullYear(), now.getMonth(), now.getDate()];
 		};
-		const browserDate = await page.evaluate(readBrowserDate);
+		// A page that died in an earlier list: the history is then named as not read.
+		const browserDate = await page.evaluate(readBrowserDate).catch(() => null);
 		const dateReference =
 			Array.isArray(browserDate) && browserDate.length === 3
 				? new Date(browserDate[0]!, browserDate[1]!, browserDate[2]!, 12)
@@ -2517,6 +2554,7 @@ export async function collectYoutubeBrowser(
 		let unresolvedDateCount = 0;
 		let refusedHistoryCount = 0;
 		let trimmedHistoryCount = 0;
+		let readHistoryCount = 0;
 		const result = await readableVideos(
 			ctx,
 			streams,
@@ -2524,6 +2562,12 @@ export async function collectYoutubeBrowser(
 			"watch_history",
 			priorCursor,
 			async (video, position) => {
+				readHistoryCount += 1;
+				if (readHistoryCount % HISTORY_PROGRESS_ROWS === 0)
+					await ctx.progress(
+						`YouTube: ${readHistoryCount} watch history items read`,
+						{ stream: "watch_history", count: readHistoryCount },
+					);
 				const watchedDate = resolveWatchedDate(
 					video.watched_date_label ?? null,
 					dateReference,
@@ -2568,6 +2612,7 @@ export async function collectYoutubeBrowser(
 				if (fact) fact.emitted_count += 1;
 			},
 			(video) => historyIdentity(video, dateReference),
+			historyDeadline,
 		);
 		if (result) {
 			const fact = coverage.get("watch_history");
@@ -2575,21 +2620,30 @@ export async function collectYoutubeBrowser(
 				(priorCursor?.backfill_anchor_id ?? priorCursor?.last_seen_video_id ?? null);
 			const moved = result.checkpointAnchor && result.checkpointAnchor !== priorAnchor &&
 				(!result.lastAccounted || videoIdentity(result.lastAccounted) !== priorAnchor);
-			const stoppedAtLimit = result.partialCheckpointAllowed && moved &&
-				(result.historyDiagnostics?.non2xxResponseCount ?? 0) === 0 &&
+			// A stop by a limit or a dead page does not fail the sync: the desktop app
+			// would then store no list, and lose the new watches on every sync.
+			const cutShort = result.cutShort === true &&
+				(result.historyDiagnostics?.non2xxResponseCount ?? 0) === 0;
+			// "The next sync continues" is said only of a time limit that moved the
+			// place. A refused row is told by itself and holds the position below.
+			const deferred = cutShort && result.stopReason === "time-budget" &&
+				moved && result.partialCheckpointAllowed && refusedHistoryCount === 0 &&
 				(result.historyDiagnostics?.unrecognizedResponseCount ?? 0) === 0;
-			// A refused row is told by itself and holds the position below. It does
-			// not fail the sync: the desktop app would then store no list at all.
-			const deferred = stoppedAtLimit && refusedHistoryCount === 0;
-			if (!result.exhausted && !moved &&
-				(result.stopReason === "time-budget" || result.stopReason === "scroll-budget")) {
-				await ctx.progress(
-					"This sync reached its limit before it came to older YouTube history. The rest is still missing.",
-					{ stream: "watch_history" },
-				);
-			}
-			if (!result.exhausted && !stoppedAtLimit) {
+			if (!result.exhausted && !cutShort) {
 				await streams.fail("watch_history");
+			} else if (cutShort && !deferred) {
+				// No ids are noted: each sync reads from the newest entry anyway.
+				for (const said of notedMissing({
+					// The desktop app before 0.20.0 ignores short counts and would
+					// show the list as complete, so it gets the notice.
+					ctx: { ...ctx, replacesLists: ctx.replacesLists || ctx.dropsPlaceBesideNotice },
+					considered: (result.parsedCount ?? 0) + 1,
+					covered: result.parsedCount ?? 0,
+					message: HISTORY_CUT_SHORT[result.stopReason!]!,
+					reason: "run_cap_deferred",
+					stream: "watch_history",
+					notedInState: true,
+				})) await ctx.emit(said);
 			}
 			if (trimmedHistoryCount > 0) {
 				await ctx.progress(
@@ -2623,14 +2677,17 @@ export async function collectYoutubeBrowser(
 				!result.blocked && refusedHistoryCount === 0 &&
 				// A walk that stopped early replaces a complete cursor with a
 				// complete: false resume cursor: it proved nothing complete.
-				(result.exhausted || result.checkpointAnchor)
+				// A cut walk that did not get back to the saved place keeps that
+				// place and still saves what it sent, so that a video that goes
+				// private later does not replace its stored title.
+				(result.exhausted || result.checkpointAnchor || (result.cutShort && priorCursor))
 			) {
 				// The walk is whole when its end is proven. A row without a readable
 				// date is counted above and does not make the next sync look for it.
 				const complete = result.exhausted;
 				const evidence = result.exhausted
 					? result.evidence.kind
-					: result.partialCheckpointAllowed
+					: result.cutShort
 						? "youtube_history_budget_yield"
 						: "youtube_history_safe_prefix_before_gap";
 				await ctx.emit({
@@ -2663,7 +2720,7 @@ export async function collectYoutubeBrowser(
 					stream: "watch_history",
 					boundary: "watch_history",
 					reason: "watch_history_deferred",
-					message: "This sync reached its limit. Your next sync can continue the history.",
+					message: "This sync reached its time limit. Not all of your watch history was read.",
 					positionSaved: true,
 					read: fact?.emitted_count ?? 0,
 				}));

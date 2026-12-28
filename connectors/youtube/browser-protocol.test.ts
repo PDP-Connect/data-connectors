@@ -1101,3 +1101,131 @@ test("a DOM end marker with zero rows never proves subscriptions empty", async (
 	assert.deepEqual(states, []);
 	assert.deepEqual(failures, ["subscriptions"]);
 });
+
+/** An invented history of 500 entries: 100 in the page, and 100 more for each scroll. */
+function longHistoryHtml(): string {
+	const sections = JSON.stringify([
+		{ itemSectionRenderer: { contents: Array.from({ length: 100 }, (_, i) => ({ videoRenderer: { videoId: `vid${i}` } })) } },
+		{ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token: "t100" } } } },
+	]);
+	return `<html><style>yt-lockup-view-model, ytd-item-section-renderer { display: block } yt-lockup-view-model { height: 100px }</style><body><button id="avatar-btn">Account</button><div id="list"></div>
+<script>var ytInitialData = {"contents":{"twoColumnBrowseResultsRenderer":{"tabs":[{"tabRenderer":{"selected":true,"content":{"sectionListRenderer":{"contents":${sections}}}}}]}}};</script>
+<script>
+let next = 0, busy = false;
+function add() {
+	document.querySelector("ytd-continuation-item-renderer")?.remove();
+	const rows = Array.from({ length: 100 }, (_, i) => '<yt-lockup-view-model><a href="/watch?v=vid' + String(next + i).padStart(8, "0") + '"></a><h3 title="Entry ' + (next + i) + '"></h3></yt-lockup-view-model>').join("");
+	next += 100;
+	document.querySelector("#list").insertAdjacentHTML("beforeend", '<ytd-item-section-renderer><ytd-item-section-header-renderer><div id="header"><div id="title">Sep 22, 2026</div></div></ytd-item-section-header-renderer>' + rows + (next < 500 ? "<ytd-continuation-item-renderer></ytd-continuation-item-renderer>" : "") + "</ytd-item-section-renderer>");
+}
+add();
+addEventListener("scroll", async () => {
+	if (busy || next >= 500 || scrollY + innerHeight < document.body.scrollHeight - 1500) return;
+	busy = true;
+	await fetch("/youtubei/v1/browse", { method: "POST", body: JSON.stringify({ continuation: "t" + next }) });
+	add();
+	busy = false;
+});
+</script></body></html>`;
+}
+
+/** Runs the collector against the invented history and really crashes the tab once. */
+async function collectAndCrash(when: "scrolling" | "reading" | "first row" | "likes", streams: string[]) {
+	const browser = await chromium.launch({ headless: true });
+	try {
+		const page = await browser.newPage();
+		const devtools = await page.context().newCDPSession(page);
+		let crashes = 0;
+		page.on("crash", () => {
+			crashes += 1;
+		});
+		let crashSent = false;
+		const crash = () => {
+			if (crashSent) return;
+			crashSent = true;
+			// The command gets no answer from a tab that is gone.
+			void devtools.send("Page.crash").catch(() => undefined);
+		};
+		let answers = 0;
+		await page.route("https://www.youtube.com/**", async (route) => {
+			const url = new URL(route.request().url());
+			if (url.pathname === "/youtubei/v1/browse") {
+				answers += 1;
+				if (when === "scrolling" && answers === 2) return crash();
+				const items = [{ continuationItemRenderer: { continuationEndpoint: { continuationCommand: { token: `t${answers * 100 + 100}` } } } }];
+				return route.fulfill({ contentType: "application/json", body: JSON.stringify({ onResponseReceivedActions: [{ appendContinuationItemsAction: { continuationItems: items } }] }) });
+			}
+			const key = pageKey(url);
+			const html = key === "/feed/history" ? longHistoryHtml() : pages[key];
+			return route.fulfill({ status: html ? 200 : 404, contentType: "text/html", body: html ?? "" });
+		});
+		const crashingPage = new Proxy(page, {
+			get(target, key) {
+				if (key === "waitForTimeout")
+					return (ms: number) => target.waitForTimeout(Math.min(ms, 50));
+				if (key === "evaluate")
+					return (fn: never, arg?: { mode?: string; offset?: number }) => {
+						if (when === "reading" && arg?.mode === "history" && (arg.offset ?? 0) >= 100) crash();
+						if (when === "first row" && arg?.mode === "history") crash();
+						if (when === "likes" && target.url().includes("list=LL")) crash();
+						return target.evaluate(fn, arg);
+					};
+				const value = Reflect.get(target, key);
+				return typeof value === "function" ? value.bind(target) : value;
+			},
+		});
+		const records: Record<string, unknown>[] = [];
+		const states: Array<Record<string, unknown>> = [];
+		const notices: Array<Record<string, unknown>> = [];
+		const failures: string[] = [];
+		await collectYoutubeBrowser({
+			page: crashingPage as never,
+			collectionMode: "incremental",
+			requested: new Map(streams.map((name) => [name, { name }])) as never,
+			emitRecord: async (stream, data) => {
+				if (stream === "watch_history") records.push(data);
+			},
+			emit: async (message) => {
+				const m = message as Record<string, unknown>;
+				if (m.stream !== "watch_history") return;
+				(m.type === "STATE" ? states : notices).push(m);
+			},
+			reportStreamFailure: async (stream) => {
+				failures.push(stream);
+			},
+			progress: async () => undefined,
+		});
+		assert.equal(crashes, 1);
+		return { records, states, notices, failures };
+	} finally {
+		await browser.close();
+	}
+}
+
+for (const when of ["scrolling", "reading"] as const)
+	test(`a history tab that crashes while ${when} keeps its rows and place, and says incomplete`, { timeout: 60_000 }, async () => {
+		const { records, states, notices, failures } = await collectAndCrash(when, ["watch_history"]);
+		assert.deepEqual(failures, []);
+		assert.equal(records.length, when === "scrolling" ? 200 : 100);
+		assert.equal(states.length, 1);
+		const cursor = states[0]?.cursor as Record<string, unknown>;
+		assert.equal(cursor.complete, false);
+		assert.equal(cursor.stop_reason, "page-died");
+		// The place is behind the last row that was handed over.
+		assert.equal(cursor.position, records.length - 1);
+		assert.deepEqual(notices.map((m) => m.type), ["PROGRESS", "DETAIL_COVERAGE"]);
+		assert.match(String(notices[0]?.message), /stopped working .* not the older ones\.$/);
+		assert.deepEqual([notices[1]?.considered, notices[1]?.covered], [records.length + 1, records.length]);
+	});
+
+test("a history tab that crashes before the first row says that the list was not read", { timeout: 60_000 }, async () => {
+	const { records, states, notices, failures } = await collectAndCrash("first row", ["watch_history"]);
+	assert.deepEqual(failures, ["watch_history"]);
+	assert.deepEqual([records, states, notices], [[], [], []]);
+});
+
+test("a tab that crashes in an earlier list leaves no call hanging and names each list after it", { timeout: 60_000 }, async () => {
+	const { records, states, failures } = await collectAndCrash("likes", ["likes", "watch_later", "watch_history"]);
+	assert.deepEqual(failures, ["likes", "watch_later", "watch_history"]);
+	assert.deepEqual([records, states], [[], []]);
+});
