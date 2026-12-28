@@ -12,7 +12,6 @@ import test from "node:test";
 import { setConnectorDiagnosticSink } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import { isOnePlainSentence } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import type { TerminalErrorDetails } from "../../packages/polyfill-connectors/src/terminal-error.ts";
-import { isRetryableStop } from "./imap-error-classification.ts";
 import { normalizeGmailTerminalError } from "./index.ts";
 
 interface Case {
@@ -144,24 +143,4 @@ test("Gmail: a failure no rule names passes through unchanged", () => {
 		retryable: false,
 	};
 	assert.deepEqual(normalizeGmailTerminalError(failure), failure);
-});
-
-test("a refused mail search is asked again at the next sync, in plain words", () => {
-	setConnectorDiagnosticSink((): undefined => undefined);
-	try {
-		for (const name of ["metadata", "catchup", "thread", "deleted_mail"]) {
-			const refused = new Error(`gmail_${name}_search_failed`);
-			const stop = normalizeGmailTerminalError({
-				message: refused.message,
-				retryable: isRetryableStop(refused),
-			});
-			assert.equal(stop.recovery_hint, "retry_by_runtime", name);
-			assert.equal(stop.retryable, true, name);
-			assert.ok(isOnePlainSentence(stop.message), stop.message);
-			assert.match(stop.message, /refused a mail search/, name);
-		}
-	} finally {
-		setConnectorDiagnosticSink(undefined);
-	}
-	assert.equal(isRetryableStop(new Error("Invalid credentials")), false);
 });

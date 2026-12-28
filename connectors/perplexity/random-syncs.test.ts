@@ -7,7 +7,6 @@ import test from "node:test";
 import type {
 	BrowserCollectContext, DetailGapStartEntry, RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { assertLeftOut } from "../_conformance/host-model/left-out.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { collectPerplexity, PAGE_SIZE } from "./index.ts";
@@ -259,25 +258,3 @@ for (const host of HOSTS) {
 		if (host.name !== "desktop") assert.ok(!decision.complete.includes("messages"));
 	});
 }
-
-test("each kind of data left out, and turned on again", () =>
-	assertLeftOut(() => {
-		const source = Array.from({ length: 23 }, (_, i) => thread(`t-${i}`, i, i === 22 ? 12 : 1));
-		const ids = () => ({
-			conversations: source.map((t) => t.id),
-			messages: source.flatMap((t) => t.entries.flatMap((e) => {
-				const read = entryMessages(payloadEntry(e), t.id);
-				return read.kind === "ok" ? [read.user.id, read.assistant.id] : [];
-			})),
-		});
-		return {
-			manifest: MANIFEST, validateRecord, streams: [...STREAMS], rows: ids,
-			timeRangeFieldFor: (name) => ({ field: name === "messages" ? "create_time" : "update_time", format: "date-time" }),
-			changes: { 2: () => source.push(thread("head", 80), thread("late", 1)) },
-			collect: (ctx) => collectPerplexity({ ...ctx, page: fakePage(source, {}) } as BrowserCollectContext,
-				{ threadDelayMs: 0, delay: async () => {}, listPageBudget: 2, threadPageBudget: 1 }),
-		};
-	}, {
-		// The manifest: create_time is null on a conversations-only run.
-		ignore: (leftOut) => leftOut.includes("messages") ? ["create_time"] : [],
-	}));

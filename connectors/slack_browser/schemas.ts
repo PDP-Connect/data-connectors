@@ -441,13 +441,10 @@ export const messagesCursorSchema = z.object({
 	floor_ts: z.number(),
 	format: z.literal(1),
 	/**
-	 * By workspace id, when the last run that read the workspace started, in Unix
-	 * seconds: its thread replies before that were looked for. One number per
-	 * workspace, kept as it is while the workspace is signed out. A run that goes
-	 * on with `unfinished` keeps the start of the first part.
+	 * When the run that wrote this cursor started, in Unix seconds: thread
+	 * replies before it were looked for. A run that goes on with `unfinished`
+	 * keeps the start of the first part.
 	 */
-	replies_checked_by_team: z.record(z.string(), z.number()).optional(),
-	/** The one time versions up to 0.1.32 wrote for all workspaces together; read, no longer written. */
 	replies_checked_ts: z.number().optional(),
 	/** A full refresh ran out of time: the next run goes on with it. */
 	full_read: z.literal(true).optional(),

@@ -7,8 +7,10 @@
  */
 
 import assert from "node:assert/strict";
-import { watchReportFaults } from "../../../packages/polyfill-connectors/src/held-position.ts";
-import { onReportFault } from "../../../packages/polyfill-connectors/src/report-faults.ts";
+import {
+	pauseReportFaults,
+	watchReportFaults,
+} from "../../../packages/polyfill-connectors/src/held-position.ts";
 import { server } from "./hosts.ts";
 import {
 	assertSyncs,
@@ -145,7 +147,7 @@ export async function assertLeftOut(
 	for (const name of names)
 		assert.ok(stored[name]?.length, `the run with all streams has no ${name}`);
 	watchReportFaults();
-	const heard = onReportFault(undefined);
+	pauseReportFaults(true);
 	const failed: string[] = [];
 	for (const leftOut of leftOutChoices(names).filter((c) => !skip(c)))
 		for (const again of [false, true]) {
@@ -166,6 +168,6 @@ export async function assertLeftOut(
 			const when = again ? `, on again at sync ${turnedOnAt}` : "";
 			failed.push(`left out ${leftOut.join()}${when}: ${found.join("; ")}`);
 		}
-	onReportFault(heard);
+	pauseReportFaults(false);
 	if (failed.length > 0) throw new Error(failed.join("\n\n"));
 }

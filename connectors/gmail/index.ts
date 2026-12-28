@@ -67,13 +67,7 @@ import {
 import {
 	type AttachmentReplacements,
 	createAttachmentReplacements,
-	readAttachmentReplacementPairs,
 } from "./attachment-replacements.ts";
-import {
-	type DeletedMail,
-	readDeletedMail,
-	remainingThreads,
-} from "./deleted-mail.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import {
 	onSkipped,
@@ -85,11 +79,7 @@ import {
 	ReferenceBlobUploadFailure,
 	runtimeBlobUploadAvailable as sharedRuntimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
-import {
-	GMAIL_SEARCH_REFUSED,
-	isImapTransientError,
-	isRetryableStop,
-} from "./imap-error-classification.ts";
+import { isImapTransientError } from "./imap-error-classification.ts";
 import {
 	type BodyPart,
 	type BodyPartSelection,
@@ -120,7 +110,6 @@ import {
 } from "./parsers.ts";
 import {
 	GmailProgressLedger,
-	type GmailProgressState,
 	LEDGER_STREAMS,
 	type LedgerCommit,
 	type LedgerStream,
@@ -207,12 +196,6 @@ export const normalizeGmailTerminalError: NormalizeTerminalError = plainStops(
 			match: /THROTTLED|too many simultaneous connections|rate limit/i,
 			sentence:
 				"Gmail asked DataConnect to slow down, and the next sync will try again.",
-		},
-		{
-			hint: "retry_by_runtime",
-			match: GMAIL_SEARCH_REFUSED,
-			sentence:
-				"Gmail refused a mail search, and the next sync will try again.",
 		},
 		{
 			hint: "retry_by_runtime",
@@ -2200,7 +2183,8 @@ export async function emitLabelsStream(
 // ─── All Mail resolution + cursor ───────────────────────────────────────
 
 /** Locate the [Gmail]/All Mail mailbox via \All special-use or fallback path. */
-function findAllMailbox(mailboxes: readonly ListResponse[]): ListResponse | null {
+async function findAllMailbox(client: ImapFlow): Promise<ListResponse | null> {
+	const mailboxes: ListResponse[] = await client.list();
 	return (
 		mailboxes.find(
 			(m) => m.specialUse === "\\All" || m.path === "[Gmail]/All Mail",
@@ -2220,10 +2204,6 @@ interface AllMailSession {
 	existsTotal: number;
 	fullResync: boolean;
 	highestModseqCursor: number | string | null;
-	/** `messages_modseq` and `threads_modseq` of the saved place. */
-	keptModseq?: KeptModseq;
-	/** The counter saved in the conversations place itself. */
-	threadsPlaceModseq?: number | string | undefined;
 	messagesBackfill: MessagesBackfillCursor;
 	/** See `AllMailCursor.delta_holdback_runs`. Always a non-negative integer —
 	 *  tolerantly parsed, defaulting to 0 for absent/malformed prior state. */
@@ -2347,13 +2327,6 @@ function deriveAllMailSession(
 	const priorMessagesBackfill: MessagesBackfillCursor =
 		messagesState.backfill ?? {};
 	const priorUidvalidity = priorAllMail.uidvalidity;
-	const threadsState = (state.threads ?? {}) as PriorThreadsState;
-	// The server saves this place only with its rows, so it wins over the copy
-	// in the messages place.
-	const threadsPlaceModseq =
-		threadsState.uidvalidity === uidvalidityNum
-			? threadsState.threads_modseq
-			: undefined;
 	// The prior EXISTS is meaningful only in the SAME UID epoch; it is kept for
 	// the inventory disclosure, never as a bound on the current count.
 	const priorExistsTotal =
@@ -2383,15 +2356,6 @@ function deriveAllMailSession(
 					},
 		fullResync: !priorUidvalidity || priorUidvalidity !== uidvalidityNum,
 		highestModseqCursor: bigintToCursor(mailbox.highestModseq),
-		// A renumbered mailbox is read again, so an old counter has no use.
-		keptModseq:
-			priorUidvalidity === uidvalidityNum
-				? {
-						messages: priorAllMail.messages_modseq,
-						threads: threadsPlaceModseq ?? priorAllMail.threads_modseq,
-					}
-				: {},
-		threadsPlaceModseq,
 		priorDeltaHoldbackRuns: parseDeltaHoldbackRuns(
 			priorAllMail.delta_holdback_runs,
 		),
@@ -2400,58 +2364,6 @@ function deriveAllMailSession(
 		uidnext: mailbox.uidNext,
 		uidvalidityNum,
 	};
-}
-
-/** What the conversations place says its rows are current to. */
-function threadsPlace(
-	session: AllMailSession,
-	modseq: number | string | null | undefined,
-): Pick<PriorThreadsState, "threads_modseq" | "uidvalidity"> {
-	return modseq === null || modseq === undefined
-		? {}
-		: { threads_modseq: modseq, uidvalidity: session.uidvalidityNum };
-}
-
-/** The kinds whose rows a change of a label or of read and unread changes. */
-const CHANGE_KINDS = ["messages", "threads"] as const;
-
-type KeptModseq = Partial<
-	Record<(typeof CHANGE_KINDS)[number], number | string | undefined>
->;
-
-/**
- * The counters to save beside `highest_modseq`. A kind left out keeps the one
- * of its last sync, never moved on. A kind asked for keeps it only while a
- * change since then could be neither applied nor owed. A kind that was never
- * read has nothing to catch up on.
- */
-function keptModseqToSave(
-	session: AllMailSession,
-	requested: ReadonlyMap<string, StreamRequest>,
-	read: GmailProgressState["streams"],
-	leftBehind: Record<keyof KeptModseq, boolean>,
-): { messages_modseq?: number | string; threads_modseq?: number | string } {
-	const saved: {
-		messages_modseq?: number | string;
-		threads_modseq?: number | string;
-	} = {};
-	if (session.fullResync) return saved;
-	for (const kind of CHANGE_KINDS) {
-		const kept = session.keptModseq?.[kind];
-		let keep: number | string | null | undefined;
-		// Without a counter from the last sync, no change was looked for. A
-		// conversations place without its own counter cannot prove its rows yet.
-		const unproven =
-			kind === "threads" && session.threadsPlaceModseq === undefined;
-		if (requested.has(kind))
-			keep =
-				unproven || leftBehind[kind] || session.priorModseq == null
-					? (kept ?? (unproven ? session.priorModseq : undefined))
-					: undefined;
-		else keep = kept ?? (read[kind] ? session.priorModseq : undefined);
-		if (keep !== undefined && keep !== null) saved[`${kind}_modseq`] = keep;
-	}
-	return saved;
 }
 
 // ─── Phase A: metadata collection ───────────────────────────────────────
@@ -2622,12 +2534,7 @@ export async function collectMetadata(
 			{ since: sinceDate },
 			{ uid: true },
 		);
-		// A refused SEARCH is not an empty result. Returning [] here would
-		// credit this UID page (and any retry debt) without reading its mail.
-		if (!Array.isArray(uidsAfterSince)) {
-			throw new Error("gmail_metadata_search_failed");
-		}
-		if (uidsAfterSince.length === 0) {
+		if (!uidsAfterSince || uidsAfterSince.length === 0) {
 			// No messages after the declared date.
 			return [];
 		}
@@ -4922,21 +4829,8 @@ export async function runDeltaPass(
 		return { skippedAnyMessage: false };
 	}
 	const { priorModseq } = session;
-	const newest = BigInt(priorModseq);
-	// A kind that was left out catches up from its own, older counter. The
-	// others are not told of a change they already have.
-	const sinceOf = (kind: keyof KeptModseq): bigint => {
-		const kept = requested.has(kind) ? session.keptModseq?.[kind] : undefined;
-		return kept === undefined ? newest : BigInt(kept);
-	};
-	const messagesSince = sinceOf("messages");
-	const threadsSince = sinceOf("threads");
-	const since = [messagesSince, threadsSince].reduce(
-		(a, b) => (b < a ? b : a),
-		newest,
-	);
-	const newer = (msg: FetchMessageObject, than: bigint) =>
-		msg.modseq === undefined || msg.modseq > than;
+	const priorModseqBig =
+		typeof priorModseq === "bigint" ? priorModseq : BigInt(priorModseq);
 	gmailDiagnostic("flag_label_delta_fetch", {
 		prior_modseq: String(priorModseq),
 	});
@@ -4986,10 +4880,10 @@ export async function runDeltaPass(
 	const deltaMetas: FetchMessageObject[] = [];
 	for await (const msg of client.fetch("1:*", deltaQuery, {
 		uid: true,
-		changedSince: since,
+		changedSince: priorModseqBig,
 	})) {
-		if (newer(msg, threadsSince)) changed(msg);
-		if (!(requested.has("messages") && newer(msg, messagesSince))) {
+		changed(msg);
+		if (!requested.has("messages")) {
 			continue;
 		}
 		if (!String(msg.emailId ?? "")) {
@@ -5173,10 +5067,7 @@ export async function rebuildThreads(
 			? { threadId: ids[0] }
 			: { or: ids.map((threadId) => ({ threadId })) };
 	const uids = await client.search(query, { uid: true });
-	// imapflow answers `false` when the server refuses a search. Without the
-	// other members the row would be a fragment.
-	if (!uids) throw new Error("gmail_thread_search_failed");
-	for (const uid of uids) name(uid, ids);
+	for (const uid of uids || []) name(uid, ids);
 	const wanted = new Set(ids);
 	const aggregates = new Map<string, ThreadAggregate>();
 	const sorted = [...namedBy.keys()].sort((a, b) => a - b);
@@ -5316,22 +5207,11 @@ async function refreshThreads(
  * The threads STATE carries only the next-run fingerprint map; thread
  * PROGRESS lives in the ledger with every other stream.
  */
-async function emitThreadsState(
-	cursor: FingerprintCursor,
-	/** Removed conversations. Forgotten, so that a restored one is sent again. */
-	gone: ReadonlySet<string>,
-	current: Pick<PriorThreadsState, "threads_modseq" | "uidvalidity">,
-): Promise<void> {
+async function emitThreadsState(cursor: FingerprintCursor): Promise<void> {
 	await emit({
 		type: "STATE",
 		stream: "threads",
-		cursor: {
-			fetched_at: nowIso(),
-			...current,
-			thread_fingerprints: Object.fromEntries(
-				Object.entries(cursor.toState()).filter(([id]) => !gone.has(id)),
-			),
-		},
+		cursor: { fetched_at: nowIso(), thread_fingerprints: cursor.toState() },
 	});
 }
 
@@ -5378,8 +5258,6 @@ interface AllMailDeps {
 	emitDelete?: EmitRecordFn;
 	/** See `appliesConditionalRecords`. Absent: no. */
 	conditionalRecords?: boolean;
-	/** What this run read from Trash and Spam before All Mail was opened. */
-	deletedMail?: DeletedMail | undefined;
 	emittedAt: string;
 	recoveryOnly?: boolean;
 	requested: Map<string, StreamRequest>;
@@ -5577,10 +5455,7 @@ export async function runAllMailPasses(
 		if (stream === "attachments" && emitted) addAttachmentBackfillRecordToSummary(attachmentSummary, data);
 		return emitted;
 	};
-	// Removed mail has no old attachment row left to replace.
-	const priorPairs = readAttachmentReplacementPairs(
-		(state.messages as { attachment_replacements?: unknown } | undefined)?.attachment_replacements,
-	).filter(([old]) => !deps.deletedMail?.withoutAttachments.has(old.split(":")[0]!));
+	const priorPairs = (state.messages as { attachment_replacements?: unknown } | undefined)?.attachment_replacements;
 	const attachmentReplacements = createAttachmentReplacements({
 		emitRecord: emitRecordWithSummary, emitDelete: deps.emitDelete,
 		requested: deps.requested, prior: priorPairs, conditionalRecords: deps.conditionalRecords,
@@ -5697,12 +5572,7 @@ export async function runAllMailPasses(
 		const searched = await client.search(catchupSearchQuery(band), {
 			uid: true,
 		});
-		// An empty successful SEARCH settles the band; a refused command
-		// proves nothing about it. Leave the persisted plan for the next run.
-		if (!Array.isArray(searched)) {
-			throw new Error("gmail_catchup_search_failed");
-		}
-		ledger.planCatchup(key, searched);
+		ledger.planCatchup(key, searched || []);
 	}
 	const debtUids = ledger.debtUids;
 	const debtMetas = await collectLaneMetadata(
@@ -5793,12 +5663,7 @@ export async function runAllMailPasses(
 				failure ? { kind: "failed", failure } : { kind: "covered" },
 			);
 		}
-		// Not moved on before the changes are applied, at the end of the sync.
-		await emitThreadsState(
-			threadCursor,
-			new Set(),
-			threadsPlace(session, session.keptModseq?.threads),
-		);
+		await emitThreadsState(threadCursor);
 	}
 
 	const perMessageDeps: PerMessageDeps = {
@@ -5824,7 +5689,6 @@ export async function runAllMailPasses(
 		wantMessages: false,
 	};
 	let processed = 0;
-	let fetched = 0;
 	for (const msg of metas) {
 		const streams = ledger
 			.expect(msg.uid)
@@ -5882,17 +5746,12 @@ export async function runAllMailPasses(
 			await emitUnrepresentableMessageSkip(msg.uid);
 		}
 		processed += 1;
-		// A message whose read failed is still owed, so it is not counted, also
-		// when it has no attachments and so nothing is owed for those.
-		const main =
-			outcome.messages ?? outcome.message_bodies ?? outcome.attachments;
-		if (main?.kind === "covered") fetched += 1;
 		if (processed % FETCH_MSG_PROGRESS === 0) {
 			await emit({
 				type: "PROGRESS",
 				stream: "messages",
-				message: `Fetched ${fetched} messages`,
-				count: fetched,
+				message: `Fetched ${processed} messages`,
+				count: processed,
 				total: metas.length,
 			});
 		}
@@ -5956,24 +5815,13 @@ export async function runAllMailPasses(
 	// thread rebuilt above was read after this run's cursor was taken, so it
 	// already has every change up to that cursor.
 	let threadChangeSkipped = false;
-	let deletedThreadsDone = threadCursor !== null;
-	let removedThreads: ReadonlySet<string> = new Set();
 	if (threadCursor) {
-		// Mail that moved to Trash or Spam changes its conversation too, and
-		// removes it when nothing is left in All Mail.
-		const left = await remainingThreads(
-			client,
-			[...(deps.deletedMail?.threads ?? [])].filter((id) => !rebuiltThreads.has(id)),
-			(m) => !datedOutside(m, threadRange),
-		);
-		deletedThreadsDone = left.done;
-		for (const id of left.gone) await deps.emitDelete?.("threads", { id });
-		const seeds = [...changedMembers, ...left.remaining].filter(
+		const seeds = changedMembers.filter(
 			(m) =>
 				!rebuiltThreads.has(String(m.threadId)) &&
 				!datedOutside(m, threadRange),
 		);
-		if (seeds.length > 0 || left.gone.length > 0) {
+		if (seeds.length > 0) {
 			const failures = await refreshThreads(
 				client,
 				seeds,
@@ -5991,8 +5839,8 @@ export async function runAllMailPasses(
 				threadChangeSkipped = true;
 				ledger.oweChange(uid, "threads", failure);
 			}
+			await emitThreadsState(threadCursor);
 		}
-		removedThreads = new Set(left.gone);
 	}
 
 	await recoverServedMessageGaps(client, deps);
@@ -6037,39 +5885,6 @@ export async function runAllMailPasses(
 				(deltaPassSkippedAnyMessage || threadChangeSkipped) &&
 				!commit.changesOwed,
 		});
-	if (threadCursor) {
-		// A retry is noted in the messages place only. The number must not pass
-		// it, because the server can refuse that place and keep this one. After a
-		// renumbering the held number means nothing.
-		const done =
-			session.fullResync ||
-			(session.priorModseq != null &&
-				!commit.state.debt.some((d) => d.streams.includes("threads")) &&
-				!(threadChangeSkipped && !commit.changesOwed));
-		const current =
-			(done ? nextHighestModseq : undefined) ??
-			session.keptModseq?.threads ??
-			session.priorModseq ??
-			nextHighestModseq;
-		await emitThreadsState(
-			threadCursor,
-			removedThreads,
-			threadsPlace(session, current),
-		);
-	}
-	const keptModseq = keptModseqToSave(
-		session,
-		deps.requested,
-		commit.state.streams,
-		{
-			messages: deltaPassSkippedAnyMessage && !commit.changesOwed,
-			threads: threadChangeSkipped && !commit.changesOwed,
-		},
-	);
-	const deletedMail =
-		deps.deletedMail?.positions(
-			deletedThreadsDone && !(threadChangeSkipped && !commit.changesOwed),
-		) ?? {};
 	await emit({
 		type: "STATE",
 		stream: "messages",
@@ -6080,15 +5895,11 @@ export async function runAllMailPasses(
 				forward_uidnext: commit.compat.forward_uidnext,
 				highest_modseq: nextHighestModseq,
 				delta_holdback_runs: nextHoldbackRuns,
-				...keptModseq,
 				// The mailbox's current EXISTS: an inventory count, not a cursor.
 				exists: session.existsTotal,
 			},
 			backfill: commit.compat.backfill,
 			progress: commit.state,
-			...(Object.keys(deletedMail).length > 0
-				? { deleted_mail: deletedMail }
-				: {}),
 			...(attachmentReplacements.snapshot().length > 0
 				? { attachment_replacements: attachmentReplacements.snapshot() }
 				: {}),
@@ -6262,39 +6073,6 @@ export function makeEmitDelete(
 	};
 }
 
-/** Read what left All Mail, then All Mail itself. */
-export async function syncMail(
-	client: GmailAllMailClient & Pick<ImapFlow, "getMailboxLock" | "list">,
-	state: Record<string, unknown>,
-	deps: Omit<AllMailDeps, "deletedMail" | "emitDelete"> & {
-		emitDelete: EmitRecordFn;
-	},
-): Promise<void> {
-	const mailboxes = await client.list();
-	const allMail = findAllMailbox(mailboxes);
-	if (!allMail) {
-		fail("could not find [Gmail]/All Mail mailbox; is this a Gmail account?");
-		return;
-	}
-	// Before All Mail: a message restored after this read has a new UID there,
-	// and the pass below sends it again.
-	const deletedMail =
-		deps.recoveryOnly === true
-			? undefined
-			: await readDeletedMail(client, mailboxes.filter((m) => m.path !== allMail.path), {
-					emitDelete: deps.emitDelete,
-					progress: (message) => emit({ type: "PROGRESS", message }),
-					requested: deps.requested,
-					state,
-				});
-	const lock = await client.getMailboxLock(allMail.path);
-	try {
-		await runAllMailPasses(client, allMail, state, { ...deps, deletedMail });
-	} finally {
-		lock.release();
-	}
-}
-
 // ─── Main ──────────────────────────────────────────────────────────────
 
 async function main(): Promise<void> {
@@ -6382,15 +6160,26 @@ async function main(): Promise<void> {
 			);
 		}
 
-		await syncMail(client, state, {
-			emitRecord,
-			emitDelete,
-			conditionalRecords: appliesConditionalRecords(startMsg),
-			emittedAt,
-			detailGaps: startMsg.detail_gaps,
-			recoveryOnly,
-			requested,
-		});
+		const allMail = await findAllMailbox(client);
+		if (!allMail) {
+			fail("could not find [Gmail]/All Mail mailbox; is this a Gmail account?");
+			return;
+		}
+
+		const lock = await client.getMailboxLock(allMail.path);
+		try {
+			await runAllMailPasses(client, allMail, state, {
+				emitRecord,
+				emitDelete,
+				conditionalRecords: appliesConditionalRecords(startMsg),
+				emittedAt,
+				detailGaps: startMsg.detail_gaps,
+				recoveryOnly,
+				requested,
+			});
+		} finally {
+			lock.release();
+		}
 	} finally {
 		await client.logout().catch((): undefined => undefined);
 	}
@@ -6413,7 +6202,7 @@ function handleMainRejection(e: unknown): void {
 	// directly, so it has to do that extraction itself rather than inheriting the
 	// runtime's.
 	const msg = describeUnexpectedFailure(e);
-	const retryable = isRetryableStop(e);
+	const retryable = isImapTransientError(e);
 	const trace = e instanceof Error ? (e.stack ?? msg) : msg;
 	process.stderr.write(`[gmail] main rejected: ${trace}\n`);
 	emit({

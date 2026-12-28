@@ -539,7 +539,7 @@ const channelState = (h: { state(stream: string): unknown }) =>
 	h.state("messages") as {
 		channel_last_ts?: Record<string, string>;
 		history_continuations?: Record<string, { latest: string; oldest: number }>;
-		replies_checked_by_team?: Record<string, number>;
+		replies_checked_ts?: number;
 		thread_continuations?: Record<
 			string,
 			Record<string, string | Array<{ after: string; latest?: string }>>
@@ -583,7 +583,7 @@ test("a resumed history read stays under a grant whose until narrows, and the un
 	for (const ts of Object.values(after.channel_last_ts ?? {})) {
 		assert.ok(Number(ts) < untilSec, "the cursor stays inside until");
 	}
-	assert.ok((after.replies_checked_by_team?.[TEAM.id] ?? Infinity) <= untilSec);
+	assert.ok((after.replies_checked_ts ?? Infinity) <= untilSec);
 	// What lies between the new until and the stop point is still owed.
 	assert.equal(Object.values(after.history_continuations ?? {}).length, 1);
 
@@ -631,7 +631,7 @@ test("a thread continuation stays under a grant whose until narrows, and the lat
 		);
 	}
 	const after = channelState(narrowed.h);
-	assert.ok((after.replies_checked_by_team?.[TEAM.id] ?? Infinity) <= untilSec);
+	assert.ok((after.replies_checked_ts ?? Infinity) <= untilSec);
 	const owed = Object.values(after.thread_continuations ?? {})[0] ?? {};
 	assert.ok(Number(owed[OLD[4] as string]) <= untilSec);
 
@@ -1094,29 +1094,16 @@ for (const inSecondWorkspace of [false, true]) {
 }
 
 test("replies are looked for since the first of the parts, not since the last", async () => {
-	const checkedOf = (run: Parameters<typeof cursorOf>[0]) =>
-		cursorOf(run).replies_checked_by_team as Record<string, number>;
-	for (const savedBy of ["this version", "a version with one time for all"]) {
-		const slack = slowServer(oneEach(), 1);
-		const first = await timedRun({}, slack);
-		const started = Number(checkedOf(first)[TEAM.id]) - 3600;
-		// "T-out" is a workspace that is signed out: its time stays as it is.
-		const { replies_checked_by_team: _, ...older } = cursorOf(first);
-		const state = {
-			messages:
-				savedBy === "this version"
-					? {
-							...cursorOf(first),
-							replies_checked_by_team: { [TEAM.id]: started, "T-out": 5 },
-						}
-					: { ...older, replies_checked_ts: started },
-		};
-		const runs = await untilDone(slack, "incremental", state);
-		assert.equal(checkedOf(runs.at(-1))[TEAM.id], started, savedBy);
-		const next = await timedRun(runs.at(-1)?.state ?? {}, slack);
-		assert.ok(Number(checkedOf(next)[TEAM.id]) > started, savedBy);
-		if (savedBy === "this version") assert.equal(checkedOf(next)["T-out"], 5);
-	}
+	const slack = slowServer(oneEach(), 1);
+	const first = await timedRun({}, slack);
+	const started = Number(cursorOf(first).replies_checked_ts) - 3600;
+	const state = {
+		messages: { ...cursorOf(first), replies_checked_ts: started },
+	};
+	const runs = await untilDone(slack, "incremental", state);
+	assert.equal(cursorOf(runs.at(-1)).replies_checked_ts, started);
+	const next = await timedRun(runs.at(-1)?.state ?? {}, slack);
+	assert.ok(Number(cursorOf(next).replies_checked_ts) > started);
 });
 
 test("a long thread stops between two pages and goes on after the last reply read", async () => {

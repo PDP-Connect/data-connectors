@@ -165,6 +165,12 @@ function connectorTest(): { connector: string; testFile: string } | null {
 }
 
 let faults: Set<string> | undefined;
+let isPaused = false;
+
+/** Until it is called again with false, faults do not fail the test file. */
+export function pauseReportFaults(paused: boolean): void {
+	isPaused = paused;
+}
 
 /**
  * Fails a connector's test file when the server would refuse one of its
@@ -177,7 +183,9 @@ export function watchReportFaults(): void {
 	if (faults || !test) return;
 	const found = new Set<string>();
 	faults = found;
-	onReportFault((fault) => found.add(fault));
+	onReportFault((fault) => {
+		if (!isPaused) found.add(fault);
+	});
 	process.on("exit", () => {
 		const isPartial = process.execArgv.some((arg) =>
 			arg.startsWith("--test-name-pattern"),

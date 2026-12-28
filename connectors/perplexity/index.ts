@@ -212,8 +212,6 @@ const SYNC_STATE_VERSION = 2;
 interface MessagesCursor {
 	v: typeof SYNC_STATE_VERSION;
 	synced: Record<string, ThreadSync>;
-	/** Creation times of threads that have no `synced` entry. */
-	create_times?: Record<string, string>;
 	list_resume?: ListResume;
 	thread_resume?: Record<string, ThreadResume>;
 }
@@ -327,9 +325,9 @@ const SESSION_CHECK_RETRIES = 2;
 const SESSION_RETRY_DELAY_MS = 1500;
 const SIGN_IN_TIMEOUT_SECONDS = 30 * 60;
 const SIGN_IN_MESSAGE =
-	"Sign in to Perplexity in the secure browser, then continue. The sign-in is checked before anything is copied.";
+	"Sign in to Perplexity in the secure browser, then continue. PDPP will verify the session before collecting.";
 const CHALLENGE_MESSAGE =
-	"Perplexity is showing a human check. Complete it in the secure browser, then continue. The sign-in is checked before anything is copied.";
+	"Perplexity is showing a human check. Complete it in the secure browser, then continue. PDPP will verify the session before collecting.";
 
 const realDelay = (ms: number): Promise<void> =>
 	new Promise((resolve) => setTimeout(resolve, ms));
@@ -1239,14 +1237,6 @@ function storedState(ctx: BrowserCollectContext): StoredState {
 	const threadResume = readThreadResume(
 		isPlainObject(cursor) ? cursor.thread_resume : undefined,
 	);
-	const carried = isPlainObject(cursor) ? cursor.create_times : undefined;
-	for (const [id, value] of Object.entries(
-		isPlainObject(carried) ? carried : {},
-	)) {
-		if (typeof value === "string") {
-			createTimes.set(id, value);
-		}
-	}
 	if (!isPlainObject(cursor) || !isPlainObject(cursor.synced)) {
 		return { synced, createTimes, listResume, threadResume };
 	}
@@ -1264,24 +1254,6 @@ function storedState(ctx: BrowserCollectContext): StoredState {
 		}
 	}
 	return { synced, createTimes, listResume, threadResume };
-}
-
-/**
- * The creation times a STATE must keep beside `synced`: those of listed
- * threads it does not remember, and of unlisted ones if the walk did not see
- * the whole list.
- */
-function unsyncedCreateTimes(
-	createTimes: ReadonlyMap<string, string>,
-	synced: Record<string, ThreadSync>,
-	listed: readonly { id: string }[],
-	keepUnlisted: boolean,
-): { create_times?: Record<string, string> } {
-	const listedIds = new Set(listed.map((thread) => thread.id));
-	const kept = [...createTimes].filter(
-		([id]) => synced[id] === undefined && (keepUnlisted || listedIds.has(id)),
-	);
-	return kept.length > 0 ? { create_times: Object.fromEntries(kept) } : {};
 }
 
 /** The remembered threads a run may skip on: none on a full refresh. */
@@ -2341,7 +2313,6 @@ export async function collectPerplexity(
 		const cursor: MessagesCursor = {
 			v: SYNC_STATE_VERSION,
 			synced,
-			...unsyncedCreateTimes(createTimes, synced, listed, true),
 			...(listResume ? { list_resume: listResume } : {}),
 			...(Object.keys(threadResume).length > 0 ? { thread_resume: threadResume } : {}),
 		};
@@ -2437,9 +2408,8 @@ export async function collectPerplexity(
 		// it, but does not forget it), so it is carried forward; a walk that
 		// reached the end drops threads no longer listed. A thread listed
 		// this run is never carried: it was remembered above, or on purpose
-		// not. The same holds for a walk that went on from a saved place: it never
-		// saw the threads before that place.
-		if (truncated || storedEarly.listResume !== undefined) {
+		// not.
+		if (truncated) {
 			const listedIds = new Set(listed.map((thread) => thread.id));
 			for (const [id, kept] of stored) {
 				if (!listedIds.has(id)) {
@@ -2453,12 +2423,6 @@ export async function collectPerplexity(
 			cursor: {
 				v: SYNC_STATE_VERSION,
 				synced,
-				...unsyncedCreateTimes(
-					createTimes,
-					synced,
-					listed,
-					truncated || storedEarly.listResume !== undefined,
-				),
 				...(Object.keys(threadResume).length > 0
 					? { thread_resume: threadResume }
 					: {}),

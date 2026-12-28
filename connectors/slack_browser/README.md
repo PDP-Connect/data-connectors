@@ -75,10 +75,8 @@ steady-state run emits nothing for them. With several signed-in workspaces,
 each stream reports one coverage for the run, its counts summed.
 
 `messages` keeps the newest ts read per conversation, the floor it was read
-down to, and per workspace when the last run that read it started. A
-workspace that is signed out keeps its own time while the others go on, so
-replies written in the meantime are looked for once it is back. A first read
-of a conversation goes to the floor. A later read starts a week before its cursor (late replies and
+down to, and when the run started. A first read of a conversation goes to the
+floor. A later read starts a week before its cursor (late replies and
 reactions), however long ago that was, up to `SLACK_MAX_BACKFILL_DAYS`; a run
 that asks for more history than the stored floor walks every conversation
 down again.
@@ -93,8 +91,8 @@ is a retryable gap. A thread of more than 200 reply pages does the same
 through `thread_continuations` (the last reply read).
 
 Replies to threads whose parent is older than where a read starts come from
-`search.messages`, from a week before the last run that read the
-workspace. When search is refused, fails, or runs past its page cap, each conversation scans the month below
+`search.messages`, from a week before the last run. When search is refused,
+fails, or runs past its page cap, each conversation scans the month below
 its starting line for threads with new replies instead; if it has older
 history than that, the conversation is reported as a detail gap carrying the
 replies still owed, and a later run with search back looks that far again.

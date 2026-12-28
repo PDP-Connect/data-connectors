@@ -72,8 +72,6 @@ import {
 
 export const CLIENT_URL = `${APP_ORIGIN}/client`;
 export const SIGNIN_URL = "https://slack.com/signin";
-/** What Slack's own sign-in page asks to learn who is signed in. */
-export const SIGNED_IN_URL = `${APP_ORIGIN}/api/signin.findWorkspaces`;
 /**
  * A lightweight same-origin page to call the API from. Collection runs for a
  * long time, and the full web client would keep a socket open and compete
@@ -97,8 +95,7 @@ const CONVERSATION_KINDS: readonly ConversationKind[] = [
 /** Where Slack parks a browser after sign-in: a "launch the desktop app" page on the workspace domain. */
 const DESKTOP_LAUNCH_PATH_RE =
 	/^\/(?:ssb\/redirect|ssb\/signin_redirect|checkcookie)/;
-/** `/signin` on slack.com, `/workspace-signin` on app.slack.com. */
-const SIGNIN_PATH_RE = /\/(?:workspace-)?signin/;
+const SIGNIN_PATH_RE = /\/signin/;
 const WORKSPACE_PREFIX_RE = /^https?:\/\//;
 const WORKSPACE_SUFFIX_RE = /\.slack\.com.*$/;
 
@@ -107,58 +104,31 @@ export type SlackClientPage = Pick<Page, "evaluate" | "goto">;
 
 /**
  * Whether the browser profile holds a signed-in Slack session, without
- * navigating. The web client's address answers a signed-out browser too, so
- * this asks what Slack's sign-in page asks. The context-level request rides
- * the browser's own credential jar — the connector never reads credentials
- * itself. Undefined when Slack gave no answer.
+ * navigating: the web client answers itself and does not send the request to
+ * the sign-in page. The context-level request rides the browser's own
+ * credential jar — the connector never reads credentials itself — and it
+ * runs while the owner is part way through signing in, so a false answer
+ * only means "not yet".
  */
-async function askSlackSession(
+export async function probeSlackSession(
 	page: SlackSessionPage,
-): Promise<boolean | undefined> {
+): Promise<boolean> {
 	try {
-		const response = await page.context().request.post(SIGNED_IN_URL, {
-			multipart: { only_logged_in_teams: "true" },
+		const response = await page.context().request.get(CLIENT_URL, {
+			maxRedirects: 5,
 			timeout: 15_000,
 		});
 		try {
-			if (response.status() !== 200) return undefined;
-			const answer = (await response.json()) as {
-				current_orgs?: unknown;
-				current_teams?: unknown;
-				has_valid_cookie?: unknown;
-				ok?: unknown;
-			};
-			if (answer.ok !== true) return undefined;
-			const some = (list: unknown) => Array.isArray(list) && list.length > 0;
 			return (
-				answer.has_valid_cookie !== false ||
-				some(answer.current_teams) ||
-				some(answer.current_orgs)
+				response.status() === 200 &&
+				!SIGNIN_PATH_RE.test(new URL(response.url()).pathname)
 			);
 		} finally {
 			await response.dispose();
 		}
 	} catch {
-		return undefined;
+		return false;
 	}
-}
-
-/** Whether a sign-in that is under way has ended. A false answer only means "not yet". */
-export async function probeSlackSession(
-	page: SlackSessionPage,
-): Promise<boolean> {
-	return (await askSlackSession(page)) === true;
-}
-
-/**
- * Whether to go on without a sign-in. When Slack gives no answer this goes on:
- * the web client then loads, or the run says that it did not. Asking a
- * signed-in person to sign in again would be wrong.
- */
-export async function maySkipSlackSignIn(
-	page: SlackSessionPage,
-): Promise<boolean> {
-	return (await askSlackSession(page)) !== false;
 }
 
 /** Runs in the page: whether the web client holds a session token for any workspace. */
@@ -217,7 +187,7 @@ export async function ensureSlackSession(
 		progress,
 		sendInteraction,
 	} = args;
-	if (await maySkipSlackSignIn(page)) {
+	if (await probeSlackSession(page)) {
 		return;
 	}
 	await page.goto(SIGNIN_URL, { waitUntil: "domcontentloaded" });
@@ -239,7 +209,7 @@ export async function ensureSlackSession(
 			completeAssistance,
 			isProbeSuccessful: (ok) => ok === true,
 			message:
-				"Sign in to Slack in the secure browser, then continue. The sign-in is checked before anything is copied.",
+				"Sign in to Slack in the secure browser, then continue. PDPP will verify the session before collecting.",
 			page,
 			probe: () => probeSlackSession(page),
 			readinessProbe: probeSlackSession,
@@ -431,7 +401,7 @@ export const CONNECTOR_CONFIG = {
 	browser: { profileName: "slack_browser" },
 	ensureSession: ensureSlackSession,
 	probeSession: ({ page }: { page: SlackSessionPage }) =>
-		maySkipSlackSignIn(page),
+		probeSlackSession(page),
 	probeSessionIsAuthoritative: true,
 	collect: (ctx: BrowserCollectContext) => collect(ctx),
 };

@@ -188,13 +188,6 @@ export interface AllMailCursor {
 	/** Forward/new-mail watermark. Kept separate from the historical boundary. */
 	forward_uidnext?: number;
 	highest_modseq?: number | string | null;
-	/**
-	 * Where the change check starts for a kind that was left out: the
-	 * `highest_modseq` of the last sync that had it. Kept until a sync with the
-	 * kind has taken every change since then.
-	 */
-	messages_modseq?: number | string;
-	threads_modseq?: number | string;
 	uidnext?: number;
 	uidvalidity?: number;
 }
@@ -245,10 +238,6 @@ export interface ThreadFingerprint {
 }
 
 export interface PriorThreadsState {
-	/** The `highest_modseq` up to which the conversation rows are current. */
-	threads_modseq?: number | string;
-	/** The mailbox numbering `threads_modseq` belongs to. */
-	uidvalidity?: number;
 	thread_fingerprints?: Record<string, unknown>;
 }
 

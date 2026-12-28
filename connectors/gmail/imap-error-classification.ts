@@ -8,12 +8,8 @@
  * Auth rejection (invalid credentials, disabled IMAP) remains non-retryable.
  */
 
-// A throttled sync is the service asking for a slower pace, not a dead
-// end: the next sync must try again, so it is transient like a dropped
-// connection. Without this a THROTTLED stop ended retryable:false with
-// the server's raw words, and no later sync was promised.
 const TRANSIENT_IMAP_MESSAGE_PATTERN =
-	/ECONN|ETIMEDOUT|fetch failed|EPIPE|timeout|THROTTLED|too many simultaneous connections|too many requests|rate limit/i;
+	/ECONN|ETIMEDOUT|fetch failed|EPIPE|timeout/i;
 
 /**
  * Classify an IMAP transport error as transient (retryable) or terminal.
@@ -45,18 +41,4 @@ export function isImapTransientError(err: unknown): boolean {
 	// Fallback: message pattern (Node.js errors, downstream HTTP clients, etc.).
 	const msg = err instanceof Error ? err.message : String(err);
 	return TRANSIENT_IMAP_MESSAGE_PATTERN.test(msg);
-}
-
-/**
- * The names this connector throws when Gmail refuses a SEARCH. Nothing was
- * read and the saved position did not move, so the next sync can ask again.
- */
-export const GMAIL_SEARCH_REFUSED = /gmail_[a-z_]+_search_failed/;
-
-/** Whether a sync that stopped on `err` is worth running again as it is. */
-export function isRetryableStop(err: unknown): boolean {
-	return (
-		isImapTransientError(err) ||
-		(err instanceof Error && GMAIL_SEARCH_REFUSED.test(err.message))
-	);
 }
