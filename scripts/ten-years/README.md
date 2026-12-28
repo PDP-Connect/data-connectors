@@ -15,7 +15,8 @@ It needs Node 24 (it loads the TypeScript itself) and the packages of `packages/
 
 - **A sync's length** is not waited out. `clock.mjs` runs a timer as soon as nothing else is left to do and adds its time to `Date`, so the connector's own pauses and time limits count in full. Each answer of a service is taken to need 0.3 seconds. `realMs` is what the sync took on this computer.
 - **The host** is the server of `connectors/_conformance/host-model`. A first sync without a saved place is a full refresh, as when the owner starts it. `--scheduled` starts it as the schedule does.
-- **`--stop-hours 4`** ends a sync at that length, as a host does: what was sent stays, and no place is saved.
+- **`--stop-hours 4`** ends a sync at that length, as a host does: what was sent stays, and no place is saved. Do not use it for the connectors that read a file or do much real work in one sync (WhatsApp, Apple Health, Strava, Codex, Readwise, USAA): the clock does not see that work and ends the sync at once.
+- **`largestPlace`** is the largest saved place of one list, in the bytes that the server is sent, with the three parts that fill it most. A place above 50 MB counts as refused, as on the DataConnect server: it is not saved, the next sync starts from the one before, and the list stands under `refusedPlaces`.
 - **Memory** is the highest resident size, with the size before the first sync beside it. It includes the invented data and one digest for each stored record.
 - **`completeTooEarly`** is the first sync after which the host model shows every list as complete while records are missing. The model asks for less than the real server does (see its README).
 

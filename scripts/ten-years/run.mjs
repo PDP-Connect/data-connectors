@@ -40,7 +40,26 @@ const HOST_LIMIT_MS = 4 * 3_600_000;
 /** What one answer of a service is assumed to take. */
 const ANSWER_MS = 300;
 const HOUR = 3_600_000;
-const REAL_LIMIT_MS = 120_000;
+const REAL_LIMIT_MS = 600_000;
+/** The largest saved place that the DataConnect server takes, for each list. */
+const PLACE_LIMIT_BYTES = 50 * 1024 * 1024;
+const placeBytes = (stream, place) =>
+	Buffer.byteLength(JSON.stringify({ state: { [stream]: place } }));
+/** The parts of a place, the largest first. */
+const partsOf = (place) =>
+	place === null || typeof place !== "object"
+		? []
+		: Object.entries(place)
+				.map(([part, value]) => ({
+					part,
+					bytes: Buffer.byteLength(JSON.stringify(value) ?? ""),
+					entries:
+						value !== null && typeof value === "object"
+							? Object.keys(value).length
+							: 1,
+				}))
+				.sort((a, b) => b.bytes - a.bytes)
+				.slice(0, 3);
 
 if (values.all) await runAll();
 else await runOneConnector(positionals[0]);
@@ -176,6 +195,8 @@ async function runOneConnector(name) {
 		);
 	const syncs = [];
 	let positionBytes = 0;
+	let largestPlace = { stream: null, bytes: 0, refused: false, filledBy: [] };
+	const refusedPlaces = new Set();
 	const timeRangeFieldFor = consentTimeFieldResolver(name);
 	/** The host ends the sync: nothing more is answered, and collect() fails. */
 	const stopped = (collect) => async (ctx) => {
@@ -238,8 +259,19 @@ async function runOneConnector(name) {
 				rows.set(m.key, m.digest);
 			}
 		for (const m of run.messages) {
-			if (m.type === "STATE" && decision.positions.includes(m.stream))
-				kept.positions[m.stream] = m.cursor;
+			if (m.type === "STATE" && decision.positions.includes(m.stream)) {
+				const bytes = placeBytes(m.stream, m.cursor);
+				const refused = bytes > PLACE_LIMIT_BYTES;
+				if (refused) refusedPlaces.add(m.stream);
+				else kept.positions[m.stream] = m.cursor;
+				if (bytes > largestPlace.bytes)
+					largestPlace = {
+						stream: m.stream,
+						bytes,
+						refused,
+						filledBy: partsOf(m.cursor),
+					};
+			}
 			if (m.type === "DETAIL_GAP_RECOVERED") kept.gaps.delete(m.gap_id);
 			if (m.type === "DETAIL_GAP" && m.retryable !== false) {
 				const id = JSON.stringify([m.stream, m.record_key ?? null]);
@@ -381,6 +413,8 @@ async function runOneConnector(name) {
 			peakMb: Math.round(peak / 1048576),
 			baselineMb: Math.round(baseline / 1048576),
 			positionBytes,
+			largestPlace,
+			refusedPlaces: [...refusedPlaces],
 			overHostLimit: longest.lengthMs > HOST_LIMIT_MS,
 			standIns: [...standIns].sort(),
 		}),
@@ -409,7 +443,7 @@ async function runAll() {
 					values["stop-hours"],
 					...(values.scheduled ? ["--scheduled"] : []),
 				],
-				{ stdio: ["ignore", "pipe", "pipe"], timeout: 300_000 },
+				{ stdio: ["ignore", "pipe", "pipe"], timeout: 900_000 },
 			);
 			let out = "";
 			let error = "";
@@ -438,7 +472,7 @@ async function runAll() {
 	results.sort((a, b) => a.connector.localeCompare(b.connector));
 	if (values.json) return;
 	console.log(
-		"| Connector | History | Made / arrived | Syncs | Longest sync (h): requests, pauses, real | Memory MB (start) | Place, bytes | Sent again in the import | The next sync |",
+		"| Connector | History | Made / arrived | Syncs | Longest sync (h): requests, pauses, real | Memory MB (start) | Largest place, MB | Sent again in the import | The next sync |",
 	);
 	console.log("|---|---|---|---|---|---|---|---|---|");
 	for (const r of results) {
@@ -450,7 +484,7 @@ async function runAll() {
 		}
 		const { longest: l, next } = r;
 		console.log(
-			`| ${r.connector} | ${r.history} | ${r.made} / ${r.arrived} | ${r.syncs}${r.finished ? "" : " (not finished)"} | ${l.hours}: ${l.requests}, ${Math.round(l.pausedMs / 1000)} s, ${(l.realMs / 1000).toFixed(1)} s | ${r.peakMb} (${r.baselineMb}) | ${r.positionBytes} | ${r.resent} records, ${r.repeatedRequests} requests | ${next ? `${next.records} records, ${next.requests} requests` : "-"} |`,
+			`| ${r.connector} | ${r.history} | ${r.made} / ${r.arrived} | ${r.syncs}${r.finished ? "" : " (not finished)"} | ${l.hours}: ${l.requests}, ${Math.round(l.pausedMs / 1000)} s, ${(l.realMs / 1000).toFixed(1)} s | ${r.peakMb} (${r.baselineMb}) | ${(r.largestPlace.bytes / 1048576).toFixed(2)} (${r.largestPlace.stream})${r.refusedPlaces.length > 0 ? ", refused" : ""} | ${r.resent} records, ${r.repeatedRequests} requests | ${next ? `${next.records} records, ${next.requests} requests` : "-"} |`,
 		);
 	}
 }
