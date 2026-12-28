@@ -55,6 +55,9 @@ const server = {
 	chat: [] as Message[],
 	clock: 0,
 	failAfter: Number.POSITIVE_INFINITY,
+	gone: undefined as string | undefined,
+	goneStatus: 404,
+	notGiven: 0,
 	group: [] as Message[],
 	otherChats: {} as Record<string, Message[]>,
 	pages: { direct: 0, group: 0 },
@@ -108,6 +111,9 @@ function answer(url: URL): { body: unknown; status: number } {
 	}
 	const direct = url.pathname === "/v3/direct_messages";
 	const kind = direct ? "direct" : "group";
+	if (direct && url.searchParams.get("other_user_id") === server.gone) {
+		return { body: { error: "not found" }, status: server.goneStatus };
+	}
 	if (server.stop === "time" || server.stop === "killed") {
 		server.clock += 25 * 60 * 1000;
 	}
@@ -131,7 +137,7 @@ function answer(url: URL): { body: unknown; status: number } {
 	server.served[kind] += messages.length;
 	return ok(
 		direct
-			? { count: all.length, direct_messages: messages }
+			? { count: all.length + server.notGiven, direct_messages: messages }
 			: { count: all.length, messages },
 	);
 }
@@ -148,6 +154,9 @@ beforeEach(() => {
 	server.chat = [];
 	server.clock = realNow();
 	server.failAfter = Number.POSITIVE_INFINITY;
+	server.gone = undefined;
+	server.goneStatus = 404;
+	server.notGiven = 0;
 	server.group = messagesOf("g", 1);
 	server.otherChats = {};
 	server.pages = { direct: 0, group: 0 };
@@ -167,14 +176,18 @@ afterEach(() => {
 interface Run {
 	coverageStreams: string[];
 	ids: string[];
+	messages: EmittedMessage[];
 	said: string[];
 	state: State;
 }
 
-async function sync(state: State): Promise<Run> {
+async function sync(
+	state: State,
+	app: Partial<CollectContext> = {},
+	names = ["group_messages", "direct_chat_messages"],
+): Promise<Run> {
 	const harness = makeRecordingEmit(validateRecord);
 	const said: string[] = [];
-	const names = ["group_messages", "direct_chat_messages"];
 	const streams: StreamScope[] = names.map((name) => ({ name }));
 	const context: Partial<CollectContext> = {
 		credentials: { GROUPME_ACCESS_TOKEN: "test-access-token" },
@@ -195,6 +208,7 @@ async function sync(state: State): Promise<Run> {
 		requested: new Map(streams.map((s) => [s.name, s])),
 		scope: { streams },
 		state,
+		...app,
 	};
 	await collect(context as CollectContext, {
 		uploader: (() =>
@@ -221,6 +235,7 @@ async function sync(state: State): Promise<Run> {
 			.filter((m: EmittedMessage) => m.type === "DETAIL_COVERAGE")
 			.map((m: EmittedMessage) => String((m as { stream?: string }).stream)),
 		ids: harness.emitted.map((r) => String((r.data as RecordData).id)),
+		messages: harness.protocolMessages,
 		said,
 		state: next,
 	};
@@ -440,4 +455,161 @@ test("a chat that needs ninety minutes is still read whole in one sync", async (
 	const run = await sync({});
 	assert.ok(run.coverageStreams.includes("direct_chat_messages"));
 	assert.ok(!run.said.some((t) => t.includes("still to be read")));
+});
+
+const directIds = (run: Run) => run.ids.filter((id) => !id.startsWith("g-"));
+const owed = (run: Run) =>
+	(run.state.direct_chat_messages as { history_left?: unknown }).history_left;
+const skips = (run: Run) =>
+	run.messages
+		.filter((m) => m.type === "SKIP_RESULT")
+		.map((m) => {
+			const { reason, stream } = m as { reason: string; stream?: string };
+			return `${String(stream)} ${reason}`;
+		});
+const directCounts = (run: Run) =>
+	run.messages
+		.filter((m) => m.type === "DETAIL_COVERAGE")
+		.map((m) => m as { considered?: number; covered?: number; stream: string })
+		.filter((m) => m.stream === "direct_chat_messages")
+		.map(({ considered, covered }) => ({ considered, covered }));
+
+test("a chat that GroupMe no longer gives costs only its own messages", async () => {
+	const app = { collectionMode: "incremental" } as const;
+	server.chat = messagesOf("a", 2);
+	server.otherChats = { "user-3": messagesOf("b", 150) };
+	server.gone = "user-2";
+	const first = await sync({}, app);
+	assert.equal(directIds(first).length, 150, "the other chat is read whole");
+	assert.deepEqual(directCounts(first), [{ considered: 151, covered: 150 }]);
+	const { fingerprints, history_left } = first.state.direct_chat_messages as {
+		fingerprints: Record<string, string>;
+		history_left: Record<string, unknown>;
+	};
+	assert.equal(Object.keys(fingerprints).length, 150, "what was read is noted");
+	assert.deepEqual(history_left, { "user-2": {} }, "the missing chat is named");
+
+	const second = await sync(first.state, app);
+	assert.deepEqual(directIds(second), [], "nothing is sent twice");
+	assert.deepEqual(directCounts(second), [{ considered: 151, covered: 150 }]);
+
+	server.gone = undefined;
+	const back = await sync(second.state, app);
+	assert.deepEqual(directIds(back).sort(), ["a-1000", "a-1001"]);
+	assert.deepEqual(directCounts(back), [{ considered: 152, covered: 152 }]);
+	assert.ok(
+		!("history_left" in (back.state.direct_chat_messages as State)),
+		"nothing is owed any more",
+	);
+});
+
+test("a chat that is gone when nothing else was read does not fail the direct messages", async () => {
+	server.gone = "user-2";
+	const run = await sync({}, { collectionMode: "incremental" });
+	assert.deepEqual(directCounts(run), [{ considered: 1, covered: 0 }]);
+	assert.ok(run.state.direct_chat_messages);
+});
+
+test("a chat that is lost after its first page keeps that page and its place", async () => {
+	const app = { collectionMode: "incremental" } as const;
+	server.chat = messagesOf("d", 250);
+	server.unknownPlace = "d-1150";
+	const cut = await sync({}, app);
+	assert.equal(directIds(cut).length, 100);
+	assert.deepEqual(directCounts(cut), [{ considered: 101, covered: 100 }]);
+	assert.deepEqual(owed(cut), { "user-2": { before_id: "d-1150" } });
+	server.unknownPlace = undefined;
+	const next = await sync(cut.state, app);
+	assert.equal(new Set([...directIds(cut), ...directIds(next)]).size, 250);
+});
+
+test("an app that would drop the place, or replace the whole list, is told to ask again", async () => {
+	server.chat = messagesOf("a", 2);
+	server.otherChats = { "user-3": messagesOf("b", 3) };
+	server.gone = "user-2";
+	const told = async (app: Partial<CollectContext>) =>
+		(await sync({}, app)).messages
+			.filter((m) => m.type === "SKIP_RESULT")
+			.map((m) => {
+				const { reason, recovery_hint, stream } = m as {
+					reason: string;
+					recovery_hint?: unknown;
+					stream?: string;
+				};
+				return { reason, recovery_hint, stream };
+			});
+	const expected = [
+		{
+			reason: "groupme_chat_not_given_deferred",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+			stream: "direct_chat_messages",
+		},
+	];
+	assert.deepEqual(await told({}), expected);
+	assert.deepEqual(
+		await told({ collectionMode: "full_refresh", replacesLists: true }),
+		expected,
+	);
+});
+
+test("a half-read chat that is then gone keeps its place, beside one that is unfinished", async () => {
+	const app = { collectionMode: "incremental" } as const;
+	server.chat = messagesOf("d", 250);
+	server.otherChats = { "user-3": messagesOf("b", 150) };
+	server.unknownPlace = "d-1150";
+	const cut = await sync({}, app);
+	server.unknownPlace = undefined;
+	server.gone = "user-2";
+	const later = await sync(cut.state, app);
+	assert.deepEqual(directCounts(later), [{ considered: 151, covered: 150 }]);
+	assert.deepEqual(owed(later), { "user-2": { before_id: "d-1150" } });
+
+	// Now the other chat stops after one page as well.
+	server.stop = "network";
+	server.failAfter = server.pages.direct + 1;
+	const both = await sync(later.state, app);
+	assert.deepEqual(directCounts(both), [{ considered: 101, covered: 100 }]);
+	assert.deepEqual(owed(both), {
+		"user-2": { before_id: "d-1150" },
+		"user-3": { before_id: "b-1050" },
+	});
+	assert.ok(both.said.some((t) => t.startsWith("Direct messages of 1 chat are")));
+});
+
+test("messages that GroupMe counts but does not give are missing beside a gone chat", async () => {
+	server.otherChats = { "user-3": messagesOf("b", 3) };
+	server.gone = "user-2";
+	server.notGiven = 4;
+	const run = await sync({}, { collectionMode: "incremental" });
+	assert.deepEqual(directCounts(run), [{ considered: 8, covered: 3 }]);
+});
+
+test("another refusal than 404 still fails the direct messages", async () => {
+	server.otherChats = { "user-3": messagesOf("b", 3) };
+	server.gone = "user-2";
+	server.goneStatus = 422;
+	const run = await sync({}, { collectionMode: "incremental" });
+	assert.deepEqual(skips(run), [
+		"direct_chat_messages stream_collection_failed",
+	]);
+	assert.equal(run.state.direct_chat_messages, undefined);
+});
+
+test("an app that replaces its lists keeps messages and files of a chat it could not read", async () => {
+	const app = { collectionMode: "full_refresh", replacesLists: true } as const;
+	const all = ["group_messages", "direct_chat_messages", "attachments"];
+	const notices = [
+		"direct_chat_messages groupme_chat_not_given_deferred",
+		"attachments groupme_chat_not_given_deferred",
+	];
+	server.chat = messagesOf("a", 2);
+	server.otherChats = { "user-3": messagesOf("b", 3) };
+	assert.deepEqual(skips(await sync({}, app, all)), []);
+	server.gone = "user-2";
+	assert.deepEqual(skips(await sync({}, app, all)), notices);
+	// The same for a chat whose page only failed this time.
+	server.gone = undefined;
+	server.stop = "network";
+	server.failAfter = server.pages.direct + 1;
+	assert.deepEqual(skips(await sync({}, app, all)), notices);
 });

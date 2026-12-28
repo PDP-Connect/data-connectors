@@ -89,6 +89,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { groupmePacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import {
@@ -1914,6 +1915,11 @@ function isTransientPageFailure(error: unknown): boolean {
 	);
 }
 
+/** GroupMe no longer knows this one chat: it was deleted, or its person is gone. */
+function isGoneChat(error: unknown): boolean {
+	return error instanceof GroupMeHttpError && error.status === 404;
+}
+
 /**
  * Forward-resumes one group's message walk from a durable `after_id` cursor
  * using GroupMe's documented forward-continuation pagination — see
@@ -2695,7 +2701,7 @@ async function collectDirectChatMessagesForChat(
 		try {
 			newest = await fetchPage(undefined);
 		} catch (error) {
-			if (isAuthFailure(error) || !isTransientPageFailure(error)) {
+			if (!isGoneChat(error) && !isTransientPageFailure(error)) {
 				throw error;
 			}
 			return stopped(error);
@@ -2736,7 +2742,7 @@ async function collectDirectChatMessagesForChat(
 				beforeId = undefined;
 				continue;
 			}
-			if (isAuthFailure(error) || !isTransientPageFailure(error)) {
+			if (!isGoneChat(error) && !isTransientPageFailure(error)) {
 				throw error;
 			}
 			// A page that fails stops this chat here, like a page of older
@@ -2823,6 +2829,9 @@ interface DirectChatMessagesOutcome extends CollectionOutcome {
 	nextChatId?: string;
 	/** Chats still to be read when this sync stopped. */
 	unfinishedChatCount?: number;
+	/** Chats that GroupMe answered with 404. `historyLeft` names them, and each
+	 *  sync asks again as long as GroupMe lists them. */
+	goneChatCount?: number;
 	/** Chats this sync went on with from a saved place, so it made no
 	 *  whole-chat coverage claim even where it finished them. */
 	resumedChatCount?: number;
@@ -2853,6 +2862,7 @@ export async function collectDirectChatMessages(
 	let unaccounted = 0;
 	const historyLeft: Record<string, HistoryLeft> = { ...options.priorLeft };
 	let unfinishedChatCount = 0;
+	let goneChatCount = 0;
 	let resumedChatCount = 0;
 	let nextChatId: string | undefined;
 	const stopAt = options.stopAt ?? Number.POSITIVE_INFINITY;
@@ -2909,9 +2919,11 @@ export async function collectDirectChatMessages(
 				considered += chatResult.totalSeen;
 				if (chatResult.left !== undefined) {
 					historyLeft[chatId] = chatResult.left;
-					unfinishedChatCount += 1;
+					const gone = isGoneChat(chatResult.error);
+					if (gone) goneChatCount += 1;
+					else unfinishedChatCount += 1;
 					if (chatResult.error !== undefined) {
-						firstError ??= chatResult.error;
+						if (!gone) firstError ??= chatResult.error;
 						connectorDiagnostic("groupme", "direct_chat_stopped", {
 							chat_id: chatId,
 							error:
@@ -2945,6 +2957,7 @@ export async function collectDirectChatMessages(
 		...outcome,
 		...(Object.keys(historyLeft).length > 0 ? { historyLeft } : {}),
 		...(unfinishedChatCount > 0 ? { unfinishedChatCount } : {}),
+		...(goneChatCount > 0 ? { goneChatCount } : {}),
 		...(nextChatId === undefined ? {} : { nextChatId }),
 		...(resumedChatCount > 0 ? { resumedChatCount } : {}),
 		...(unprovenBoundary
@@ -3772,6 +3785,7 @@ export async function collect(
 		progress,
 		reportStreamFailure,
 		collectionMode,
+		replacesLists,
 		detailGaps,
 	}: CollectContext,
 	testDependencies: { uploader?: BlobUploader } = {},
@@ -3978,6 +3992,27 @@ export async function collect(
 		}
 	}
 
+	// Chats that this sync names as missing. An app that replaces its lists would
+	// also drop what it has of a chat that is only unfinished.
+	const missingChats =
+		(directChatMessagesOutcome?.goneChatCount ?? 0) +
+		(replacesLists ? (directChatMessagesOutcome?.unfinishedChatCount ?? 0) : 0);
+	const missingChatsNotice = (
+		stream: "attachments" | "direct_chat_messages",
+		covered: number,
+		unaccounted = 0,
+	) =>
+		notedMissing({
+			ctx: { collectionMode, replacesLists },
+			stream,
+			reason: "groupme_chat_not_given_deferred",
+			message: `GroupMe did not give the direct messages of ${countOf(missingChats, "chat")}. A later sync asks again.`,
+			// What such a chat holds is not known, so each counts as one.
+			considered: covered + unaccounted + missingChats,
+			covered,
+			notedInState: true,
+		});
+
 	// Each stream owns its own top-level STATE key (`state.<stream>`) — the
 	// only shape that survives the runtime's per-stream last-wins STATE
 	// projection (see the `collect` doc comment above). A stream's own
@@ -4071,7 +4106,15 @@ export async function collect(
 					: { next_chat_id: directChatMessagesOutcome.nextChatId }),
 			},
 		});
-		if (
+		if (missingChats > 0) {
+			for (const message of missingChatsNotice(
+				"direct_chat_messages",
+				directChatMessagesOutcome.considered,
+				directChatMessagesOutcome.unaccounted,
+			)) {
+				await emit(message);
+			}
+		} else if (
 			(directChatMessagesOutcome.unfinishedChatCount ?? 0) > 0 ||
 			(directChatMessagesOutcome.resumedChatCount ?? 0) > 0
 		) {
@@ -4127,6 +4170,16 @@ export async function collect(
 				parentOutcomes,
 				emit,
 			);
+		}
+		if (
+			replacesLists &&
+			missingChats > 0 &&
+			directChatMessagesOutcome?.failed === false
+		) {
+			// The files of those chats were not read either, so keep the saved ones.
+			for (const message of missingChatsNotice("attachments", 0)) {
+				await emit(message);
+			}
 		}
 		// A failed parent already emitted its own stream_collection_failed result
 		// in runCollectionPass. Do not also fail the shared attachments stream:
