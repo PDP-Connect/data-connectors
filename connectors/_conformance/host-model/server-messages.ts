@@ -24,13 +24,27 @@ import {
 	validateStreamEvidenceMessage,
 } from "./data-connect/message-rules.ts";
 
-/** Kinds of data that a person switched off. A modelled sync asks for all. */
-const NOTHING_LEFT_OUT: ReadonlySet<string> = new Set();
-
 interface Declared {
 	name: string;
 	parent_streams?: string[] | null;
 	state_stream?: string | null;
+}
+
+/**
+ * Whether the server stores nothing of a message: it is about a kind of data
+ * that the person left out. A position is saved all the same, because a
+ * connector may keep the place of a kept kind there.
+ */
+export function isDropped(
+	message: EmittedMessage,
+	leftOut: ReadonlySet<string> = new Set(),
+): boolean {
+	return (
+		message.type !== "STATE" &&
+		"stream" in message &&
+		typeof message.stream === "string" &&
+		leftOut.has(message.stream)
+	);
 }
 
 /** Checks the messages of one sync, each in its turn. */
@@ -39,12 +53,19 @@ export class ServerMessages {
 		string,
 		StreamEvidenceOutcomes & { considered: number }
 	>();
+	/** Kinds of data that the person left out. */
+	private readonly leftOut: ReadonlySet<string>;
 	private readonly parents: Map<string, Set<string>>;
 	private readonly reported = new Set<string>();
 	private readonly requested: ScopeByStream;
 	private readonly stateStreams: Map<string, string>;
 
-	constructor(manifest: readonly Declared[], requested: Iterable<string>) {
+	constructor(
+		manifest: readonly Declared[],
+		requested: Iterable<string>,
+		leftOut: ReadonlySet<string> = new Set(),
+	) {
+		this.leftOut = leftOut;
 		this.requested = new Map([...requested].map((name) => [name, { name }]));
 		this.parents = new Map(
 			manifest.flatMap(({ name, parent_streams: parents }) =>
@@ -60,6 +81,8 @@ export class ServerMessages {
 
 	/** Throws when the server would refuse this message. */
 	check(sent: EmittedMessage): void {
+		// Dropped unread (`handleMsg`).
+		if (isDropped(sent, this.leftOut)) return;
 		try {
 			this.validate({ ...sent });
 		} catch (error) {
@@ -80,7 +103,7 @@ export class ServerMessages {
 					);
 				return;
 			case "STATE":
-				validateStateMessage(message, this.requested, NOTHING_LEFT_OUT);
+				validateStateMessage(message, this.requested, this.leftOut);
 				return;
 			case "PROGRESS":
 				validateProgressMessage(message, this.requested);
@@ -101,7 +124,7 @@ export class ServerMessages {
 				validateDetailCoverageMessage(
 					message,
 					this.requested,
-					NOTHING_LEFT_OUT,
+					this.leftOut,
 					this.stateStreams,
 					this.parents,
 				);

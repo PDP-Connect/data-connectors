@@ -26,7 +26,7 @@ import {
 	RETRYABLE_DETAIL_GAP_REASONS,
 } from "./data-connect/gap-reasons.ts";
 import { CollectionOutcome } from "./phone-outcome.mjs";
-import { ServerMessages } from "./server-messages.ts";
+import { isDropped, ServerMessages } from "./server-messages.ts";
 
 type Message<T extends EmittedMessage["type"]> = Extract<
 	EmittedMessage,
@@ -50,6 +50,8 @@ export interface SyncRun {
 	fullRefresh: boolean;
 	/** Gaps the host remembered from earlier syncs and handed to this one. */
 	knownGaps: readonly DurableGapEvidence[];
+	/** Kinds of data the person left out. Only the server is told so. */
+	leftOut?: ReadonlySet<string>;
 	manifest: readonly StreamFacts[];
 	requested: ReadonlyMap<string, StreamScope>;
 	withheldAtOrAfterUntil: ReadonlySet<string>;
@@ -131,9 +133,17 @@ const desktopTakesGap = (gap: Loose): boolean =>
  * the part around it: which notices count as an omission
  * (`handleSkipResultMessage`) and which ends may commit (`handleDoneClose`).
  */
-function decideServer(run: SyncRun): Kept {
-	const server = new ServerMessages(run.manifest, run.requested.keys());
-	for (const message of run.messages) server.check(message);
+function decideServer(sent: SyncRun): Kept {
+	const server = new ServerMessages(
+		sent.manifest,
+		sent.requested.keys(),
+		sent.leftOut,
+	);
+	for (const message of sent.messages) server.check(message);
+	const run = {
+		...sent,
+		messages: sent.messages.filter((m) => !isDropped(m, sent.leftOut)),
+	};
 	const skips = ofType(run, "SKIP_RESULT");
 	const omissions: ReportedOmission[] = [];
 	for (const skip of skips) {

@@ -9092,8 +9092,22 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "collect(): the test compares the order of every message with the real runtime's.",
 		},
 		{
+			path: "connectors/_conformance/host-model/left-out.test.ts",
+			line: 32,
+			column: 4,
+			category: "ordered_protocol_emission",
+			note: "ownPlaces(): rows go out before the position that covers them.",
+		},
+		{
+			path: "connectors/_conformance/host-model/left-out.test.ts",
+			line: 164,
+			column: 29,
+			category: "ordered_protocol_emission",
+			note: "onePlace(): rows go out before the position that covers them.",
+		},
+		{
 			path: "connectors/_conformance/host-model/run-syncs.ts",
-			line: 428,
+			line: 453,
 			column: 15,
 			category: "shared_mutable_accumulator",
 			note: "runSyncs(): each sync starts from what the host kept of the one before.",
