@@ -263,6 +263,37 @@ test("messages alone, then attachments too", async (t) => {
 	assertWithMain(world);
 });
 
+for (const early of ["attachments", "messages"])
+	test(`${early} alone, then both, sends each shared item once, with the main transcript`, async (t) => {
+		const world = await makeWorld(t);
+		await writeFile(world.main, text(MAIN));
+		await writeFile(world.sub, text(SUB));
+		await world.sync({ streams: ["sessions", early] });
+		// New lines keep the place moving while the other list is owed.
+		await appendFile(world.sub, text([said(12, { isSidechain: true })]));
+		const sent = await world.sync();
+		assert.equal(new Set(sent).size, sent.length);
+		assertWithMain(world, 3, 2);
+		assert.deepEqual(await world.sync(), []);
+	});
+
+test("a shared message typed while Claude works, sent late, stays with the main transcript", async (t) => {
+	const world = await makeWorld(t);
+	const typed = attached(5);
+	typed.attachment = { prompt: "stop", type: "queued_command" };
+	await writeFile(world.main, text([...MAIN, typed]));
+	await writeFile(world.sub, text([...SHARED, typed, said(11, { isSidechain: true })]));
+	await world.sync();
+	// As 0.3.46 saved it, which did not send that message.
+	const saved = world.state.messages as { local_jsonl_cursor_version: number };
+	saved.local_jsonl_cursor_version = 3;
+	const key = `messages/${uuid(5)}`;
+	world.rows.delete(key);
+	assert.deepEqual(await world.sync(), [key]);
+	assert.equal(world.rows.get(key)?.subagent_session_id, null);
+	assert.deepEqual(await world.sync(), []);
+});
+
 test("a grown main transcript and a grown sub-agent: only the added lines are read", async (t) => {
 	const world = await makeWorld(t);
 	await writeFile(world.main, text(MAIN));

@@ -2484,7 +2484,8 @@ function subagentSessionIdOf(source: ClaudeJsonlSource): string | null {
 
 /**
  * A sub-agent can start with messages of its main transcript. They stay there,
- * so the first read of a sub-agent leaves them out. Later lines are its own.
+ * so the first read of a sub-agent leaves them out, and so does a read that
+ * sends what an earlier run left owed. Later lines are its own.
  */
 export function mainTranscripts(
 	sources: readonly ClaudeJsonlSource[],
@@ -2517,12 +2518,12 @@ export function mainTranscripts(
 	};
 	return async <T>(
 		{ mainPath, path, projectDir }: ClaudeJsonlSource,
-		isFirstRead: boolean,
+		isFirstSend: boolean,
 		scan: (isElsewhere: LineEmitDeps["isElsewhere"]) => Promise<T>,
 	): Promise<T> => {
 		if (folder !== projectDir) known.clear();
 		folder = projectDir;
-		if (!isFirstRead) return scan(undefined);
+		if (!isFirstSend) return scan(undefined);
 		if (mainPath) {
 			if (paths.has(mainPath) && !known.has(mainPath))
 				known.set(mainPath, await readIds(mainPath));
@@ -4597,7 +4598,7 @@ if (isMainModule(import.meta.url)) {
 					if (requested.has("messages") || requested.has("attachments")) {
 						/** Records of lines read before are due: the file is read again. */
 						const owesRecords = (cursor: ClaudeChildFileCursorV1): boolean =>
-							cursor.unemitted_streams?.some((stream) =>
+							(cursor.unemitted_streams ?? []).some((stream) =>
 								requested.has(stream),
 							) ||
 							(cursor.typed_messages_owed === true &&
@@ -4630,6 +4631,10 @@ if (isMainModule(import.meta.url)) {
 								}
 								continue;
 							}
+							// The lines sent late can be those of its main transcript too.
+							const isFirstSend =
+								!prior ||
+								(source.mainPath !== undefined && owesRecords(prior));
 							const candidateLegacyBaseline =
 								messageUsesLegacyJsonlMtimes &&
 								messageLegacyJsonlMtimes.has(source.path);
@@ -4637,7 +4642,7 @@ if (isMainModule(import.meta.url)) {
 								source.path,
 								childSourceGaps,
 								() =>
-									withMain(source, !prior, (isElsewhere) =>
+									withMain(source, isFirstSend, (isElsewhere) =>
 										scanChildSource({
 											captureContext,
 											captureLedger,
