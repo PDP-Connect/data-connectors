@@ -54,6 +54,14 @@ export const BOUNDED_READ_EXCEPTIONS: readonly BoundedReadException[] = [
 			"Reads each ICS calendar file as a per-artifact input. Keep reviewed until a large-calendar fixture proves risk.",
 	},
 	{
+		connector: "ical",
+		file: "index.ts",
+		pattern: "all",
+		lineIncludes: "await Promise.all(",
+		reason:
+			"Promise.all, not a database .all(): fetches a few calendar subscriptions at a time; it opens no file.",
+	},
+	{
 		connector: "slack",
 		file: "index.ts",
 		pattern: "all",
