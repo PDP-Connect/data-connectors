@@ -1019,6 +1019,19 @@ async function emitProvenList(
 	stream: string,
 	records: readonly RecordData[],
 ): Promise<void> {
+	if (await emitCheckedRecords(args, stream, records)) {
+		await args.emit(buildFullScanCoverageMessage(stream, records.length));
+		await checkpoint(args.emit, stream, args.observedAt);
+	}
+}
+
+/** Emit the records, or fail the stream and answer false when one of them
+ *  could not be stored. */
+async function emitCheckedRecords(
+	args: CollectInstinctArgs,
+	stream: string,
+	records: readonly RecordData[],
+): Promise<boolean> {
 	const problems =
 		schemaProblems(stream, records) ?? duplicateKeys(stream, records);
 	if (problems !== null) {
@@ -1027,13 +1040,12 @@ async function emitProvenList(
 			[stream],
 			new StreamIncomplete(problems, false, "retry_on_connector_upgrade"),
 		);
-		return;
+		return false;
 	}
 	for (const record of records) {
 		await args.emitRecord(stream, record);
 	}
-	await args.emit(buildFullScanCoverageMessage(stream, records.length));
-	await checkpoint(args.emit, stream, args.observedAt);
+	return true;
 }
 
 interface ProfileRead {
@@ -1311,11 +1323,12 @@ const TRUSTED_LISTS: readonly TrustedList[] = [
  * since its cursor goes back to null); its items and cursor are ignored from
  * then on, which keeps a short list from restarting while a longer one is
  * still paging. Sent requests have no cursor at all: the first page's are
- * kept, and a full page of them cannot be proven to be all of them.
+ * kept, and a full page of them cannot be proven to be all of them. `sentFull`
+ * is then their number, else 0.
  */
 async function readTrustedPeople(
 	args: CollectInstinctArgs,
-): Promise<RecordData[]> {
+): Promise<{ people: RecordData[]; sentFull: number }> {
 	const cursors: Record<TrustedList, string | null> = {
 		blocked: null,
 		contacts: null,
@@ -1325,6 +1338,7 @@ async function readTrustedPeople(
 	const seenCursors = new Set<string>();
 	const records = new Map<string, RecordData>();
 
+	let sentFull = 0;
 	let stalledPages = 0;
 	for (let page = 0; mayReadOn(page, stalledPages); page += 1) {
 		const readBefore = records.size;
@@ -1358,11 +1372,7 @@ async function readTrustedPeople(
 			);
 		}
 		if (sent.length >= TRUSTED_PAGE_SIZE) {
-			throw new StreamIncomplete(
-				`Instinct returned a full page of ${String(TRUSTED_PAGE_SIZE)} sent trust requests and offers no way to read past it, so the list may be longer than what was read.`,
-				false,
-				"not_retriable",
-			);
+			sentFull = sent.length;
 		}
 		const open: NonNullable<TrustedNetworkResponse["data"]> = {
 			...data,
@@ -1411,7 +1421,7 @@ async function readTrustedPeople(
 			cursors[list] = next;
 		}
 		if (ended.size === TRUSTED_LISTS.length) {
-			return [...records.values()];
+			return { people: [...records.values()], sentFull };
 		}
 	}
 	throw new StreamIncomplete(
@@ -1424,8 +1434,25 @@ async function collectTrustedPeople(args: CollectInstinctArgs): Promise<void> {
 	const read = await readOrFail(args, ["trusted_people"], () =>
 		readTrustedPeople(args),
 	);
-	if (read !== null) {
-		await emitProvenList(args, "trusted_people", read.value);
+	if (read === null) {
+		return;
+	}
+	const { people, sentFull } = read.value;
+	if (sentFull === 0) {
+		await emitProvenList(args, "trusted_people", people);
+		return;
+	}
+	// The other three lists were read to their end, so they arrive. The stream as
+	// a whole is not proven: no coverage and no position, or a host would take
+	// what is missing here for removed.
+	if (await emitCheckedRecords(args, "trusted_people", people)) {
+		await args.emit({
+			message: `Instinct showed ${String(sentFull)} sent trust requests and no way to read past them, so there may be more.`,
+			reason: INSTINCT_STREAM_INCOMPLETE,
+			recovery_hint: { action: "not_retriable", retryable: false },
+			stream: "trusted_people",
+			type: "SKIP_RESULT",
+		});
 	}
 }
 

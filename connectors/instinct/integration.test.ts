@@ -1115,29 +1115,6 @@ test("a trust list that ends early does not restart while another keeps paging",
 	assert.deepEqual(stateStreams(harness), ["trusted_people"]);
 });
 
-test("a full page of sent trust requests cannot be proven complete", async () => {
-	const sent = Array.from({ length: 20 }, (_, index) => ({
-		createdAt: 1_789_068_400,
-		expiresAt: 1_789_154_800,
-		id: `sent-${String(index)}`,
-		phoneNumber: "+15550105555",
-	}));
-	const { failures, harness } = await runCollect(new Set(["trusted_people"]), {
-		InstinctTrustedNetwork: trustedRouter({
-			contacts: { start: { cursor: null, items: [] } },
-			requests: { start: { cursor: null, items: [] } },
-			sent,
-		}),
-	});
-	assert.deepEqual(
-		failures.map((failure) => failure.stream),
-		["trusted_people"],
-	);
-	assert.equal(failures[0]?.retryable, false);
-	assert.deepEqual(stateStreams(harness), []);
-	assert.equal(harness.emitted.length, 0);
-});
-
 test("a trust-list cursor that comes back again fails the stream instead of the run", async () => {
 	const { failures, harness } = await runCollect(new Set(["trusted_people"]), {
 		InstinctTrustedNetwork: trustedRouter({
