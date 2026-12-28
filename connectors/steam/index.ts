@@ -165,6 +165,21 @@ function requireSteamResponse(value: unknown): Record<string, unknown> {
 	return requireSteamObject(envelope.response, "response");
 }
 
+/** What a person is told about a list Steam refuses. It stays until they act. */
+const REFUSED_NOTICE = {
+	message:
+		"Steam refused this request, so check the API key and that your game details are public.",
+	recovery_hint: { action: "manual_action_required", retryable: false },
+} as const;
+
+/**
+ * Steam answers with neither a list nor a count when game details are private.
+ * Only the person can change that, so it is a refusal, not a damaged answer.
+ */
+function isPrivateAnswer(games: unknown, count: unknown): boolean {
+	return games === undefined && count === undefined;
+}
+
 /**
  * Bind a Steam-declared inventory total to the coverage denominator.
  *
@@ -671,10 +686,14 @@ async function collectOwnedGames(
 		{ stream: "owned_games" },
 	);
 	const response = requireSteamResponse(gamesRes);
+	if (isPrivateAnswer(response.games, response.game_count)) {
+		throw new Error(
+			"steam_forbidden_auth_or_visibility: Steam sent no games list and no count",
+		);
+	}
 	// An account that owns nothing gets `{"response":{"game_count":0}}` with no
 	// `games` key (observed 2026-12-01 on a fresh canary account). That is a
-	// well-formed empty inventory. An absent list with any other count, or with
-	// no count at all (Steam's answer when game details are private), is still
+	// well-formed empty inventory. An absent list with any other count is
 	// malformed and throws.
 	const games =
 		response.games === undefined && response.game_count === 0
@@ -747,6 +766,15 @@ async function collectRecentlyPlayed(
 		{ stream: "recently_played_games" },
 	);
 	const response = requireSteamResponse(recentRes);
+	if (isPrivateAnswer(response.games, response.total_count)) {
+		await deps.emit({
+			type: "SKIP_RESULT",
+			stream: "recently_played_games",
+			reason: "steam_forbidden_auth_or_visibility",
+			...REFUSED_NOTICE,
+		});
+		return;
+	}
 	// A missing games list proves an empty window only when Steam reported zero.
 	if (response.games === undefined && response.total_count !== 0) {
 		await deps.emit({
@@ -1126,12 +1154,12 @@ export async function steamCollect({
 			type: "SKIP_RESULT",
 			stream,
 			reason,
-			message: refused
-				? "Steam refused this request, so check the API key and that your game details are public."
-				: "Steam did not give this data, so it was not read. The next sync tries again.",
-			recovery_hint: refused
-				? { action: "manual_action_required", retryable: false }
-				: { action: "retry_by_runtime", retryable: true },
+			...(refused
+				? REFUSED_NOTICE
+				: {
+						message: "Steam did not give this data, so it was not read. The next sync tries again.",
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					}),
 		});
 	}
 }
