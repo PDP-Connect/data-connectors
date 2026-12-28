@@ -128,7 +128,9 @@ const OFFSET = /^[+-]\d{2}:\d{2}$/;
 
 /** The owner's UTC offset as Polar holds it (`+02:00`); anything else is null. */
 export function utcOffset(json: unknown): string | null {
-	const parsed = currentUserResponse.safeParse(json);
+	const parsed = currentUserResponse
+		.pick({ localizationInfo: true })
+		.safeParse(json);
 	const zone = parsed.success ? parsed.data.localizationInfo?.timeZone : null;
 	if (typeof zone !== "string" || !OFFSET.test(zone)) return null;
 	const hours = Number(zone.slice(1, 3));

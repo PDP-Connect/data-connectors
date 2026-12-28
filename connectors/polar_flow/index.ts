@@ -406,7 +406,7 @@ const PROBE: PolarRequest = { url: PROBE_PATH, method: "GET" };
 /**
  * A signed-in answer: 200 JSON from the profile API. A 401 or the landing page is not. Whether the
  * profile holds a usable user id is collection's question: a changed profile shape then fails the
- * run as unreadable instead of sending a signed-in owner to a sign-in that can never pass.
+ * streams that need the id as unreadable instead of sending a signed-in owner to a sign-in that can never pass.
  */
 function isLive(r: PageFetch): boolean {
 	if (r.kind !== "response" || r.status !== 200 || !/json/i.test(r.contentType))
@@ -1742,11 +1742,9 @@ export async function collectPolarFlow(
 	if (streams.length === 0) return;
 	const me = await fetchJson(ctx.page, PROBE, p, { read: readOnOrigin });
 	const user = me.ok ? userId(me.json) : null;
-	let stop: Failure | null = me.ok
-		? user === null
-			? unreadableAnswer()
-			: null
-		: me;
+	let stop: Failure | null = me.ok ? null : me;
+	// Only the profile and the training history need the user id.
+	const noUser = me.ok && user === null ? unreadableAnswer() : null;
 	const today = localDay(now, me.ok ? utcOffset(me.json) : null);
 	const issues = Object.fromEntries(
 		STREAMS.map((stream) => [stream, new Set<string>()]),
@@ -1769,7 +1767,11 @@ export async function collectPolarFlow(
 	};
 	for (const stream of streams) {
 		const start = (owed: OwedSpan[] = []): Walk => ({
-			failure: stop,
+			failure:
+				stop ??
+				(stream === "profile" || stream === "training_sessions"
+					? noUser
+					: null),
 			deferred: false,
 			progressed: 0,
 			refusal: null,
@@ -1780,7 +1782,7 @@ export async function collectPolarFlow(
 		});
 		if (stream === "profile") {
 			const walk = start();
-			if (!stop && me.ok) {
+			if (!walk.failure && me.ok) {
 				const undelivered = await deliver(
 					ctx,
 					"profile",
@@ -1819,7 +1821,7 @@ export async function collectPolarFlow(
 			PLANS[stream],
 		);
 		const walk = start(cursor.owed);
-		if (!stop) await walkStream(run, stream, cursor, segments, walk);
+		if (!walk.failure) await walkStream(run, stream, cursor, segments, walk);
 		let saved = cursor;
 		if (stream === "training_sessions") {
 			await reportHeartRate(run);

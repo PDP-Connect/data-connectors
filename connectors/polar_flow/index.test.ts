@@ -2267,7 +2267,7 @@ test("a profile answer in an unknown shape is a live session that collection rep
 				: undefined,
 	});
 	assert.equal(await probeSession(pageOn(s)), true);
-	const { ctx, out } = context(s, ["profile", "sleep"]);
+	const { ctx, out } = context(s, ["profile", "training_sessions"]);
 	await collectPolarFlow(ctx, { sleep: instant }, NOW);
 	const skips = skipsOf(out);
 	assert.deepEqual(
@@ -2295,4 +2295,67 @@ test("the runtime context type stays structurally compatible", () => {
 	const typed: (ctx: BrowserCollectContext) => Promise<void> = (ctx) =>
 		collectPolarFlow(ctx);
 	assert.equal(typeof typed, "function");
+});
+
+test("a profile without a user id stops only the streams that need the id", async () => {
+	const profile = fixtureData().user as {
+		user: Record<string, unknown>;
+		localizationInfo: Record<string, unknown>;
+	};
+	const { id: _id, ...user } = profile.user;
+	const noId = (info: Record<string, unknown> | null) =>
+		site({
+			override: (url) =>
+				url === "/api/account/users/current/user"
+					? new Response(
+							JSON.stringify({ ...profile, user, localizationInfo: info }),
+							{ headers: { "content-type": "application/json" } },
+						)
+					: undefined,
+		});
+	const whole = context(site(), ALL);
+	await collectPolarFlow(whole.ctx, { sleep: instant }, NOW);
+	const held = { training_sessions: stateOf(whole.out, "training_sessions") };
+
+	const s = noId(profile.localizationInfo);
+	const { ctx, out } = context(s, ALL, held);
+	await collectPolarFlow(ctx, { sleep: instant }, NOW);
+	for (const stream of ["sleep", "daily_activity", "nightly_recharge"]) {
+		assert.ok(recordsOf(out, stream).length > 0, stream);
+		assert.deepEqual(recordsOf(out, stream), recordsOf(whole.out, stream));
+	}
+	// The others only defer older history, as they do on any first sync.
+	assert.deepEqual(
+		skipsOf(out)
+			.filter((skip) => skip.reason !== "polar_flow_history_deferred")
+			.map((skip) => [skip.stream, skip.reason]),
+		[
+			["profile", "source_unreadable"],
+			["training_sessions", "source_unreadable"],
+		],
+	);
+	assert.equal(recordsOf(out, "profile").length, 0);
+	assert.equal(recordsOf(out, "training_sessions").length, 0);
+	assert.deepEqual(
+		stateOf(out, "training_sessions", held.training_sessions),
+		held.training_sessions,
+	);
+	assert.ok(
+		!s.fetches.some((f) => f.url === "/api/training/history"),
+		"training history asked without a user id",
+	);
+
+	// 22:30 UTC on 5 November is already 6 November at +02:00.
+	const late = new Date("2026-11-05T22:30:00.000Z");
+	const lastDay = async (info: Record<string, unknown> | null) => {
+		const s = noId(info);
+		await collectPolarFlow(context(s, ["sleep"]).ctx, { sleep: instant }, late);
+		return s.fetches
+			.map((f) => new URL(f.url, FLOW).searchParams.get("to"))
+			.filter((to) => to !== null)
+			.sort()
+			.at(-1);
+	};
+	assert.equal(await lastDay(profile.localizationInfo), "2026-11-06");
+	assert.equal(await lastDay(null), "2026-11-05");
 });
