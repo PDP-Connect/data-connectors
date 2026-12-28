@@ -8,6 +8,7 @@ import {
 	openLocalJsonl,
 	statStoredJsonl,
 } from "./local-jsonl-file.ts";
+import { LocalJsonlFramer } from "./local-jsonl-framing.ts";
 
 const READ_CHUNK_BYTES = 64 * 1024;
 const SHA256_HEX_RE = /^[a-f0-9]{64}$/;
@@ -392,7 +393,7 @@ export async function scanLocalJsonl({
 		}
 		let position = startOffset;
 		let committed = startOffset;
-		let pending = Buffer.alloc(0);
+		const framer = new LocalJsonlFramer();
 		let linesDelivered = 0;
 		while (position < snapshot.size) {
 			const buffer = Buffer.allocUnsafe(
@@ -407,24 +408,24 @@ export async function scanLocalJsonl({
 				);
 			}
 			position += bytesRead;
-			pending =
-				pending.length === 0 ? buffer : Buffer.concat([pending, buffer]);
-			let lineEnd = pending.indexOf(0x0a);
-			while (lineEnd !== -1) {
+			for (const line of framer.push(buffer)) {
 				// Hash the bytes before invoking the callback: this is the exact
 				// committed prefix the callback observed, including the LF boundary.
-				deliveredPrefix.update(pending.subarray(0, lineEnd + 1));
-				await onLine(pending.subarray(0, lineEnd), committed, lineCount + 1);
+				deliveredPrefix.update(line);
+				await onLine(
+					line.subarray(0, line.length - 1),
+					committed,
+					lineCount + 1,
+				);
 				lineCount += 1;
 				linesDelivered += 1;
-				committed += lineEnd + 1;
-				pending = pending.subarray(lineEnd + 1);
-				lineEnd = pending.indexOf(0x0a);
+				committed += line.length;
 			}
 		}
 
-		if (pending.length > 0 && onIncompleteLine) {
-			await onIncompleteLine(pending, committed, lineCount + 1);
+		const incomplete = onIncompleteLine ? framer.incomplete() : undefined;
+		if (incomplete && onIncompleteLine) {
+			await onIncompleteLine(incomplete, committed, lineCount + 1);
 		}
 
 		const committedPrefix = deliveredPrefix.digest("hex");
