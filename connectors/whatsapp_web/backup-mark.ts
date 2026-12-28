@@ -39,6 +39,8 @@ export interface MediaMark {
 	/** The stored files, and those named without their content: see `FileSet`. */
 	stored: string;
 	named: string;
+	/** The files the server refused, the longest-waiting first. */
+	refused: string;
 }
 
 export function parseMediaMark(cursor: unknown): MediaMark | null {
@@ -49,6 +51,7 @@ export function parseMediaMark(cursor: unknown): MediaMark | null {
 		taken: typeof mark.taken === "string" ? mark.taken : null,
 		stored: mark.stored,
 		named: mark.named,
+		refused: typeof mark.refused === "string" ? mark.refused : "",
 	};
 }
 

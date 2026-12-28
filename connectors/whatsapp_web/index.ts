@@ -66,7 +66,10 @@ import {
 	moreToCome,
 	placeMoved,
 } from "../../packages/polyfill-connectors/src/more-to-come.ts";
-import { parseIsoInstant } from "../../packages/polyfill-connectors/src/time-range.ts";
+import {
+	isOutsideTimeRange,
+	parseIsoInstant,
+} from "../../packages/polyfill-connectors/src/time-range.ts";
 import type { BackupImport } from "./backup-import.ts";
 import {
 	type BackupMark,
@@ -2487,18 +2490,22 @@ async function sendAttachments(
 		return;
 	}
 	const { isRecordSelected } = ctx;
+	const scope = ctx.requested?.get(ATTACHMENTS) as StreamScope | undefined;
+	const until = scope?.time_range?.until;
+	// Asked about a record after the end date, the runtime keeps no place for
+	// this run, and every file would be sent again. The place names each file,
+	// so it cannot pass one that was left out.
+	const isSelected = (record: RecordData) =>
+		(until === undefined ||
+			!isOutsideTimeRange({ until }, record.sent_at, "date-time")) &&
+		(isRecordSelected?.(ATTACHMENTS, record) ?? true);
 	const outcome = await sendMedia({
 		backup: { media: () => backup.media(unstored) },
 		folder,
 		prior,
-		taken: takenUnder(
-			backup.mark.fingerprint,
-			ctx.requested?.get(ATTACHMENTS) as StreamScope | undefined,
-		),
+		taken: takenUnder(backup.mark.fingerprint, scope),
 		upload,
-		...(isRecordSelected
-			? { isSelected: (record) => isRecordSelected(ATTACHMENTS, record) }
-			: {}),
+		isSelected,
 		emitRecord: (record) => ctx.emitRecord(ATTACHMENTS, record),
 		progress: async (message) => ctx.progress?.(message),
 	});

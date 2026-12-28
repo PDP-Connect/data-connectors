@@ -377,7 +377,7 @@ async function sync(
 	limits: Record<string, unknown> = {},
 	mayFail = false,
 	upload?: Upload,
-	onlyFile?: string,
+	isSelected?: (file: Record<string, unknown>) => boolean,
 ) {
 	let failed: string | null = null;
 	const progress: string[] = [];
@@ -392,10 +392,10 @@ async function sync(
 			},
 			backup,
 			...(upload ? { upload } : {}),
-			...(onlyFile
+			...(isSelected
 				? {
-						isRecordSelected: (stream: string, data: { id?: unknown }) =>
-							stream !== "attachments" || data.id === onlyFile,
+						isRecordSelected: (stream: string, data: Record<string, unknown>) =>
+							stream !== "attachments" || isSelected(data),
 					}
 				: {}),
 			state,
@@ -1112,7 +1112,7 @@ test("files a limited sync leaves out are not sent, and come when the limit is g
 			{},
 			false,
 			host.upload,
-			only,
+			only ? (file) => file.id === only : undefined,
 		);
 	const narrow = await run({}, "true_120@g.us_EEE");
 	assert.deepEqual(
@@ -1155,7 +1155,7 @@ test("a backup that was given and not used is not called complete", async () => 
 	const world = browserOf({ [LID_CHAT]: { keys: MINE } });
 	for (const prior of [
 		{},
-		{ attachments: { taken: "x", stored: "", named: "" } },
+		{ attachments: { taken: "x", stored: "", named: "", refused: "" } },
 	]) {
 		const r = await sync(world, await openWithMedia(phone.backup), prior, [
 			"attachments",
@@ -1166,6 +1166,91 @@ test("a backup that was given and not used is not called complete", async () => 
 			[["backup_deferred", true]],
 		);
 	}
+});
+
+test("files the server refuses for good hold up no others and are not sent for ever", async () => {
+	const more = Array.from(
+		{ length: 9 },
+		(_, i) =>
+			`INSERT INTO message VALUES (${100 + i},1,0,'P${i}',NULL,${1_700_000_020_000 + i * 1_000},1,NULL,0,0); INSERT INTO message_media VALUES (${100 + i},'${IMAGE}','image/jpeg',1,NULL,NULL,NULL);`,
+	).join("\n");
+	const phone = await phoneFolder("for-good", [IMAGE, DOCUMENT], more);
+	const folder = await findMediaFolder(phone.backup);
+	assert.ok(folder);
+	const pass = async (
+		prior: MediaMark | null,
+		kind: "http_4xx" | "http_5xx",
+		refuses: (id: string) => boolean,
+	) => {
+		const backup = await openWithMedia(phone.backup);
+		assert.ok(backup);
+		backup.matchChats(new Set());
+		const asked: string[] = [];
+		const host = store();
+		try {
+			const { mark } = await sendMedia({
+				backup,
+				folder,
+				prior,
+				taken: "all",
+				upload: async (file) => {
+					asked.push(file.id.split("_").at(-1) ?? "");
+					if (refuses(file.id))
+						throw new ReferenceBlobUploadFailure(kind, "refused");
+					return host.upload(file);
+				},
+				emitRecord: async () => undefined,
+				progress: async () => undefined,
+			});
+			return { mark, asked };
+		} finally {
+			await backup.close();
+		}
+	};
+	const newest = (id: string) => /_P[2-8]$/u.test(id);
+	const one = await pass(null, "http_4xx", newest);
+	assert.deepEqual(one.asked, ["P8", "P7", "P6", "P5", "P4"]);
+	assert.equal(one.mark.taken, null);
+	const two = await pass(one.mark, "http_4xx", newest);
+	assert.deepEqual(two.asked.slice(0, 5), ["P3", "P2", "P1", "P0", "EEE"]);
+	assert.equal(two.mark.taken, null, "two were refused for the first time");
+	const three = await pass(two.mark, "http_4xx", newest);
+	assert.equal(three.asked.length, 7);
+	assert.equal(three.mark.taken, "all", "nothing is opened or sent again");
+
+	// A server that was away: the longest-waiting file has the next turn.
+	const away = await pass(three.mark, "http_5xx", () => true);
+	assert.equal(away.asked.length, 5);
+	assert.equal(away.mark.taken, null);
+	const back = await pass(away.mark, "http_5xx", () => false);
+	assert.deepEqual(
+		back.asked.slice(0, 2),
+		three.asked.filter((id) => !away.asked.includes(id)),
+	);
+	assert.equal(back.asked.length, 7);
+	assert.equal(back.mark.refused, "");
+	assert.equal(back.mark.taken, "all");
+});
+
+test("an end date leaves later files out without asking the runtime about them", async () => {
+	const phone = await phoneFolder("until", [IMAGE, VOICE, DOCUMENT]);
+	const host = store();
+	const until = new Date(1_700_000_005_000).toISOString();
+	const r = await sync(
+		browserOf({ [LID_CHAT]: { keys: MINE } }),
+		await openWithMedia(phone.backup),
+		{},
+		ALL,
+		{ time_range: { until } },
+		false,
+		host.upload,
+		(data) => {
+			assert.ok(String(data.sent_at) < until, "the place would be lost");
+			return true;
+		},
+	);
+	assert.equal(host.kept.length, 2);
+	assert.ok(r.place?.taken);
 });
 
 test("a host that takes no files now is not asked for every one", async () => {

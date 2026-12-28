@@ -29,8 +29,7 @@ import { cleanText, secondsToIso } from "./parsers.ts";
 
 /** A host ends a run after four hours and then keeps nothing of its place. */
 const TIME_LIMIT_MS = 90 * 60_000;
-/** A server that refuses this many files in a row may not be taking files now.
- *  They go to the end of the next run, so that they cannot hold up the others. */
+/** A server that refuses this many files in a row may not be taking files now. */
 const REFUSALS_IN_A_ROW = 5;
 const PROGRESS_EVERY_MS = 10_000;
 
@@ -89,6 +88,12 @@ class FileSet {
 
 	delete(id: string): void {
 		this.keys.delete(FileSet.key(id));
+	}
+
+	/** The place of every id, the longest-standing first. */
+	order(): (id: string) => number {
+		const places = new Map([...this.keys].map((key, place) => [key, place]));
+		return (id) => places.get(FileSet.key(id)) ?? -1;
 	}
 
 	toString(): string {
@@ -228,6 +233,7 @@ export async function sendMedia(args: {
 	const largest = args.largest ?? largestFileBytes();
 	const stored = new FileSet(args.prior?.stored);
 	const named = new FileSet(args.prior?.named);
+	const refused = new FileSet(args.prior?.refused);
 	await args.progress("Looking for new files in your WhatsApp folder");
 	const waiting: Found[] = [];
 	let bytes = 0;
@@ -244,13 +250,18 @@ export async function sendMedia(args: {
 			files += 1;
 		}
 	}
-	// Files that did not come before go last; else the newest come first.
+	// New files first, the newest before the others. Then those only named so
+	// far, and last the refused ones, the longest-waiting of them first: so the
+	// same few cannot hold up the rest.
+	const refusedPlace = refused.order();
 	const order = new Map(
-		waiting.map((found) => [found, named.has(found.item.id)]),
+		waiting.map((found) => {
+			const place = refusedPlace(found.item.id);
+			return [found, place < 0 ? Number(named.has(found.item.id)) : place + 2];
+		}),
 	);
 	waiting.sort(
-		(a, b) =>
-			Number(order.get(a)) - Number(order.get(b)) || b.item.t - a.item.t,
+		(a, b) => (order.get(a) ?? 0) - (order.get(b) ?? 0) || b.item.t - a.item.t,
 	);
 	await args.progress(
 		files === 0
@@ -271,14 +282,17 @@ export async function sendMedia(args: {
 	let missing = 0;
 	let tooLarge = 0;
 	let failed = 0;
-	let serverFailures = 0;
+	let owed = false;
 	let refusedInARow = 0;
 	let timeIsUp = false;
 	const isStopped = () => timeIsUp || refusedInARow >= REFUSALS_IN_A_ROW;
 	for (const found of waiting) {
 		const { item, file } = found;
 		timeIsUp = now() - startedMs > (args.timeLimitMs ?? TIME_LIMIT_MS);
-		if (isStopped()) break;
+		if (isStopped()) {
+			owed = true;
+			break;
+		}
 		if (file === null) {
 			missing += 1;
 			await name(found, "missing");
@@ -299,16 +313,25 @@ export async function sendMedia(args: {
 			await args.emitRecord(record(found, "hydrated", mimeType, blob));
 			stored.add(item.id);
 			named.delete(item.id);
+			refused.delete(item.id);
 			refusedInARow = 0;
 			sent += 1;
 			sentBytes += file.size;
 		} catch (error) {
 			if (!(error instanceof ReferenceBlobUploadFailure)) throw error;
 			failed += 1;
-			// A file that cannot be read says nothing about the server.
-			if (error.kind !== "source_content_failed") refusedInARow += 1;
-			if (error.kind === "http_5xx" || error.kind === "transport")
-				serverFailures += 1;
+			// A file refused for the first time is tried once more in the next run.
+			// After that it waits for the next backup.
+			const isFirst = !refused.has(item.id);
+			owed ||= isFirst;
+			refused.delete(item.id);
+			refused.add(item.id);
+			const isServerAway =
+				error.kind === "http_5xx" || error.kind === "transport";
+			// A file that cannot be read, or is refused again for what it is, says
+			// nothing about the server.
+			if (isServerAway || (isFirst && error.kind !== "source_content_failed"))
+				refusedInARow += 1;
 			await name(found, "failed");
 		}
 		if (now() - toldMs >= PROGRESS_EVERY_MS) {
@@ -326,7 +349,7 @@ export async function sendMedia(args: {
 			? `${count(tooLarge)} are larger than the ${amount(largest)} the server takes, so only their names and sizes are here`
 			: "",
 		failed > 0 ? `${count(failed)} could not be stored` : "",
-		isStopped() ? "the rest comes with the next sync" : "",
+		owed ? "the rest comes with the next sync" : "",
 	].filter(Boolean);
 	if (waiting.length > 0)
 		await args.progress(
@@ -335,9 +358,10 @@ export async function sendMedia(args: {
 	return {
 		mark: {
 			// Else the same backup is opened again next time.
-			taken: isStopped() || serverFailures > 0 ? null : args.taken,
+			taken: owed ? null : args.taken,
 			stored: stored.toString(),
 			named: named.toString(),
+			refused: refused.toString(),
 		},
 		considered: files,
 		covered: sent,
