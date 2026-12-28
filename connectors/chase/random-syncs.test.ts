@@ -24,6 +24,7 @@ import {
 	emitStatementIndexOnly,
 	emitTransactionsStateIfAny,
 	emitTransactionsDetailCoverage,
+	processNoActivity,
 	processParsedAccountQfx,
 	readPriorAccountFingerprints,
 	readPriorCurrentActivityFingerprints,
@@ -366,4 +367,80 @@ test("a file that starts after the saved place holds that place until a second f
 	assert.equal(accepted.max_seen_date, day(58));
 	assert.ok(!("late_start" in accepted));
 	assert.equal(accepted.no_gaps, true);
+});
+
+/** Syncs of one account from a saved day with a known row, on the server or the desktop app. */
+function lateSyncs(position: TransactionCursor) {
+	const account = accounts[0]!;
+	let per: Record<string, TransactionCursor> = { [account.internal_id]: position };
+	const sent: EmittedMessage[] = [];
+	const sync = async (read: (deps: EmitDeps) => Promise<unknown>, dayOfSync = 60) => {
+		sent.length = 0;
+		const deps = depsFor(
+			{ emit: async (message: EmittedMessage) => { sent.push(message); }, emitRecord: async () => {}, progress: async () => {},
+				requested: new Map([["transactions", { name: "transactions" }]]), emittedAt: at(dayOfSync) } as unknown as CollectContext,
+			{ transactions: { per_account: per } },
+			{ wantsTransactions: true, host: { collectionMode: "incremental" } },
+		);
+		await read(deps);
+		await emitTransactionsDetailCoverage(deps, []);
+		per = deps.maxSeenByAccount as Record<string, TransactionCursor>;
+		return {
+			position: per[account.internal_id]!,
+			told: sent.some((m) => m.type === "DETAIL_COVERAGE" && m.stream === "transactions" && m.covered === 0),
+		};
+	};
+	const file = (rows: Row[], activity: "all" | "date_range" = "date_range", dayOfSync?: number) =>
+		sync((deps) => processParsedAccountQfx(deps, account, activity, payload(rows, 1)), dayOfSync);
+	const noActivity = () => sync((deps) => processNoActivity(deps, account, "date_range"));
+	return { file, noActivity };
+}
+
+test("a file of all transactions that starts late holds the saved place too", async () => {
+	const { file } = lateSyncs({ max_seen_date: day(10), no_gaps: false });
+	const held = await file([row("late", 50)], "all");
+	assert.equal(held.position.max_seen_date, day(10));
+	assert.ok(held.told);
+	const whole = await file([row("old", 10), row("middle", 30), row("late", 50)], "all");
+	assert.equal(whole.position.max_seen_date, day(50));
+});
+
+test("a bank window that moves forward is accepted on the second late file", async () => {
+	const { file } = lateSyncs({ max_seen_date: day(10), no_gaps: true });
+	assert.equal((await file([row("b", 30), row("z", 50)])).position.max_seen_date, day(10));
+	// A file that starts earlier than the first one is another answer: held.
+	assert.equal((await file([row("a", 25), row("z", 50)])).position.max_seen_date, day(10));
+	const moved = await file([row("b", 32), row("z", 50)]);
+	assert.equal(moved.position.max_seen_date, day(50));
+	assert.ok(!moved.told);
+	assert.ok(!("late_start" in moved.position));
+});
+
+for (const empty of ["file", "no activity page"] as const)
+	test(`an empty ${empty} where the saved day has a row is held once, then accepted`, async () => {
+		const { file, noActivity } = lateSyncs({ max_seen_date: day(10), no_gaps: true });
+		const read = () => (empty === "file" ? file([]) : noActivity());
+		const first = await read();
+		assert.equal(first.position.max_seen_date, day(10));
+		assert.ok(first.told, "missing days are said");
+		for (const later of [await read(), await read()]) {
+			assert.ok(!later.told, "no notice at each sync");
+			assert.equal(later.position.max_seen_date, day(10));
+		}
+		// Rows that come back are read and the memory of the empty file goes.
+		const back = await file([row("old", 10), row("new", 55)]);
+		assert.ok(!("late_start" in back.position));
+	});
+
+test("a quiet account is asked for its saved day and gets no notice", async () => {
+	const account = accounts[0]!;
+	const position = { max_seen_date: day(10), no_gaps: true };
+	const { file } = lateSyncs(position);
+	for (const later of [100, 200, 300]) {
+		const asked = chooseActivity(new Map(), { per_account: { [account.internal_id]: position } }, "transactions", account.internal_id, at(later));
+		assert.ok(asked.dateRange!.from! < position.max_seen_date, "the range holds the saved day");
+		const read = await file([row("old", 10)], "date_range", later);
+		assert.ok(!read.told);
+		assert.ok(!("late_start" in read.position));
+	}
 });

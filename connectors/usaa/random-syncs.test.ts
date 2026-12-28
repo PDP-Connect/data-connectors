@@ -32,7 +32,10 @@ const accounts: DashboardAccount[] = fixtures.map((id, i) => ({
 
 // Local synthetic export-dialog fixture based on transactions-once.test.ts.
 // No actual bank page, account, credential, download or transaction.
-function exportPage(csvFor: (start: string, url: string) => string | null): {
+function exportPage(
+	csvFor: (start: string, url: string) => string | null,
+	refusal = "Please try again later",
+): {
 	ends: string[];
 	page: Page;
 	starts: string[];
@@ -98,7 +101,7 @@ function exportPage(csvFor: (start: string, url: string) => string | null): {
 					values[field] += text;
 				}
 			},
-			textContent: async () => (isError ? "Please try again later" : null),
+			textContent: async () => (isError ? refusal : null),
 			waitFor: async ({ state }: { state: string }) => {
 				const refused = isError && csvFor(values.start, url) === null;
 				if (state === "visible" && (absent || (isError && !refused))) {
@@ -337,4 +340,76 @@ test("a file that starts after the saved place holds that place until a second f
 	const accepted = await sync([25]);
 	assert.equal(accepted.last_date, day(25));
 	assert.ok(!("late_start" in accepted));
+});
+
+/** Syncs of one account: the days its export file holds, or `null` for USAA's "no transactions". */
+function fileSyncs() {
+	type Saved = { last_date: string; late_start?: string };
+	let saved: Record<string, unknown> = {};
+	const starts: string[] = [];
+	return { starts, sync: async (days: number[] | null) => {
+		const sent: EmittedMessage[] = [];
+		const fake = exportPage(() => days === null ? null :
+			["Date,Description,Original Description,Category,Amount,Status,Balance",
+				...days.map((i) => `${day(i)},Invented ${i},Invented ${i},Fixture,-1.00,Posted,10.00`)].join("\n") + "\n",
+			"There are no transactions for the selected date range.");
+		const cursor = openTransactionFingerprintCursor(saved, {});
+		const position = await runTransactionsStream(
+			{ emit: async (message: EmittedMessage) => { sent.push(message); }, emitRecord: async () => {},
+				host: { collectionMode: "incremental" } } as unknown as EmitDeps,
+			{} as BrowserContext, fake.page,
+			async () => { throw new Error("Unexpected fixture interaction"); },
+			accounts.slice(0, 1), saved, new Map([[STREAM, { name: STREAM }]]),
+			{ sessionDeadMidRun: false, sessionRepairAttempted: false }, cursor,
+		);
+		saved = { [STREAM]: { ...position, fingerprints: cursor.toState() } };
+		starts.push(...fake.starts);
+		return {
+			position: (position as unknown as Record<string, Saved>)[fixtures[0]!]!,
+			told: sent.some((m) => m.type === "DETAIL_COVERAGE" && m.state_stream === STREAM && m.covered === 0),
+			skips: sent.flatMap((m) => (m.type === "SKIP_RESULT" ? [m.reason] : [])),
+		};
+	} };
+}
+
+test("a USAA window that moves forward is accepted on the second late file", async () => {
+	const { sync } = fileSyncs();
+	await sync([3, 4]);
+	assert.equal((await sync([20, 30])).position.last_date, day(4));
+	assert.equal((await sync([15, 30])).position.last_date, day(4), "earlier than the first: held");
+	const moved = await sync([17, 30]);
+	assert.equal(moved.position.last_date, day(30));
+	assert.ok(!moved.told);
+	assert.ok(!("late_start" in moved.position));
+});
+
+for (const [kind, empty] of [["headers-only file", []], ["refusal to export", null]] as const)
+	test(`USAA: a ${kind} where the saved day has a row is held once, then accepted`, async () => {
+		const { sync } = fileSyncs();
+		await sync([3, 4]);
+		const first = await sync(empty === null ? null : [...empty]);
+		assert.equal(first.position.last_date, day(4));
+		assert.ok(first.told, "missing days are said");
+		assert.deepEqual(first.skips, [], "in the form that keeps the place");
+		for (let i = 0; i < 2; i += 1) {
+			const later = await sync(empty === null ? null : [...empty]);
+			assert.ok(!later.told, "no notice at each sync");
+			assert.deepEqual(later.skips, []);
+			assert.equal(later.position.last_date, day(4));
+		}
+		assert.ok(!("late_start" in (await sync([3, 4, 9])).position));
+	});
+
+test("a quiet USAA account is asked for its saved day and gets no notice", async () => {
+	const { sync, starts } = fileSyncs();
+	await sync([3, 4]);
+	for (let i = 0; i < 2; i += 1) {
+		starts.length = 0;
+		const read = await sync([3, 4]);
+		const [month, date, year] = starts[0]!.split("/");
+		const asked = starts[0]!.includes("/") ? `${year}-${month}-${date}` : starts[0]!;
+		assert.ok(asked < day(4), `the range holds the saved day: ${asked}`);
+		assert.ok(!read.told);
+		assert.ok(!("late_start" in read.position));
+	}
 });

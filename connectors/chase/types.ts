@@ -153,7 +153,8 @@ export interface TransactionCursor {
 	max_seen_date?: string | null;
 	/** Everything Chase listed up to `max_seen_date` was read. */
 	no_gaps?: boolean;
-	/** First day of a file that started after `max_seen_date`, and so held it. */
+	/** First day of a file that started after `max_seen_date`, and so held it. For
+	 *  a file without rows, the day it was read; that one stays once accepted. */
 	late_start?: string;
 }
 

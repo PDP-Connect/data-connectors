@@ -1871,20 +1871,21 @@ export async function emitTransactionsForAccount(
 		// position, so the days between the two may not have been read.
 		const limited = Boolean(deps.requested.get("transactions")?.time_range);
 		// The saved day is the day of a row Chase listed. A file that starts after
-		// it lacks that row: hold the day, until a second file starts the same.
+		// it, or has no rows, lacks that row: hold the day, until a second file
+		// starts on the same day or later. No rows counts as after every day.
 		const { late_start: heldStart, ...rest } = prior ?? {};
 		const [firstDate] = transactions.flatMap((t) => (t.date ? [t.date] : [])).sort();
-		if (
-			activity === "date_range" &&
+		const late =
 			!limited &&
-			prior?.max_seen_date &&
-			firstDate !== undefined &&
-			firstDate > prior.max_seen_date &&
-			firstDate !== heldStart
+			Boolean(prior?.max_seen_date) &&
+			(firstDate === undefined || firstDate > (prior?.max_seen_date as string));
+		if (
+			late &&
+			(!heldStart || (firstDate !== undefined && firstDate < heldStart))
 		) {
 			deps.maxSeenByAccount[account.internal_id] = {
 				...prior,
-				late_start: firstDate,
+				late_start: firstDate ?? today,
 			};
 			await deps.emit({
 				type: "PROGRESS",
@@ -1904,6 +1905,11 @@ export async function emitTransactionsForAccount(
 				(activity === "date_range" && !limited && prior?.no_gaps === true),
 			last_activity: activity,
 			last_fetched_at: deps.emittedAt,
+			// An accepted empty file moves no day. Without this the next one is
+			// held again, at every other sync.
+			...(late && firstDate === undefined && heldStart
+				? { late_start: heldStart }
+				: {}),
 		};
 	}
 	return rejected;
@@ -2512,6 +2518,24 @@ export type AccountDetailOutcome =
 			balanceEmitted?: boolean;
 	  };
 
+/** Chase answered "no activity" instead of a file. */
+export async function processNoActivity(
+	deps: EmitDeps,
+	account: ChaseAccount,
+	activity: ActivityKind,
+): Promise<AccountDetailOutcome> {
+	await emitNoActivityProgress(deps, activity);
+	// It is a file without rows: it lacks the saved day's row too.
+	if (
+		deps.wantsTransactions &&
+		activity === "date_range" &&
+		!deps.requested.get("transactions")?.time_range
+	) {
+		await emitTransactionsForAccount(deps, account, activity, []);
+	}
+	return classifyNoActivityOutcome(account.internal_id, activity);
+}
+
 export function classifyNoActivityOutcome(
 	accountId: string,
 	activity: ActivityKind,
@@ -2580,8 +2604,7 @@ async function processAccountDownload(
 		downloadOpts,
 	);
 	if ("noActivity" in result) {
-		await emitNoActivityProgress(deps, result.activity);
-		return classifyNoActivityOutcome(account.internal_id, result.activity);
+		return processNoActivity(deps, account, result.activity);
 	}
 	if (!result.downloaded) {
 		await deps.emit({

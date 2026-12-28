@@ -515,6 +515,9 @@ test("emitStatementDetailCoverage: a steady-state run with zero statement rows s
 
 const VALID_QFX_ROW =
 	"<STMTTRN><TRNTYPE>DEBIT</TRNTYPE><DTPOSTED>20260415</DTPOSTED><TRNAMT>-12.34</TRNAMT><FITID>valid-1</FITID></STMTTRN>";
+/** The row of the saved day, which a whole file holds. */
+const SAVED_DAY_ROW =
+	"<STMTTRN><TRNTYPE>DEBIT</TRNTYPE><DTPOSTED>20260401</DTPOSTED><TRNAMT>-1.00</TRNAMT><FITID>saved-1</FITID></STMTTRN>";
 const QFX_ACCOUNT = {
 	internal_id: "ACC-QFX",
 	name: "Fixture checking",
@@ -669,10 +672,11 @@ for (const [label, badRow] of [
 }
 
 test("real QFX all-valid control credits account and advances watermark", async () => {
-	const { deps, messages, outcome, records } =
-		await runQfxFixture(VALID_QFX_ROW);
+	const { deps, messages, outcome, records } = await runQfxFixture(
+		SAVED_DAY_ROW + VALID_QFX_ROW,
+	);
 	assert.equal(outcome.kind, "hydrated");
-	assert.equal(records.length, 1);
+	assert.equal(records.length, 2);
 	assert.equal(
 		deps.maxSeenByAccount[QFX_ACCOUNT.internal_id]?.max_seen_date,
 		"2026-04-15",
@@ -866,6 +870,7 @@ test("real QFX: a transaction with an unreadable stated currency is a partial pa
 
 test("real QFX: lower-case CURDEF and CURSYM are read as the upper-case ISO codes", async () => {
 	const rows =
+		SAVED_DAY_ROW +
 		VALID_QFX_ROW +
 		qfxRowWith(
 			"stated-eur",
@@ -880,6 +885,7 @@ test("real QFX: lower-case CURDEF and CURSYM are read as the upper-case ISO code
 			.filter((m) => m.stream === "transactions")
 			.map((m) => [m.data.fitid, m.data.currency]),
 		[
+			["saved-1", "USD"],
 			["valid-1", "USD"],
 			["stated-eur", "EUR"],
 		],

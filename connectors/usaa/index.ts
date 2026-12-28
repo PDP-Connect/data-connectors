@@ -2803,10 +2803,15 @@ export async function emitCsvTransactions(
 	const dataRows =
 		rows.slice(1).filter((row) => row.some((field) => field.trim())).length -
 		pendingTxns.length;
+	// Rows of the saved day and none in the file: the late-start rule says it,
+	// in a form that keeps the saved place.
+	const savedRowKnown = Object.values(priorExported).some(
+		([date]) => date === priorLastDate,
+	);
 	if (
 		txns.length === 0 &&
 		!malformed &&
-		(dataRows > 0 || !pendingTxns.length)
+		(dataRows > 0 || (!pendingTxns.length && !savedRowKnown))
 	) {
 		await deps.emit({
 			type: "SKIP_RESULT",
@@ -3355,6 +3360,36 @@ function dayBegunInEveryState(): string {
 	}).format(new Date());
 }
 
+/**
+ * The saved day is the day of a row the export gave. A file that starts after
+ * it, or has no rows, lacks that row: `hold` the day, until a second file
+ * starts on the same day or later. No rows counts as after every day.
+ * `late_start` is what to save.
+ */
+function lateFile(
+	priorLastDate: string | null,
+	prior: Partial<TransactionsAccountCursor> | undefined,
+	usedSince: string | null,
+	firstDate: string | undefined,
+	untilDate: string,
+): { hold: boolean; late_start?: string } {
+	if (
+		priorLastDate === null ||
+		usedSince === null ||
+		usedSince > priorLastDate ||
+		(firstDate !== undefined && firstDate <= priorLastDate) ||
+		!Object.values(prior?.exported ?? {}).some(
+			([date]) => date === priorLastDate,
+		)
+	)
+		return { hold: false };
+	const held = prior?.late_start;
+	if (held === undefined || (firstDate !== undefined && firstDate < held))
+		return { hold: true, late_start: firstDate ?? untilDate };
+	// Accepted. An empty file moves no day, so keep that it was accepted.
+	return { hold: false, ...(firstDate === undefined ? { late_start: held } : {}) };
+}
+
 export async function processAccountTransactions(
 	deps: EmitDeps,
 	context: BrowserContext,
@@ -3441,7 +3476,16 @@ export async function processAccountTransactions(
 	const carried: Partial<TransactionsAccountCursor> = {
 		...(prior?.exported ? { exported: prior.exported } : {}),
 		...(prior?.pending_since ? { pending_since: prior.pending_since } : {}),
+		// A sync that fails in between does not start the count again.
+		...(prior?.late_start ? { late_start: prior.late_start } : {}),
 	};
+	const sayLate = () =>
+		deps.emit({
+			type: "PROGRESS",
+			stream: "transactions",
+			message:
+				"A USAA file started later than expected. The next sync asks for those days again.",
+		});
 	const uncoveredWindow: AccountTransactionResult = {
 		...carried,
 		last_date: priorLastDate,
@@ -3456,8 +3500,17 @@ export async function processAccountTransactions(
 	if (!csvPath) {
 		if (exportEmpty && incompleteWindow) return uncoveredWindow;
 		if (exportEmpty) {
+			const late = lateFile(
+				priorLastDate,
+				prior,
+				usedSince,
+				undefined,
+				untilDate,
+			);
+			if (late.hold) await sayLate();
 			return {
 				...(prior?.exported ? { exported: prior.exported } : {}),
+				...(late.late_start ? { late_start: late.late_start } : {}),
 				last_date: priorLastDate || usedSince || null,
 				outcome: { accountId, kind: "no_activity" },
 			};
@@ -3506,33 +3559,20 @@ export async function processAccountTransactions(
 	// Keep useful suffix records, but neither advance the original watermark
 	// nor acknowledge a served account gap until the requested window succeeds.
 	if (incompleteWindow) return { ...uncoveredWindow, ...exported };
-	// A saved day on which the export gave a row, and a file that starts after
-	// it: that row is missing. Hold the day until a second file starts the same.
 	const [firstDate] = Object.values(csvResult.exported).map(([date]) => date).sort();
-	const lateStart =
-		result.outcome.kind === "hydrated" &&
-		priorLastDate !== null &&
-		usedSince !== null &&
-		usedSince <= priorLastDate &&
-		firstDate !== undefined &&
-		firstDate > priorLastDate &&
-		firstDate !== prior?.late_start &&
-		Object.values(prior?.exported ?? {}).some(([date]) => date === priorLastDate);
-	if (lateStart) {
-		await deps.emit({
-			type: "PROGRESS",
-			stream: "transactions",
-			message:
-				"A USAA file started later than expected. The next sync asks for those days again.",
-		});
-	}
+	const late =
+		result.outcome.kind === "gap"
+			? { hold: false }
+			: lateFile(priorLastDate, prior, usedSince, firstDate, untilDate);
+	if (late.hold) await sayLate();
 	return result.outcome.kind === "gap"
 		? { ...carried, ...result, ...exported, pending_export: continuation,
 			...(csvResult.partialGapReported ? { partialGapReported: true as const } : {}),
 		}
 		: {
 				...result,
-				...(lateStart ? { last_date: priorLastDate, late_start: firstDate } : {}),
+				...(late.hold ? { last_date: priorLastDate } : {}),
+				...(late.late_start ? { late_start: late.late_start } : {}),
 				...exported,
 				...(csvResult.pendingSince
 					? { pending_since: csvResult.pendingSince }
@@ -3674,7 +3714,9 @@ export async function runTransactionsStream(
 			continue;
 		}
 		outcomes.push(result.outcome);
-		if (result.late_start) lateStarts += 1;
+		// Held by this run: a day kept from before was said then, or accepted.
+		if (result.late_start && result.late_start !== perAccState?.late_start)
+			lateStarts += 1;
 		if (result.outcome.kind === "gap" && !result.partialGapReported) {
 			await deps.emit(
 				buildAccountTransactionDetailGap(result.outcome, result.pending_export),
