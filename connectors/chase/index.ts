@@ -1867,8 +1867,32 @@ export async function emitTransactionsForAccount(
 		// An export limited by the request's own dates may start after the prior
 		// position, so the days between the two may not have been read.
 		const limited = Boolean(deps.requested.get("transactions")?.time_range);
+		// The saved day is the day of a row Chase listed. A file that starts after
+		// it lacks that row: hold the day, until a second file starts the same.
+		const { late_start: heldStart, ...rest } = prior ?? {};
+		const [firstDate] = transactions.flatMap((t) => (t.date ? [t.date] : [])).sort();
+		if (
+			activity === "date_range" &&
+			!limited &&
+			prior?.max_seen_date &&
+			firstDate !== undefined &&
+			firstDate > prior.max_seen_date &&
+			firstDate !== heldStart
+		) {
+			deps.maxSeenByAccount[account.internal_id] = {
+				...prior,
+				late_start: firstDate,
+			};
+			await deps.emit({
+				type: "PROGRESS",
+				stream: "transactions",
+				message:
+					"A Chase file started later than expected. The next sync asks for those days again.",
+			});
+			return rejected;
+		}
 		deps.maxSeenByAccount[account.internal_id] = {
-			...(prior ?? {}),
+			...rest,
 			// An export can hold a transaction dated in the future. That does not
 			// prove it has the days up to then.
 			max_seen_date: maxDate < today ? maxDate : today,

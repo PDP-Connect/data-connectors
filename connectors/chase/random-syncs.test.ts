@@ -315,3 +315,36 @@ for(const host of HOSTS) {
 	test(`Chase: pending/posted, equal rows and refusal on ${host.name}`,()=>activityJourney(host));
 	test(`Chase: index-only statement pointer and served gap on ${host.name}`,()=>statementJourney(host));
 }
+
+test("a file that starts after the saved place holds that place until a second file agrees", async () => {
+	const account = accounts[0]!;
+	let per: Record<string, TransactionCursor> = {
+		[account.internal_id]: { max_seen_date: day(10), no_gaps: true },
+	};
+	const read = async (rows: Row[]) => {
+		const deps = depsFor(
+			{ emit: async () => {}, emitRecord: async () => {}, progress: async () => {},
+				requested: new Map([["transactions", { name: "transactions" }]]), emittedAt: at(60) } as unknown as CollectContext,
+			{ transactions: { per_account: per } },
+			{ wantsTransactions: true },
+		);
+		await processParsedAccountQfx(deps, account, "date_range", payload(rows, 1));
+		per = deps.maxSeenByAccount as Record<string, TransactionCursor>;
+		return per[account.internal_id]!;
+	};
+	const short = [row("late", 50)];
+	// Every file of an account that saw no new row holds the saved day's row.
+	assert.equal((await read([row("old", 10)])).max_seen_date, day(10));
+	assert.equal((await read(short)).max_seen_date, day(10));
+	// The next file is whole: the place moves on and nothing is remembered.
+	const whole = await read([row("old", 10), row("middle", 30), ...short]);
+	assert.equal(whole.max_seen_date, day(50));
+	assert.ok(!("late_start" in whole));
+	// Chase really lists nothing that old now: the same answer twice is accepted.
+	const gone = [row("later", 58)];
+	assert.equal((await read(gone)).max_seen_date, day(50));
+	const accepted = await read(gone);
+	assert.equal(accepted.max_seen_date, day(58));
+	assert.ok(!("late_start" in accepted));
+	assert.equal(accepted.no_gaps, true);
+});

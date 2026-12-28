@@ -249,6 +249,8 @@ export interface TransactionsAccountCursor {
 	 *  position without it is from before the pairing. */
 	exported?: Record<string, [date: string, amount: number]>;
 	last_date: string | null;
+	/** First day of a file that started after `last_date`, and so held it. */
+	late_start?: string;
 	/** Date of the oldest row that was still pending. It is not stored until it
 	 *  posts, so the next export starts no later than this. */
 	pending_since?: string;

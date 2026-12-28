@@ -289,3 +289,34 @@ test("201 seeded fictional USAA CSV journeys through three host storage policies
 		}
 	} finally { mock.timers.reset(); }
 });
+
+test("a file that starts after the saved place holds that place until a second file agrees", async () => {
+	type Saved = Record<string, { last_date: string; late_start?: string }>;
+	let saved: Record<string, unknown> = {};
+	const sync = async (days: number[]) => {
+		const rows = days.map((i) => `${day(i)},Invented ${i},Invented ${i},Fixture,-1.00,Posted,10.00`);
+		const { page } = exportPage(() =>
+			["Date,Description,Original Description,Category,Amount,Status,Balance", ...rows].join("\n") + "\n");
+		const cursor = openTransactionFingerprintCursor(saved, {});
+		const position = await runTransactionsStream(
+			{ emit: async () => {}, emitRecord: async () => {} } as unknown as EmitDeps,
+			{} as BrowserContext, page,
+			async () => { throw new Error("Unexpected fixture interaction"); },
+			accounts.slice(0, 1), saved, new Map([[STREAM, { name: STREAM }]]),
+			{ sessionDeadMidRun: false, sessionRepairAttempted: false }, cursor,
+		);
+		saved = { [STREAM]: { ...position, fingerprints: cursor.toState() } };
+		return (position as unknown as Saved)[fixtures[0]!]!;
+	};
+	assert.equal((await sync([3, 4])).last_date, day(4));
+	assert.equal((await sync([20])).last_date, day(4), "a short file");
+	// The next file is whole: the place moves on and nothing is remembered.
+	const whole = await sync([3, 4, 9, 20]);
+	assert.equal(whole.last_date, day(20));
+	assert.ok(!("late_start" in whole));
+	// The bank really lists nothing that old now: the same answer twice is accepted.
+	assert.equal((await sync([25])).last_date, day(20));
+	const accepted = await sync([25]);
+	assert.equal(accepted.last_date, day(25));
+	assert.ok(!("late_start" in accepted));
+});

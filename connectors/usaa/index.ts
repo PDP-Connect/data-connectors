@@ -3480,12 +3480,33 @@ export async function processAccountTransactions(
 	// Keep useful suffix records, but neither advance the original watermark
 	// nor acknowledge a served account gap until the requested window succeeds.
 	if (incompleteWindow) return { ...uncoveredWindow, ...exported };
+	// A saved day on which the export gave a row, and a file that starts after
+	// it: that row is missing. Hold the day until a second file starts the same.
+	const [firstDate] = Object.values(csvResult.exported).map(([date]) => date).sort();
+	const lateStart =
+		result.outcome.kind === "hydrated" &&
+		priorLastDate !== null &&
+		usedSince !== null &&
+		usedSince <= priorLastDate &&
+		firstDate !== undefined &&
+		firstDate > priorLastDate &&
+		firstDate !== prior?.late_start &&
+		Object.values(prior?.exported ?? {}).some(([date]) => date === priorLastDate);
+	if (lateStart) {
+		await deps.emit({
+			type: "PROGRESS",
+			stream: "transactions",
+			message:
+				"A USAA file started later than expected. The next sync asks for those days again.",
+		});
+	}
 	return result.outcome.kind === "gap"
 		? { ...carried, ...result, ...exported, pending_export: continuation,
 			...(csvResult.partialGapReported ? { partialGapReported: true as const } : {}),
 		}
 		: {
 				...result,
+				...(lateStart ? { last_date: priorLastDate, late_start: firstDate } : {}),
 				...exported,
 				...(csvResult.pendingSince
 					? { pending_since: csvResult.pendingSince }
@@ -3642,6 +3663,7 @@ export async function runTransactionsStream(
 		// Persist unresolved windows even without a watermark; replacing clears settled metadata.
 		transactionsCursor[accountKey] = {
 			last_date: result.last_date,
+			...(result.late_start ? { late_start: result.late_start } : {}),
 			...(result.exported ? { exported: result.exported } : {}),
 			...(result.pending_since ? { pending_since: result.pending_since } : {}),
 			...(result.pending_export
