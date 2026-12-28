@@ -188,7 +188,7 @@ function loadUploadedArtifactRows(
 			message: isSizePolicyRejection
 				? `Uploaded file '${uploadedFileName}' exceeds the safe read policy: ${artifact.message}`
 				: artifact.code === "file_unreadable"
-					? "The uploaded Netflix file could not be read. Check that the file is available, then sync again."
+					? `Uploaded Netflix file ${JSON.stringify(uploadedFileName)} could not be read. Check that the file is available, then sync again.`
 					: `Uploaded file '${uploadedFileName}' does not contain a recognizable ViewingActivity.csv (expected a raw CSV export or the official Netflix getmyinfo zip archive).`,
 		};
 	}

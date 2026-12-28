@@ -281,7 +281,7 @@ test("Netflix connector does not repeat a viewing from a file without a header r
 		const { messages } = await runNetflixImport(importRoot);
 		const skip = messages.find((m) => m.type === "SKIP_RESULT");
 		assert.equal(skip?.reason, "unrecognized_csv_schema");
-		assert.doesNotMatch(JSON.stringify(messages), /Invented/);
+		assert.doesNotMatch(JSON.stringify(messages), /Invented/i);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}
@@ -298,7 +298,7 @@ test("Netflix connector says that a file could not be read, not that its format 
 		const { messages } = await runNetflixImport(importRoot);
 		const skip = messages.find((m) => m.type === "SKIP_RESULT");
 		assert.ok(skip?.type === "SKIP_RESULT");
-		assert.match(skip.message, /could not be read/);
+		assert.match(skip.message, /"history\.csv" could not be read/);
 		assert.doesNotMatch(skip.message, /recognizable/);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
