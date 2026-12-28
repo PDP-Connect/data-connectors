@@ -13,6 +13,7 @@
 import { safeTextPreview } from "@pdpp/connector-protocol/safe-text-preview";
 import { z } from "zod";
 import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 
 const DIGITS = /^[0-9]{1,30}$/;
 /** TikTok caps a caption at a few thousand characters; the bound stops abuse. */
@@ -249,7 +250,17 @@ export interface ItemPage {
 	total: number | null;
 	/** Entries that did not match the item shape; never emitted. */
 	unreadable: number;
+	/** What to call each of them when a sync notes it as missing. */
+	unreadableIds: string[];
 }
+
+/** TikTok's id of an entry that could not be read, or else a stand-in for it. */
+const unreadableId = (entry: unknown): string => {
+	const id = isRecord(entry) ? entry.id : undefined;
+	return typeof id === "string" && /^[0-9]{1,30}$/.test(id)
+		? id
+		: `no id ${recordFingerprint({ entry })}`;
+};
 
 /**
  * Fields an item stays readable without. Its id, creation time and caption
@@ -323,14 +334,14 @@ export function parseItemPage(json: unknown): ItemPage | null {
 	const items: Item[] = [];
 	const dropped = new Set<string>();
 	const failed = new Set<string>();
-	let unreadable = 0;
+	const unreadableIds: string[] = [];
 	for (const entry of parsed.data.itemList ?? []) {
 		const parsedItem = parseItem(entry);
 		if (parsedItem.item !== null) {
 			items.push(parsedItem.item);
 			for (const path of parsedItem.dropped) dropped.add(path);
 		} else {
-			unreadable += 1;
+			unreadableIds.push(unreadableId(entry));
 			for (const path of parsedItem.failed) failed.add(path);
 		}
 	}
@@ -342,7 +353,8 @@ export function parseItemPage(json: unknown): ItemPage | null {
 		hasMore: parsed.data.hasMore,
 		items,
 		total: parsed.data.total ?? null,
-		unreadable,
+		unreadable: unreadableIds.length,
+		unreadableIds,
 	};
 }
 
@@ -377,6 +389,7 @@ export interface UserPage {
 	minCursor: number | null;
 	total: number | null;
 	unreadable: number;
+	unreadableIds: string[];
 	users: User[];
 }
 
@@ -384,18 +397,19 @@ export function parseUserPage(json: unknown): UserPage | null {
 	const parsed = userPageSchema.safeParse(json);
 	if (!parsed.success) return null;
 	const users: User[] = [];
-	let unreadable = 0;
+	const unreadableIds: string[] = [];
 	for (const entry of parsed.data.userList ?? []) {
 		const user = userSchema.safeParse(entry);
 		if (user.success) users.push(user.data.user);
-		else unreadable += 1;
+		else unreadableIds.push(unreadableId(isRecord(entry) ? entry.user : entry));
 	}
 	return {
 		hasMore: parsed.data.hasMore,
 		isTruncated: parsed.data.isTruncated === true,
 		minCursor: parsed.data.minCursor ?? null,
 		total: parsed.data.total ?? null,
-		unreadable,
+		unreadable: unreadableIds.length,
+		unreadableIds,
 		users,
 	};
 }

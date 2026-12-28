@@ -6414,9 +6414,12 @@ function makeConversationDetailCoverage(
 	requiredKeys: Array<string | number>,
 	coverage: ConversationDetailCoverage,
 ): DetailCoverageMessage {
-	// The server saves no `conversations` position while a required key is not
+	// The server saves no `messages` position while a required key is not
 	// read. A conversation that is gone or can't be stored stays that way, so it
 	// is not required: it shows as `considered` above `covered`.
+	// The report names `messages`' own place. That is the one a chat not read
+	// must hold back, and the Personal Server keeps no place of `messages` when
+	// its report names another stream.
 	const unreadable = new Set(
 		[...coverage.sourceUnrepresentableKeys, ...coverage.notFoundKeys].map(
 			String,
@@ -6424,7 +6427,7 @@ function makeConversationDetailCoverage(
 	);
 	return buildDetailCoverageMessage({
 		stream: "messages",
-		stateStream: "conversations",
+		stateStream: "messages",
 		requiredKeys: requiredKeys.filter((key) => !unreadable.has(String(key))),
 		hydratedKeys: coverage.hydratedKeys,
 		gapKeys: coverage.gapKeys,
