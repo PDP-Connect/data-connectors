@@ -747,6 +747,7 @@ async function walkQueryPages(
 		return "stopped";
 	};
 	let provedPlace = false;
+	let doubtedEnd = false;
 	for (let page = 0; page < plan.maxPages; page += 1) {
 		await pause(services, REQUEST_DELAY_MS);
 		const variables = buildVariables({
@@ -793,6 +794,18 @@ async function walkQueryPages(
 		}
 		provedPlace = state.continued;
 		const { connection, payload } = answer;
+		// A last page that only repeats items already read, after a page that said
+		// more follows, is believed when the same request says so a second time.
+		if (
+			added === 0 &&
+			connection.edges.length > 0 &&
+			state.cursor !== null &&
+			connection.pageInfo?.hasNextPage === false &&
+			!doubtedEnd
+		) {
+			doubtedEnd = true;
+			continue;
+		}
 		await takePage(
 			plan,
 			state,
