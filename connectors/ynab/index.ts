@@ -2024,12 +2024,13 @@ class TransactionWindowUnavailable extends Error {}
 /** YNAB did not give this one list: a 5xx after the retries, or an answer that
  *  cannot be read. Access, rate limit and network errors hold for every list. */
 function isListUnavailable(error: unknown): boolean {
+	return isServerFault(error) || error instanceof SyntaxError ||
+		(error instanceof Error && error.message.startsWith("ynab_response_malformed:"));
+}
+
+function isServerFault(error: unknown): boolean {
 	if (error instanceof YnabHttpError) return error.status >= 500 && error.status < 600;
-	return error instanceof SyntaxError ||
-		(error instanceof Error && (
-			error.message.startsWith("ynab_response_malformed:") ||
-			/\bretryable status 5\d\d\b/i.test(error.message)
-		));
+	return error instanceof Error && /\bretryable status 5\d\d\b/i.test(error.message);
 }
 
 const transactionWindowKey = (budgetId: string) => `${budgetId}:transactions-window`;
@@ -3168,9 +3169,9 @@ interface CollectForBudgetFacts {
 
 /** What this sync could not read, over all its budgets. */
 interface UnreadLists {
-	/** Streams that keep their old place. */
-	incomplete: Set<string>;
-	/** The list asked for last did not come. */
+	/** Streams with a list that did not come, and for how many budgets. */
+	incomplete: Map<string, number>;
+	/** The list asked for last did not come, with an error of YNAB's server. */
 	lastFailed: boolean;
 	/** Budgets whose transactions did not come. */
 	transactions: string[];
@@ -3178,8 +3179,8 @@ interface UnreadLists {
 
 /**
  * Read one list of one budget. A list that YNAB does not give waits for the
- * next sync, and the other lists go on. When the next one fails as well, YNAB
- * is down, so the sync ends.
+ * next sync, and the other lists go on. When YNAB's server fails twice in a
+ * row, YNAB is down, so the sync ends. A damaged answer does not say that.
  */
 async function readList<T>(
 	unread: UnreadLists,
@@ -3191,9 +3192,12 @@ async function readList<T>(
 		unread.lastFailed = false;
 		return list;
 	} catch (error) {
-		if (unread.lastFailed || !isListUnavailable(error)) throw error;
-		unread.lastFailed = true;
-		for (const stream of streams) unread.incomplete.add(stream);
+		if (!isListUnavailable(error)) throw error;
+		const isDown = isServerFault(error);
+		if (isDown && unread.lastFailed) throw error;
+		unread.lastFailed = isDown;
+		for (const stream of streams)
+			unread.incomplete.set(stream, (unread.incomplete.get(stream) ?? 0) + 1);
 		return undefined;
 	}
 }
@@ -3243,8 +3247,9 @@ async function collectForBudget(
 			unread.lastFailed = false;
 		} catch (error) {
 			if (!(error instanceof TransactionWindowUnavailable)) throw error;
-			if (unread.lastFailed) throw error.cause;
-			unread.lastFailed = true;
+			const isDown = isServerFault(error.cause);
+			if (isDown && unread.lastFailed) throw error.cause;
+			unread.lastFailed = isDown;
 			unread.transactions.push(ctx.budgetId);
 		}
 	}
@@ -3447,6 +3452,38 @@ function appendBudgetFacts(
 	}
 }
 
+/** How much of a stream came, over the budgets whose list was read. */
+function coverageOf(
+	stream: string,
+	facts: YnabCoverageFacts,
+): { considered: number; covered: number } | null {
+	const accounts = aggregateAccountsCoverage(facts.accounts);
+	switch (stream) {
+		case "accounts":
+			return accounts.accounts;
+		case "account_stats":
+			return accounts.accountStats;
+		case "categories":
+			return aggregateCoverageFacts(facts.categories);
+		case "category_groups":
+			return aggregateCoverageFacts(facts.categoryGroups);
+		case "month_categories":
+			return aggregateCoverageFacts(facts.monthCategories);
+		case "months":
+			return aggregateCoverageFacts(facts.months);
+		case "payee_locations":
+			return aggregatePayeeLocationsCoverage(facts.payeeLocations);
+		case "payees":
+			return aggregateCoverageFacts(facts.payees);
+		case "scheduled_transactions":
+			return aggregateScheduledTransactionsCoverage(facts.scheduledTransactions);
+		case "transactions":
+			return aggregateCoverageFacts(facts.transactions);
+		default:
+			return null;
+	}
+}
+
 async function emitYnabCoverage(
 	emit: CollectContext["emit"],
 	requested: ReadonlyMap<string, unknown>,
@@ -3573,7 +3610,7 @@ export async function ynabCollect(
 
 	const newState: Record<string, unknown> = JSON.parse(JSON.stringify(state));
 	const runProgress: ProgressFn = progress;
-	const incomplete = new Set<string>();
+	const incomplete = new Map<string, number>();
 	const transactionFailures: string[] = [];
 	const unread: UnreadLists = {
 		incomplete,
@@ -3581,7 +3618,8 @@ export async function ynabCollect(
 		transactions: transactionFailures,
 	};
 	const transactionSuccesses = new Set<string>();
-	// These checkpoints describe the whole stream, not just the current budget.
+	// Each checkpoint has a place for every budget, and a budget whose list did
+	// not come keeps its old one there. `account_stats` only has the day.
 	const heldState = new Map<string, Parameters<EmitFn>[0]>();
 	const emitBudgetMessage: EmitFn = (message) => {
 		if (message.type === "STATE") {
@@ -3732,7 +3770,7 @@ export async function ynabCollect(
 		throw monthWalk.error;
 	}
 	if (transactionFailures.length > 0 && transactionSuccesses.size === 0) {
-		incomplete.add("transactions");
+		incomplete.set("transactions", transactionFailures.length);
 	} else {
 		for (const budgetId of transactionFailures) {
 			await transactionGap({ emit, itemNotRead }, {
@@ -3758,28 +3796,42 @@ export async function ynabCollect(
 		});
 	}
 	const finishStream = async (stream: string): Promise<void> => {
-		if (incomplete.has(stream)) {
-			if (!requested.has(stream)) return;
-			const message = stream === "transactions" && transactionFailures.length > 0
-				? "YNAB transaction windows could not be read for one or more budgets."
-				: `YNAB ${["account_stats", "transactions"].includes(stream) ? "accounts" : stream.replaceAll("_", " ")} could not be read for one or more budgets.`;
-			if (reportStreamFailure) {
-				await reportStreamFailure(stream, message, { retryable: true });
-			} else {
-				await emit({
-					type: "SKIP_RESULT",
-					stream,
-					reason: "stream_collection_failed",
-					message,
-					recovery_hint: { action: "retry_by_runtime", retryable: true },
-				});
-			}
-			return;
-		}
 		const checkpoint = heldState.get(stream);
 		if (checkpoint) await emit(checkpoint);
+		const budgetsUnread = incomplete.get(stream);
+		if (budgetsUnread === undefined || !requested.has(stream)) return;
+		const message = stream === "transactions" && transactionFailures.length > 0
+			? "YNAB transaction windows could not be read for one or more budgets, and the next sync asks for them again."
+			: `YNAB ${["account_stats", "transactions"].includes(stream) ? "accounts" : stream.replaceAll("_", " ")} could not be read for one or more budgets, and the next sync asks for them again.`;
+		if (checkpoint) {
+			// The next sync asks again for these budgets alone, so the others go on.
+			const read = coverageOf(stream, coverageFacts);
+			for (const part of notedMissing({
+				ctx,
+				considered: (read?.considered ?? 0) + budgetsUnread,
+				covered: read?.covered ?? 0,
+				message,
+				reason: "ynab_list_unread_deferred",
+				stream,
+				notedInState: true,
+			})) {
+				await emit(part);
+			}
+		} else if (reportStreamFailure && heldState.size === 0) {
+			// Nothing at all was read.
+			await reportStreamFailure(stream, message, { retryable: true });
+		} else {
+			// A reported stream failure would cost the other streams their places.
+			await emit({
+				type: "SKIP_RESULT",
+				stream,
+				reason: "ynab_list_unread",
+				message,
+				recovery_hint: { action: "retry_by_runtime", retryable: true },
+			});
+		}
 	};
-	for (const stream of new Set([...heldState.keys(), ...incomplete])) {
+	for (const stream of new Set([...heldState.keys(), ...incomplete.keys()])) {
 		await finishStream(stream);
 	}
 	const monthCounts = aggregateCoverageFacts(coverageFacts.monthCategories);
@@ -3789,7 +3841,7 @@ export async function ynabCollect(
 		!incomplete.has("month_categories") &&
 		(await reportUnreadMonths(ctx, monthWalk, monthCounts))
 	) {
-		incomplete.add("month_categories");
+		incomplete.set("month_categories", 1);
 	}
 	await emitYnabCoverage(
 		emit,

@@ -34570,7 +34570,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.56",
+				"version": "0.3.57",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",

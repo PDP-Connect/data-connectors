@@ -78,6 +78,7 @@ function madeUpYnab(
 	);
 	/** When YNAB last named a deleted month; only a list of changes does. */
 	const deleted = new Map<string, number>();
+	/** Months (`budget:day`), or budgets whose list of months is damaged. */
 	const failing = new Set<string>();
 	const read: string[] = [];
 	/** Called before each month is answered. */
@@ -104,6 +105,8 @@ function madeUpYnab(
 		if (resource === "transactions")
 			return { transactions: [], server_knowledge: clock };
 		assert.equal(resource, "months", path);
+		if (day === undefined && failing.has(budget))
+			throw new SyntaxError("not JSON");
 		if (day === undefined)
 			return {
 				months: [
@@ -320,6 +323,24 @@ for (const host of HOSTS) {
 			one.assertAll();
 		});
 	}
+
+	test(`${host.name}: a budget whose list of months stays damaged does not hold back the other`, async () => {
+		const ynab = madeUpYnab();
+		const one = app(host, ynab);
+		ynab.failing.add(A);
+		for (let sync = 1; sync <= 4; sync += 1) {
+			const { complete, end, said } = await one.sync();
+			assert.equal(end, "succeeded");
+			assert.equal(complete, false);
+			assert.match(said.join(), /could not be read for one or more budgets/);
+		}
+		// Every month once, and after that only the last ones again.
+		assert.equal(one.stored.size, MONTHS);
+		assert.ok(ynab.read.length <= MONTHS + 4 * AGAIN, `${ynab.read.length}`);
+		ynab.failing.delete(A);
+		await one.finish(5);
+		one.assertAll();
+	});
 
 	test(`${host.name}: a slow-down at the first month fails the sync, as nothing was read`, async () => {
 		const one = app(host, madeUpYnab([A]));
