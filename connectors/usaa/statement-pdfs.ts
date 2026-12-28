@@ -830,10 +830,13 @@ async function extractPdfText(buffer: Buffer): Promise<string> {
 
 /**
  * Determine the statement's closing context: prefer the in-PDF closing date,
- * then the period supplied by the statement index (YYYY-MM), then current
- * year as last resort.
+ * then the period supplied by the statement index (YYYY-MM). Null when neither
+ * gives one: a year is never guessed.
  */
-function resolveClosing(text: string, period: string | null): StatementClosing {
+function resolveClosing(
+	text: string,
+	period: string | null,
+): StatementClosing | null {
 	const fromText = detectStatementClosing(text);
 	if (fromText) {
 		return fromText;
@@ -844,7 +847,7 @@ function resolveClosing(text: string, period: string | null): StatementClosing {
 			return { closingYear: y, closingMonth: m };
 		}
 	}
-	return { closingYear: new Date().getFullYear(), closingMonth: 12 };
+	return null;
 }
 
 /** Parse with the parser for the kind of account. A statement of an account
@@ -961,9 +964,20 @@ export async function parsePdfStatement({
 	/** Other records an earlier version can have made from the same rows. They
 	 *  can include a record of `txns`. */
 	superseded: StatementTxnRecord[];
+	/** Neither the PDF nor the list gave a date, so no row has a known year. */
+	isUndated?: true;
 }> {
 	const text = await extractPdfText(buffer);
 	const closing = resolveClosing(text, period);
+	if (!closing) {
+		return {
+			txns: [],
+			parseMeta: { era: "unknown", year: 0 },
+			reconciliation: { status: "unavailable", reason: "no_period_balances" },
+			superseded: [],
+			isUndated: true,
+		};
+	}
 	const { chosen, best } = runEraParsers(text, closing, kind);
 
 	// The completeness anchor. Computed here because this is the only place

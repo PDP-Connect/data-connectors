@@ -3912,6 +3912,16 @@ async function readPdfStatement(
 			formerAccountId,
 		});
 		const { superseded, txns, parseMeta, reconciliation } = parsed;
+		if (parsed.isUndated) {
+			counters.unknownTemplates += 1;
+			await deps.emit({
+				type: "SKIP_RESULT",
+				stream: "transactions",
+				reason: "pdf_template_unknown",
+				message: `No date could be read for the statement at row ${row.rowIndex + 1}, so its transactions were not saved`,
+			});
+			return nothing;
+		}
 		// The completeness anchor: USAA's own printed period totals say what
 		// this period's transactions must sum to. Report a failed reconciliation
 		// BEFORE the empty-parse early return below, because "the balance moved

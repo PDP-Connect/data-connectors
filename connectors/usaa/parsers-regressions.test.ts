@@ -156,3 +156,21 @@ test("dollar then space then parenthesis is negative", () => {
 	assert.equal(currencyToCents(" $(1,234.56) "), -123456);
 	assert.equal(currencyToCents("$ 123.45"), 12345);
 });
+
+test("a transaction from a statement whose date was not read is still stored", () => {
+	const checked = validateRecord("transactions", {
+		id: "a".repeat(32),
+		account_id: "fixture-account",
+		account_name: null,
+		date: "2026-01-05",
+		description: "Fictional purchase",
+		original_description: "Fictional purchase",
+		category: null,
+		amount: -100,
+		currency: "USD",
+		balance_after_cents: null,
+		check_number: null,
+		source: "pdf_statement_unknown",
+	});
+	assert.equal(checked.ok, true, JSON.stringify(checked));
+});
