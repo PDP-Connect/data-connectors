@@ -18,13 +18,12 @@
  * Incremental for `messages`: a run reads the rows that were added since the
  * last run (by ROWID, because iCloud can add old messages late) and reads the
  * last days again (by message.date, Apple epoch: seconds/nanos since
- * 2001-01-01), because messages can change. `participants` and
- * `attachments` are full resnapshots each run (mutable_state) — every run
- * re-emits the full current set, with no incremental cursor gating either
- * query. Whether that resnapshot is actually cheap depends on the size of
- * the local chat.db; this connector makes no performance claim about it,
- * only a correctness one (see manifests/imessage.json's incremental:false
- * on both streams).
+ * 2001-01-01), because messages can change. `participants` is a full
+ * resnapshot each run (mutable_state): every run re-emits the full current
+ * set. `attachments` reads every row and every file again on each run, but
+ * uploads and sends one only when it is new or something in its record
+ * changed; a full refresh sends all of them. Neither query has an incremental
+ * cursor (see manifests/imessage.json's incremental:false on both streams).
  *
  * Attachment bytes are only ever read from inside a trusted root directory
  * (default ~/Library/Messages/Attachments, override via
@@ -91,6 +90,7 @@ import {
 	planRead,
 	type ReadSince,
 } from "../../packages/polyfill-connectors/src/start-date.ts";
+import { UnchangedUploads } from "../../packages/polyfill-connectors/src/unchanged-uploads.ts";
 import { readAttributedBody } from "./attributed-body.ts";
 import { validateRecord } from "./schemas.ts";
 
@@ -932,19 +932,14 @@ export function readAttachmentFileSync(
 	}
 }
 
-// Resolves the full hydration outcome for one attachment row: bounded local
-// read (gated by resolveSafeAttachmentPath), then blob upload when the
-// runtime has blob-upload bindings. Kept separate from the emit loop so
-// each concern (per-row hydration vs. stream iteration/progress) stays
-// independently readable.
-async function resolveAttachmentHydration(
+// The bounded local read of one attachment row, gated by
+// resolveSafeAttachmentPath. The upload is a step of its own, because a file
+// that is stored already needs only this one.
+function readAttachment(
 	r: AttachmentRow,
-	contentType: string,
-	id: string,
 	maxBytes: number,
 	attachmentsRoot: string,
-	reportBlobUploadGap: () => Promise<void>,
-): Promise<AttachmentHydrationResult> {
+): AttachmentHydrationResult {
 	if (!r.filename) {
 		return {
 			blobRef: null,
@@ -979,7 +974,15 @@ async function resolveAttachmentHydration(
 			sizeBytes: null,
 		};
 	}
-	const local = readAttachmentFileSync(safe.path, maxBytes);
+	return readAttachmentFileSync(safe.path, maxBytes);
+}
+
+async function uploadAttachment(
+	local: AttachmentHydrationResult,
+	contentType: string,
+	id: string,
+	reportBlobUploadGap: () => Promise<void>,
+): Promise<AttachmentHydrationResult> {
 	if (!(local.hydrationStatus === "deferred" && local.bytes)) {
 		return local;
 	}
@@ -1018,6 +1021,7 @@ async function emitAttachmentRows({
 	progress,
 	replacesLists,
 	reportBlobUploadGap,
+	uploads,
 }: {
 	attachmentsRoot: string;
 	db: DatabaseSync;
@@ -1030,6 +1034,7 @@ async function emitAttachmentRows({
 	replacesLists: boolean;
 	reportBlobUploadGap: () => Promise<void>;
 	progress: (message: string, extra?: Record<string, unknown>) => Promise<void>;
+	uploads: UnchangedUploads;
 }): Promise<number> {
 	if (
 		!(
@@ -1041,19 +1046,45 @@ async function emitAttachmentRows({
 	}
 	const hasChatJoin = tableExists(db, "chat_message_join");
 	const rows = queryAttachmentRows(db, hasChatJoin);
-	let emitted = 0;
+	let checked = 0;
+	const reportProgress = async () => {
+		connectorDiagnostic("imessage", "stage_progress", {
+			phase: "emit",
+			pass: "emit",
+			stream: "attachments",
+			item: checked,
+		});
+		await progress(`Checked ${checked} attachments`, {
+			stream: "attachments",
+		});
+	};
 	for (const r of rows) {
+		// Before the work, so that files with nothing new count too.
+		if (checked > 0 && checked % ATTACHMENT_PROGRESS_INTERVAL === 0) {
+			await reportProgress();
+		}
+		checked += 1;
 		const filename = r.filename
 			? basename(r.filename)
 			: `attachment-${r.rowid}`;
 		const contentType = r.mime_type || "application/octet-stream";
 		const id = attachmentRecordId(r.filename ?? `rowid:${r.rowid}`, r.rowid);
-		const result = await resolveAttachmentHydration(
-			r,
+		const local = readAttachment(r, maxBytes, attachmentsRoot);
+		const said = {
+			message_id: r.message_guid || String(r.message_id),
+			chat_id: r.chat_id ? String(r.chat_id) : null,
+			filename,
+			content_type: contentType,
+			size_bytes: local.sizeBytes,
+			content_sha256: local.contentSha256,
+		};
+		if (local.bytes && delivered.has(id) && uploads.isUnchanged(id, said)) {
+			continue;
+		}
+		const result = await uploadAttachment(
+			local,
 			contentType,
 			id,
-			maxBytes,
-			attachmentsRoot,
 			reportBlobUploadGap,
 		);
 		if (!result.blobRef && !replacesLists && delivered.has(id)) {
@@ -1062,11 +1093,8 @@ async function emitAttachmentRows({
 		}
 
 		const record: RecordData = {
+			...said,
 			id,
-			message_id: r.message_guid || String(r.message_id),
-			chat_id: r.chat_id ? String(r.chat_id) : null,
-			filename,
-			content_type: contentType,
 			size_bytes: result.sizeBytes,
 			content_sha256: result.contentSha256,
 			hydration_status: result.hydrationStatus,
@@ -1077,33 +1105,14 @@ async function emitAttachmentRows({
 		// One that the person did not choose is not sent, so it has no bytes there.
 		if (result.blobRef && isRecordSelected?.("attachments", record) !== false) {
 			delivered.add(id);
-		}
-		emitted += 1;
-
-		if (emitted % ATTACHMENT_PROGRESS_INTERVAL === 0) {
-			connectorDiagnostic("imessage", "stage_progress", {
-				phase: "emit",
-				pass: "emit",
-				stream: "attachments",
-				item: emitted,
-			});
-			await progress(`Imported ${emitted} attachments`, {
-				stream: "attachments",
-			});
+			// A record that fails its check was reported, not stored.
+			if (validateRecord("attachments", record).ok) {
+				uploads.remember(id, said);
+			}
 		}
 	}
-	if (emitted > 0 && emitted % ATTACHMENT_PROGRESS_INTERVAL !== 0) {
-		connectorDiagnostic("imessage", "stage_progress", {
-			phase: "emit",
-			pass: "emit",
-			stream: "attachments",
-			item: emitted,
-		});
-		await progress(`Imported ${emitted} attachments`, {
-			stream: "attachments",
-		});
-	}
-	return emitted;
+	if (checked > 0) await reportProgress();
+	return checked;
 }
 
 // Guarded so importing this module (e.g. from a unit test that only wants
@@ -1331,11 +1340,15 @@ if (isMainModule(import.meta.url)) {
 					tableExists(db, "message_attachment_join");
 				// Also read for a full refresh: it cannot bring back bytes that left
 				// this Mac.
-				const delivered = new DeliveredBytes(
-					(state.attachments as { with_bytes?: unknown } | undefined)
-						?.with_bytes,
+				const saved = state.attachments as
+					| { fingerprints?: unknown; with_bytes?: unknown }
+					| undefined;
+				const delivered = new DeliveredBytes(saved?.with_bytes);
+				const uploads = new UnchangedUploads(
+					saved?.fingerprints,
+					collectionMode,
 				);
-				const emitted = await emitAttachmentRows({
+				const checked = await emitAttachmentRows({
 					attachmentsRoot,
 					db,
 					delivered,
@@ -1349,8 +1362,9 @@ if (isMainModule(import.meta.url)) {
 						emit,
 						stream: "attachments",
 					}),
+					uploads,
 				});
-				if (emitted === 0 && !hasAttachmentTables) {
+				if (checked === 0 && !hasAttachmentTables) {
 					await emit({
 						type: "SKIP_RESULT",
 						stream: "attachments",
@@ -1365,6 +1379,7 @@ if (isMainModule(import.meta.url)) {
 						stream: "attachments",
 						cursor: {
 							synced_at: new Date().toISOString(),
+							fingerprints: uploads.toState(),
 							with_bytes: delivered.toString(),
 						},
 					});

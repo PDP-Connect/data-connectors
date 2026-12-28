@@ -1814,7 +1814,7 @@ test("imessage.json declares incremental:false for attachments and participants,
 	assert.equal(
 		attachments.incremental,
 		false,
-		"attachments emits a full resnapshot every run (no cursor gates the query) — incremental:true would misrepresent that to callers",
+		"attachments reads every row again on every run (no cursor gates the query) — incremental:true would misrepresent that to callers",
 	);
 
 	const messages = byName.get("messages");

@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 // A photo that was copied once stays copied, also when its file leaves this
-// Mac or an upload fails. All data is invented.
+// Mac or an upload fails, and is not copied again while nothing about it
+// changed. All data is invented.
 
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
@@ -11,6 +12,7 @@ import { createServer, type IncomingMessage } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
 import {
 	connectorEntrypoint,
@@ -121,6 +123,9 @@ async function withBlobServer<T>(
 }
 
 interface Photos {
+	/** The saved position of the attachments; a test can change it. */
+	readonly position: () => Record<string, unknown>;
+	readonly query: (sql: string) => void;
 	readonly remove: (name: string) => Promise<void>;
 	readonly write: (name: string, bytes: number[]) => Promise<void>;
 	readonly sync: (options?: {
@@ -151,6 +156,12 @@ async function withPhotos(run: (photos: Photos) => Promise<void>) {
 			messages: [message(1, "with-photos", { hasAttachments: true })],
 		});
 		await run({
+			position: () => state.attachments as Record<string, unknown>,
+			query: (sql) => {
+				const db = new DatabaseSync(dbPath);
+				db.exec(sql);
+				db.close();
+			},
 			remove: (name) => rm(join(root, `${name}.jpg`)),
 			write: (name, bytes) =>
 				writeFile(join(root, `${name}.jpg`), Buffer.from(bytes)),
@@ -185,6 +196,10 @@ async function withPhotos(run: (photos: Photos) => Promise<void>) {
 
 const seen = (rows: Record<string, unknown>[]) =>
 	rows.map((row) => [row.filename, row.hydration_status]);
+const BOTH = [
+	["one.jpg", "hydrated"],
+	["two.jpg", "hydrated"],
+];
 
 test("a photo keeps its bytes when its file leaves this Mac, for as long as it is away", async () => {
 	await withPhotos(async ({ remove, sync, write }) => {
@@ -214,12 +229,12 @@ test("a failed or unavailable upload does not replace a photo that was copied", 
 		await write("one", [1]);
 		await write("two", [2]);
 		assert.equal((await sync()).length, 2);
+		await write("one", [3]);
+		await write("two", [4]);
 		assert.deepEqual(seen(await sync({ status: 400 })), []);
 		assert.deepEqual(seen(await sync({ upload: false })), []);
-		assert.deepEqual(seen(await sync()), [
-			["one.jpg", "hydrated"],
-			["two.jpg", "hydrated"],
-		]);
+		assert.deepEqual(seen(await sync()), BOTH);
+		assert.deepEqual(await sync(), []);
 	});
 });
 
@@ -236,14 +251,84 @@ test("a host that keeps only what a sync sends gets every attachment", async () 
 });
 
 test("a photo that was not chosen does not count as copied", async () => {
-	await withPhotos(async ({ remove, sync, write }) => {
+	await withPhotos(async ({ position, remove, sync, write }) => {
 		await write("one", [1]);
 		assert.deepEqual(seen(await sync({ only: "another-attachment" })), []);
+		assert.deepEqual(position().fingerprints, {});
 		await remove("one");
 		// It was never sent, so its record still arrives.
 		assert.deepEqual(seen(await sync()), [
 			["one.jpg", "missing"],
 			["two.jpg", "missing"],
 		]);
+	});
+});
+
+test("a photo that was copied is not copied again, except by a full refresh", async () => {
+	await withPhotos(async ({ sync, write }) => {
+		await write("one", [1]);
+		await write("two", [2]);
+		assert.deepEqual(seen(await sync()), BOTH);
+		assert.deepEqual(await sync(), []);
+		assert.deepEqual(await sync({ upload: false }), []);
+		// This app replaces the whole list then, so every photo has to arrive.
+		assert.deepEqual(seen(await sync({ collectionMode: "full_refresh" })), BOTH);
+		assert.deepEqual(await sync(), []);
+		await write("two", [3]);
+		assert.deepEqual(seen(await sync()), [["two.jpg", "hydrated"]]);
+		assert.deepEqual(await sync(), []);
+	});
+});
+
+test("a photo whose message changed is sent again, with its file", async () => {
+	await withPhotos(async ({ query, sync, write }) => {
+		await write("one", [1]);
+		await write("two", [2]);
+		await sync();
+		query("UPDATE message SET guid = 'another-guid'");
+		const again = await sync();
+		assert.deepEqual(seen(again), BOTH);
+		assert.deepEqual(
+			again.map((row) => row.message_id),
+			["another-guid", "another-guid"],
+		);
+		assert.ok(again.every((row) => row.blob_ref));
+		assert.deepEqual(await sync(), []);
+	});
+});
+
+test("a position from an older version copies once more, and then nothing", async () => {
+	await withPhotos(async ({ position, sync, write }) => {
+		await write("one", [1]);
+		await write("two", [2]);
+		await sync();
+		const { with_bytes: before } = position();
+		assert.match(String(before), /^[\w-]{16}$/);
+		delete position().fingerprints;
+		assert.deepEqual(seen(await sync()), BOTH);
+		assert.equal(position().with_bytes, before);
+		assert.deepEqual(await sync(), []);
+	});
+});
+
+test("a photo of two messages is copied once, and does not keep the one that was deleted", async () => {
+	await withPhotos(async ({ query, sync, write }) => {
+		await write("one", [1]);
+		query(
+			"INSERT INTO message (ROWID, guid, handle_id, is_from_me, date) SELECT 2, 'forwarded', handle_id, is_from_me, date FROM message",
+		);
+		query("INSERT INTO message_attachment_join SELECT 2, 100");
+		const messagesOf = (rows: Record<string, unknown>[]) =>
+			rows
+				.filter((row) => row.filename === "one.jpg")
+				.map((row) => row.message_id);
+		const both = messagesOf(await sync());
+		assert.deepEqual([...both].sort(), ["forwarded", "with-photos"]);
+		assert.deepEqual(messagesOf(await sync()), []);
+		// The record that is stored names the message that was sent last.
+		query(`DELETE FROM message WHERE guid = '${both[1]}'`);
+		const later = [...messagesOf(await sync()), ...messagesOf(await sync())];
+		assert.deepEqual(later, [both[0]]);
+		assert.deepEqual(messagesOf(await sync()), []);
 	});
 });
