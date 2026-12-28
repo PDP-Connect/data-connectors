@@ -79,6 +79,7 @@ import type {
 	CaptureSession,
 	LocatorProbe,
 } from "../../packages/polyfill-connectors/src/fixture-capture.ts";
+import { type NotedMissing, notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { savePlaywrightDownload } from "../../packages/polyfill-connectors/src/playwright-download.ts";
 import {
 	extractStatementContentFingerprint,
@@ -1517,6 +1518,8 @@ export interface EmitDeps {
 	emit: EmitFn;
 	emitRecord: EmitRecordFn;
 	emittedAt: string;
+	/** Which app is syncing, for the notice of missing days. */
+	host?: NotedMissing["ctx"] | undefined;
 	/** Asked before a delete is sent. Absent: the host takes deletes. */
 	isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
 	maxSeenByAccount: Record<string, TransactionCursor>;
@@ -1867,8 +1870,32 @@ export async function emitTransactionsForAccount(
 		// An export limited by the request's own dates may start after the prior
 		// position, so the days between the two may not have been read.
 		const limited = Boolean(deps.requested.get("transactions")?.time_range);
+		// The saved day is the day of a row Chase listed. A file that starts after
+		// it lacks that row: hold the day, until a second file starts the same.
+		const { late_start: heldStart, ...rest } = prior ?? {};
+		const [firstDate] = transactions.flatMap((t) => (t.date ? [t.date] : [])).sort();
+		if (
+			activity === "date_range" &&
+			!limited &&
+			prior?.max_seen_date &&
+			firstDate !== undefined &&
+			firstDate > prior.max_seen_date &&
+			firstDate !== heldStart
+		) {
+			deps.maxSeenByAccount[account.internal_id] = {
+				...prior,
+				late_start: firstDate,
+			};
+			await deps.emit({
+				type: "PROGRESS",
+				stream: "transactions",
+				message:
+					"A Chase file started later than expected. The next sync asks for those days again.",
+			});
+			return rejected;
+		}
 		deps.maxSeenByAccount[account.internal_id] = {
-			...(prior ?? {}),
+			...rest,
 			// An export can hold a transaction dated in the future. That does not
 			// prove it has the days up to then.
 			max_seen_date: maxDate < today ? maxDate : today,
@@ -2747,6 +2774,26 @@ export async function emitTransactionsDetailCoverage(
 	deps: EmitDeps,
 	outcomes: readonly AccountDetailOutcome[],
 ): Promise<void> {
+	// Accounts whose saved day this run held, for a file that began after it.
+	// One notice for all: a stream has one report of what is missing.
+	const held = Object.entries(deps.maxSeenByAccount).filter(
+		([id, { late_start }]) =>
+			late_start && late_start !== deps.txState.per_account?.[id]?.late_start,
+	).length;
+	if (deps.wantsTransactions && held > 0) {
+		for (const message of notedMissing({
+			ctx: deps.host ?? {},
+			considered: held,
+			covered: 0,
+			message:
+				"A Chase file started later than expected, so some days are missing. The next sync asks for them again.",
+			reason: "transactions_late_start_deferred",
+			stream: "transactions",
+			notedInState: true,
+		})) {
+			await deps.emit(message);
+		}
+	}
 	if (!(deps.wantsTransactions && deps.wantsAccounts)) {
 		return;
 	}
@@ -3435,6 +3482,7 @@ if (isMainModule(import.meta.url)) {
 				emit,
 				emitRecord,
 				emittedAt,
+				host: ctx,
 				isRecordSelected: ctx.isRecordSelected,
 				maxSeenByAccount,
 				progress,

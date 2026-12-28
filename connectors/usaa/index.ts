@@ -70,6 +70,7 @@ import {
 	openFingerprintCursor,
 	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { type NotedMissing, notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { readPlaywrightDownloadBufferDetailed } from "../../packages/polyfill-connectors/src/playwright-download.ts";
 import { statementFingerprintExcludeKeys } from "../../packages/polyfill-connectors/src/statement-content-fingerprint.ts";
@@ -269,6 +270,8 @@ export interface EmitDeps {
 	credentials?: Readonly<Record<string, string>>;
 	emit: EmitFn;
 	emitRecord: EmitRecordFn;
+	/** Which app is syncing, for the notice of missing days. */
+	host?: NotedMissing["ctx"];
 	itemNotRead?: BrowserCollectContext["itemNotRead"];
 	reauthenticate?: (input: {
 		context: BrowserContext;
@@ -3206,7 +3209,22 @@ export async function emitTransactionsDetailCoverage(
 	outcomes: readonly AccountTransactionOutcome[],
 	enumerationComplete: boolean,
 	wantsAccounts = true,
+	/** Accounts whose saved day this run held, for a file that began late. */
+	lateStarts = 0,
 ): Promise<void> {
+	const notice =
+		lateStarts > 0
+			? notedMissing({
+					ctx: deps.host ?? {},
+					considered: lateStarts,
+					covered: 0,
+					message:
+						"A USAA file started later than expected, so some days are missing. The next sync asks for them again.",
+					reason: "transactions_late_start_deferred",
+					stream: "transactions",
+					notedInState: true,
+				})
+			: [];
 	// A partial sweep's `outcomes` (whatever accounts were reached before a
 	// session death) is never the true denominator, even when non-empty — so
 	// suppress unconditionally on `!enumerationComplete`, not only when
@@ -3215,6 +3233,7 @@ export async function emitTransactionsDetailCoverage(
 		!enumerationComplete &&
 		!outcomes.some((outcome) => outcome.kind === "unaccounted")
 	) {
+		for (const message of notice) await deps.emit(message);
 		return;
 	}
 	const coverage = buildKnownDetailCoverage({
@@ -3225,16 +3244,23 @@ export async function emitTransactionsDetailCoverage(
 	});
 	if (wantsAccounts) {
 		await deps.emit(coverage);
+		for (const message of notice) await deps.emit(message);
 		return;
 	}
+	// This report has the same name as the notice's, and a stream has one: the
+	// held accounts are left out of what it counts as covered.
+	const counted = notice.some((message) => message.type === "DETAIL_COVERAGE");
 	await emitDetailCoverage(deps, {
 		stream: "transactions",
 		stateStream: "transactions",
 		requiredKeys: [],
 		hydratedKeys: [],
 		considered: outcomes.length,
-		covered: coverage.hydrated_keys.length,
+		covered: coverage.hydrated_keys.length - (counted ? lateStarts : 0),
 	});
+	for (const message of notice) {
+		if (message.type !== "DETAIL_COVERAGE") await deps.emit(message);
+	}
 }
 
 export interface PendingExportWindow {
@@ -3480,12 +3506,33 @@ export async function processAccountTransactions(
 	// Keep useful suffix records, but neither advance the original watermark
 	// nor acknowledge a served account gap until the requested window succeeds.
 	if (incompleteWindow) return { ...uncoveredWindow, ...exported };
+	// A saved day on which the export gave a row, and a file that starts after
+	// it: that row is missing. Hold the day until a second file starts the same.
+	const [firstDate] = Object.values(csvResult.exported).map(([date]) => date).sort();
+	const lateStart =
+		result.outcome.kind === "hydrated" &&
+		priorLastDate !== null &&
+		usedSince !== null &&
+		usedSince <= priorLastDate &&
+		firstDate !== undefined &&
+		firstDate > priorLastDate &&
+		firstDate !== prior?.late_start &&
+		Object.values(prior?.exported ?? {}).some(([date]) => date === priorLastDate);
+	if (lateStart) {
+		await deps.emit({
+			type: "PROGRESS",
+			stream: "transactions",
+			message:
+				"A USAA file started later than expected. The next sync asks for those days again.",
+		});
+	}
 	return result.outcome.kind === "gap"
 		? { ...carried, ...result, ...exported, pending_export: continuation,
 			...(csvResult.partialGapReported ? { partialGapReported: true as const } : {}),
 		}
 		: {
 				...result,
+				...(lateStart ? { last_date: priorLastDate, late_start: firstDate } : {}),
 				...exported,
 				...(csvResult.pendingSince
 					? { pending_since: csvResult.pendingSince }
@@ -3577,6 +3624,7 @@ export async function runTransactionsStream(
 		TRANSACTION_ACCOUNT_TYPE_RE.test(a.account_type),
 	);
 	const outcomes: AccountTransactionOutcome[] = [];
+	let lateStarts = 0;
 	for (let i = 0; i < transactionAccounts.length; i += 1) {
 		const a = transactionAccounts[i];
 		if (!a) {
@@ -3626,6 +3674,7 @@ export async function runTransactionsStream(
 			continue;
 		}
 		outcomes.push(result.outcome);
+		if (result.late_start) lateStarts += 1;
 		if (result.outcome.kind === "gap" && !result.partialGapReported) {
 			await deps.emit(
 				buildAccountTransactionDetailGap(result.outcome, result.pending_export),
@@ -3642,6 +3691,7 @@ export async function runTransactionsStream(
 		// Persist unresolved windows even without a watermark; replacing clears settled metadata.
 		transactionsCursor[accountKey] = {
 			last_date: result.last_date,
+			...(result.late_start ? { late_start: result.late_start } : {}),
 			...(result.exported ? { exported: result.exported } : {}),
 			...(result.pending_since ? { pending_since: result.pending_since } : {}),
 			...(result.pending_export
@@ -3666,6 +3716,7 @@ export async function runTransactionsStream(
 		outcomes,
 		!streamState.sessionDeadMidRun,
 		requested.has("accounts"),
+		lateStarts,
 	);
 	return transactionsCursor;
 }
@@ -4837,6 +4888,7 @@ export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 		credentials: ctx.credentials,
 		emit,
 		emitRecord,
+		host: ctx,
 		itemNotRead: ctx.itemNotRead,
 		servedAccountTransactionGaps,
 		servedAccountTransactionWindows: buildServedAccountTransactionWindowLookup(
