@@ -13,7 +13,7 @@ test("the wider Claude Code scope receives an unchanged config inventory record 
 	const stream = "config_inventory";
 	try {
 		await writeFile(join(home, "settings.json"), "{}\n");
-		const pass = async (resources?: string[], cursor?: unknown) => {
+		const pass = async (resources?: string[], cursor?: unknown, mode?: "full_refresh") => {
 			const out = await runConnectorProtocolSubprocess({
 				allowFailedDone: true,
 				cwd: join(import.meta.dirname, "../.."),
@@ -24,6 +24,7 @@ test("the wider Claude Code scope receives an unchanged config inventory record 
 				},
 				start: {
 					type: "START",
+					...(mode ? { collection_mode: mode } : {}),
 					scope: {
 						streams: [{ name: stream, ...(resources ? { resources } : {}) }],
 					},
@@ -47,6 +48,9 @@ test("the wider Claude Code scope receives an unchanged config inventory record 
 		const wide = await pass(undefined, narrow.cursor);
 		assert.equal(wide.delivered.length, 1);
 		assert.deepEqual((await pass(undefined, wide.cursor)).delivered, []);
+		const refreshed = await pass(undefined, wide.cursor, "full_refresh");
+		assert.equal(refreshed.delivered.length, 1);
+		assert.deepEqual((await pass(undefined, refreshed.cursor)).delivered, []);
 	} finally {
 		await rm(home, { recursive: true, force: true });
 	}
