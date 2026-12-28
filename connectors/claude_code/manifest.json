@@ -9,7 +9,7 @@
 	},
 	"connector_key": "claude-code",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-	"version": "0.3.59",
+	"version": "0.3.60",
 	"display_name": "Claude Code",
 	"brand": {
 		"icon": "icon.svg",
@@ -274,6 +274,7 @@
 		},
 		{
 			"name": "attachments",
+			"selected_by_default": false,
 			"required": true,
 			"description": "Non-message events: hook outputs, tool uses, file snapshots, plus tool-results blob files written to disk.",
 			"compaction_fingerprint": {
