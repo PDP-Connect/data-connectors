@@ -1005,6 +1005,37 @@ for (const keptFolder of [false, true]) {
 	});
 }
 
+test("a sync with nothing new still shows how far it is, and sends only the renamed file", async (t) => {
+	const person = await Person.create(t);
+	const { env } = await uploadServer(t);
+	const sync = (lastName: string) =>
+		person.sync(
+			TWO_PICTURES,
+			{ env, streams: ["attachments"] },
+			{
+				attachments: Array.from({ length: 26 }, (_, i) =>
+					exported(
+						Buffer.from(`invented picture ${i}`),
+						T0 + i * 1000,
+						i === 25 ? lastName : `image-${i}.jpg`,
+					),
+				),
+			},
+		);
+	const progress = (messages: readonly EmittedMessage[]) =>
+		messages.flatMap((m) =>
+			m.type === "PROGRESS" && m.message.startsWith("Checked ")
+				? [m.message]
+				: [],
+		);
+	await sync("last.jpg");
+	const quiet = await sync("last.jpg");
+	assert.equal(sentIds(quiet, "attachments").length, 0);
+	assert.deepEqual(progress(quiet), ["Checked 25 of 26 attachments"]);
+	const renamed = await sync("renamed.jpg");
+	assert.equal(sentIds(renamed, "attachments").length, 1);
+});
+
 test("a picture whose message became known is sent again, with its file", async (t) => {
 	const { only, sync } = await pictureSyncs(t);
 	await sync({ database: { ...TWO_PICTURES, messageAttachments: [] } });

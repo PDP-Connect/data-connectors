@@ -1203,10 +1203,23 @@ async function emitAttachmentRows({
 		emit,
 		stream: "attachments",
 	});
-	let emitted = 0;
+	let checked = 0;
 	let refused = 0;
 	let unread = 0;
 	for (const file of files) {
+		// Before the work, so that files with nothing new count too.
+		if (checked > 0 && checked % ATTACHMENT_PROGRESS_INTERVAL === 0) {
+			connectorDiagnostic("signal", "stage_progress", {
+				phase: "emit",
+				pass: "emit",
+				stream: "attachments",
+				item: checked,
+			});
+			await progress(`Checked ${checked} of ${files.length} attachments`, {
+				stream: "attachments",
+			});
+		}
+		checked += 1;
 		const local = readExportedAttachment(file.path, maxBytes, exportRoot);
 		const digest = local.contentSha256 ?? (await fileDigest(file.path));
 		if (digest === null) unread += 1;
@@ -1249,21 +1262,8 @@ async function emitAttachmentRows({
 			blob_ref: result.blobRef,
 		};
 		await emitRecord("attachments", record);
-		emitted += 1;
 		if (result.blobRef && (isRecordSelected?.("attachments", record) ?? true)) {
 			withFile.add(record, fingerprint);
-		}
-
-		if (emitted % ATTACHMENT_PROGRESS_INTERVAL === 0) {
-			connectorDiagnostic("signal", "stage_progress", {
-				phase: "emit",
-				pass: "emit",
-				stream: "attachments",
-				item: emitted,
-			});
-			await progress(`Imported ${emitted} attachments`, {
-				stream: "attachments",
-			});
 		}
 	}
 	return { refused, unread };
