@@ -294,3 +294,12 @@ test("validateNetflixExportArtifact refuses unclear dates under a heading with a
 
 	assert.equal(validation.status, "ambiguous_date_order");
 });
+
+test("validateNetflixExportArtifact refuses a file with more rows than the import takes", () => {
+	const csv = `Title,Date\n${"Show,2024-01-15\n".repeat(100_001)}`;
+	const validation = validateNetflixExportArtifact(csv, {
+		fileName: "NetflixViewingHistory.csv",
+	});
+
+	assert.equal(validation.status, "too_large");
+});

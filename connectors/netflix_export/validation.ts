@@ -117,7 +117,8 @@ function buildValidationFromArtifact(
 	const { headers, rows, error } = parseCSVContentForValidation(
 		artifact.csvText,
 	);
-	if (error?.startsWith("CSV file exceeds maximum size")) {
+	// The import refuses both: too many bytes and too many rows.
+	if (error && /^CSV (?:file )?exceeds maximum (?:size|rows)/u.test(error)) {
 		return {
 			...base,
 			remediation: remediationFor("too_large"),
