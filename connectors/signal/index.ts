@@ -145,6 +145,7 @@ import {
 	type ReferenceBlobRef,
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
+import { UnchangedUploads } from "../../packages/polyfill-connectors/src/unchanged-uploads.ts";
 import {
 	buildConversationRecord,
 	buildMessageRecord,
@@ -1124,22 +1125,19 @@ async function uploadExportedAttachment(
  * without its file must never replace one of these: once the message has
  * expired in Signal, no sync can bring the file back.
  *
- * Beside the ids stands what each record said when it was stored, for the
- * files of this export. An ordinary sync uploads a file only when it is new or
- * something in its record changed. A full refresh uploads all of them again;
- * that is how a file that the server lost comes back.
+ * Beside the ids stands what each record said, see `UnchangedUploads`.
  */
 class StoredWithFile {
-	readonly #fullRefresh: boolean;
 	readonly #ids: Set<unknown>;
-	readonly #next = new Map<string, string>();
-	readonly #prior: Record<string, unknown>;
+	readonly #uploads: UnchangedUploads;
 
 	constructor(ctx: CollectContext) {
 		const saved = savedObject(ctx.state.attachments);
-		this.#fullRefresh = ctx.collectionMode === "full_refresh";
 		this.#ids = new Set(Array.isArray(saved.with_file) ? saved.with_file : []);
-		this.#prior = savedObject(saved.fingerprints);
+		this.#uploads = new UnchangedUploads(
+			saved.fingerprints,
+			ctx.collectionMode,
+		);
 	}
 
 	has(id: string): boolean {
@@ -1147,29 +1145,23 @@ class StoredWithFile {
 	}
 
 	/** Whether this file is stored and its record says the same as then. */
-	isUnchanged(id: string, fingerprint: string): boolean {
-		const key = id.slice(0, FINGERPRINT_LENGTH);
-		const unchanged =
-			!this.#fullRefresh &&
-			this.#ids.has(key) &&
-			this.#prior[key] === fingerprint;
-		if (unchanged) this.#next.set(key, fingerprint);
-		return unchanged;
+	isUnchanged(id: string, said: RecordData): boolean {
+		return this.has(id) && this.#uploads.isUnchanged(id, said);
 	}
 
-	add(record: RecordData, fingerprint: string): void {
-		const key = String(record.id).slice(0, FINGERPRINT_LENGTH);
-		this.#ids.add(key);
+	add(record: RecordData, said: RecordData): void {
+		const id = String(record.id);
+		this.#ids.add(id.slice(0, FINGERPRINT_LENGTH));
 		// A record that fails its check was reported, not stored.
 		if (validateRecord("attachments", record).ok) {
-			this.#next.set(key, fingerprint);
+			this.#uploads.remember(id, said);
 		}
 	}
 
 	/** Older versions read `with_file` as this list, so it keeps its shape. */
 	cursor(): { fingerprints: Record<string, string>; with_file: unknown[] } {
 		return {
-			fingerprints: Object.fromEntries(this.#next),
+			fingerprints: this.#uploads.toState(),
 			with_file: [...this.#ids],
 		};
 	}
@@ -1228,14 +1220,14 @@ async function emitAttachmentRows({
 		const link = links.find(file);
 		const contentType = link.contentType || "application/octet-stream";
 		// The content is named here because a kept folder's id is only the path.
-		const fingerprint = recordFingerprint({
+		const said = {
 			message_id: link.messageId,
 			filename: basename(file.path),
 			content_type: contentType,
 			size_bytes: local.sizeBytes ?? file.size,
 			content_sha256: digest,
-		}).slice(0, FINGERPRINT_LENGTH);
-		if (digest !== null && withFile.isUnchanged(id, fingerprint)) {
+		};
+		if (digest !== null && withFile.isUnchanged(id, said)) {
 			stored.add(file, digest, "hydrated");
 			continue;
 		}
@@ -1263,7 +1255,7 @@ async function emitAttachmentRows({
 		};
 		await emitRecord("attachments", record);
 		if (result.blobRef && (isRecordSelected?.("attachments", record) ?? true)) {
-			withFile.add(record, fingerprint);
+			withFile.add(record, said);
 		}
 	}
 	return { refused, unread };
