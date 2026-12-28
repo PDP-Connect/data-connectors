@@ -817,8 +817,9 @@ function parseDetailItem(
 	);
 	const qtyOverlayText = textOf(qtyOverlayEl).trim();
 	const weighed = shownWeightUnit !== null;
-	const quantity =
+	const count =
 		!weighed && INT_RE.test(qtyOverlayText) ? Number(qtyOverlayText) : 1;
+	const quantity = count >= 1 && count <= 999 ? count : 1;
 	const prices = weighed
 		? pricesFromWeight(
 				null,
@@ -971,14 +972,19 @@ function parseFopoDetailItem(
 	const weightUnit = qtyMatch?.[2] ?? rates[0]?.unit ?? null;
 	const weighed =
 		weightUnit !== null || (shownQty !== null && !Number.isInteger(shownQty));
-	const quantity = !weighed && shownQty !== null && shownQty > 0 ? shownQty : 1;
+	// A counted quantity outside the record's range is as good as none shown.
+	const counted =
+		!weighed && shownQty !== null && shownQty > 0 && shownQty <= 999
+			? shownQty
+			: null;
+	const quantity = counted ?? 1;
 	const prices = weighed
 		? pricesFromWeight(line_total, shownRate, shownQty, weightUnit, store, [
 				priceText ?? null,
 				qtyText,
 			])
 		: // A unit price needs a quantity the row actually shows.
-			pricesFromLineTotal(line_total, shownQty ?? 0, store, [
+			pricesFromLineTotal(line_total, counted ?? 0, store, [
 				priceText ?? null,
 			]);
 
@@ -1060,8 +1066,9 @@ function parseUfpoDetailItem(
 		null;
 	const weighed =
 		weightUnit !== null || (shownQty !== null && !Number.isInteger(shownQty));
-	const quantity =
+	const count =
 		!weighed && INT_RE.test(quantityText) ? Number(quantityText) : 1;
+	const quantity = count >= 1 && count <= 999 ? count : 1;
 	const totalText = normText(cells.at(-1));
 	const line_total = totalText.match(ITEM_MONEY_RE)?.[1]?.trim() ?? null;
 	// An amount beside the weight is a rate only with a per-weight suffix.
