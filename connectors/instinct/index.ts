@@ -325,8 +325,16 @@ const PROGRESS_EVERY_WINDOWS = 50;
 export interface GraphqlEvaluateArgs {
 	readonly apiUrl: string;
 	readonly document: string;
+	readonly silenceMs: number;
 	readonly vars: Readonly<Record<string, unknown>>;
 }
+
+/**
+ * How long the in-page request waits while nothing arrives. The desktop host
+ * has no limit of its own: there, an answer that never comes would hold the
+ * whole sync until the host ends it. A slow answer that still arrives goes on.
+ */
+const REQUEST_SILENCE_MS = 25_000;
 
 /**
  * The exact request descriptor handed into the page. Split out so the URL and
@@ -336,7 +344,12 @@ export function graphqlEvaluateArgs(
 	query: string,
 	variables: Readonly<Record<string, unknown>> = {},
 ): GraphqlEvaluateArgs {
-	return { apiUrl: API_URL, document: query, vars: variables };
+	return {
+		apiUrl: API_URL,
+		document: query,
+		silenceMs: REQUEST_SILENCE_MS,
+		vars: variables,
+	};
 }
 
 /**
@@ -354,11 +367,12 @@ export function graphqlEvaluateArgs(
  * an evaluation that answered nothing (the host turns a page error into
  * null), which the host adapter reports as an invalid transfer marker, or
  * as a failed transfer when the page moved while a large answer was being
- * read back in chunks.
+ * read back in chunks. That host also ends an evaluation after 30 seconds, so
+ * a slow answer can be cut off there.
  */
 export function isPageInterruption(error: unknown): boolean {
 	const message = error instanceof Error ? error.message : String(error);
-	return /Execution context was destroyed|context or browser has been closed|Target (?:page, context or browser )?(?:has been )?closed|frame was detached|Navigating frame was detached|navigation|PageShim evaluation (?:returned an invalid transfer marker|transfer failed)/i.test(
+	return /Execution context was destroyed|context or browser has been closed|Target (?:page, context or browser )?(?:has been )?closed|frame was detached|Navigating frame was detached|navigation|PageShim bridge call evaluate timed out|PageShim evaluation (?:returned an invalid transfer marker|transfer failed)/i.test(
 		message,
 	);
 }
@@ -387,11 +401,15 @@ async function evaluateGraphql(
 		async ({
 			apiUrl,
 			document,
+			silenceMs,
 			vars,
 		}: GraphqlEvaluateArgs): Promise<GraphqlFetchResult> => {
-			let response: Response;
+			const controller = new AbortController();
+			let silence = setTimeout(() => controller.abort(), silenceMs);
+			let status: number;
+			let text: string;
 			try {
-				response = await fetch(apiUrl, {
+				const response = await fetch(apiUrl, {
 					body: JSON.stringify({ query: document, variables: vars }),
 					credentials: "include",
 					headers: {
@@ -399,15 +417,26 @@ async function evaluateGraphql(
 						"content-type": "application/json",
 					},
 					method: "POST",
+					signal: controller.signal,
 				});
+				status = response.status;
+				const heard = new TransformStream<Uint8Array, Uint8Array>({
+					transform(part, out) {
+						clearTimeout(silence);
+						silence = setTimeout(() => controller.abort(), silenceMs);
+						out.enqueue(part);
+					},
+				});
+				text = await new Response(response.body?.pipeThrough(heard)).text();
 			} catch {
 				return { json: null, status: 0 };
+			} finally {
+				clearTimeout(silence);
 			}
-			const text = await response.text();
 			try {
-				return { json: JSON.parse(text) as unknown, status: response.status };
+				return { json: JSON.parse(text) as unknown, status };
 			} catch {
-				return { invalidJson: true, json: null, status: response.status };
+				return { invalidJson: true, json: null, status };
 			}
 		},
 		graphqlEvaluateArgs(query, variables),
