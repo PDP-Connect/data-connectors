@@ -17,7 +17,9 @@ const clock = (seconds: number) => new Date((BASE + seconds) * 1000).toISOString
 type Event = { id: string; createdAt: number; type: "message"; message: { id: string; content: string; role: "user" | null } };
 type Chat = { id: string; events: Event[] };
 type Scope = { since?: string; until?: string };
-type Step = { scope?: Scope | undefined; mutate?: number | undefined; fault?: "page" | "chat" | "stop" | undefined; historyPageBudget?: number | undefined };
+type Step = { scope?: Scope | undefined; mutate?: number | undefined; fault?: "page" | "chat" | "stop" | undefined; historyPageBudget?: number | undefined; silence?: Silence };
+/** Which history windows get no answer, what was asked, and whether the account question gets one after the first time. */
+type Silence = { chat: (id: string, cursor: unknown) => boolean; account: boolean; asked: string[]; status?: number; accountStatus?: number; outOfTime?: () => boolean };
 const event = (id: string, t: number): Event => ({
 	id, createdAt: BASE + t, type: "message", message: { id: `msg-${id}`, content: `invented-${id}`, role: "user" },
 });
@@ -31,6 +33,10 @@ function fixtureGraphql(chats: Chat[], step: Step): InstinctGraphql {
 	let failed = false;
 	return async (query, vars = {}) => {
 		const op = /query Pdpp(\w+)/.exec(query)?.[1];
+		if (op === "InstinctSession" && step.silence?.account && step.silence.asked.length > 0) {
+			step.silence.asked.push("account");
+			return { status: step.silence.accountStatus ?? 0, json: null };
+		}
 		if (op === "InstinctSession") return { status: 200, json: { data: { authSession: { user: { id: "invented-user" } } } } };
 		if (op === "InstinctChats") return { status: 200, json: {
 			data: { chats: { cursor: null, chats: chats.map((c) => ({ id: c.id, title: `invented-${c.id}`, status: "active", source: "fixture" })) } },
@@ -38,6 +44,8 @@ function fixtureGraphql(chats: Chat[], step: Step): InstinctGraphql {
 		assert.equal(op, "InstinctChatHistory");
 		const chat = chats.find((c) => c.id === vars.chatId);
 		assert.ok(chat);
+		step.silence?.asked.push(chat.id);
+		if (step.silence?.chat(chat.id, vars.cursor)) return { status: step.silence.status ?? 0, json: null };
 		const ordered = [...chat.events].sort((a, b) => a.createdAt - b.createdAt || a.id.localeCompare(b.id));
 		const end = typeof vars.cursor === "string" ? Number(vars.cursor) : ordered.length;
 		if (!failed && chat.id === "chat-main" && (step.fault === "chat" || (step.fault === "page" && vars.cursor !== null))) {
@@ -66,6 +74,7 @@ async function sync(host: Host, chats: Chat[], kept: ReturnType<typeof keep>, st
 			...ctx,
 			requested: new Set(ctx.requested.keys()), scopes: ctx.requested,
 			observedAt: clock(200), graphql: fixtureGraphql(chats, step),
+			...(step.silence?.outOfTime ? { budget: { shouldStop: step.silence.outOfTime } as never } : {}),
 			...(step.historyPageBudget === undefined ? {} : { historyPageBudget: step.historyPageBudget }),
 			emitRecord: async (stream, data) => {
 				if (step.fault === "stop" && stream === "chat_events" && ++count === 2) throw new Error("synthetic interruption");
@@ -169,6 +178,87 @@ test("a lower fixture history cap keeps debt while a new head arrives", async ()
 		await sync(host, chats, kept, {});
 		verify(chats, kept);
 	}
+});
+const tenChats = (): Chat[] =>
+	Array.from({ length: 10 }, (_, c) => ({ id: `chat-${c}`, events: Array.from({ length: 6 }, (_, i) => event(`c${c}-${i}`, i)) }));
+const placesOf = (kept: ReturnType<typeof keep>) =>
+	(kept.positions.chats as { chats: Record<string, { newest_created_at: number }> }).chats;
+for (const host of HOSTS) test(`${host.name}: when Instinct goes silent, three chats and one account question are asked, and the rest wait for the next sync`, async () => {
+	const chats = tenChats();
+	const kept = keep();
+	await sync(host, chats, kept, {});
+	const before = placesOf(kept);
+	for (const [c, chat] of chats.entries()) chat.events.push(event(`c${c}-new`, 50));
+	const asked: string[] = [];
+	await sync(host, chats, kept, { silence: { chat: (id) => Number(id.slice(5)) >= 2, account: true, asked } });
+	assert.deepEqual(asked, ["chat-0", "chat-1", "chat-2", "chat-3", "chat-4", "account"], host.name);
+	const waiting = chats.slice(2).map((chat) => chat.id);
+	assert.deepEqual([...kept.gaps.values()].map((gap) => gap.record_key), waiting, "each chat not read is named");
+	const after = placesOf(kept);
+	for (const id of ["chat-0", "chat-1"]) assert.equal(after[id]?.newest_created_at, BASE + 50, "a chat that was read goes on");
+	for (const id of waiting) assert.deepEqual(after[id], before[id], "the others keep their place");
+	await sync(host, chats, kept, {});
+	verify(chats, kept);
+	// Only a host that hands the noted chats back can have them settled.
+	if (host.storedGapReasons.size > 0) assert.equal(kept.gaps.size, 0);
+});
+for (const host of HOSTS) test(`${host.name}: three chats that never answer do not keep the others away`, async () => {
+	const chats = tenChats();
+	const kept = keep();
+	const broken = ["chat-0", "chat-1", "chat-2"];
+	await sync(host, chats, kept, { silence: { chat: (id) => broken.includes(id), account: false, asked: [] } });
+	for (const chat of chats.slice(3)) for (const e of chat.events) assert.ok(kept.rows.get("chat_events")!.has(e.id), `${host.name} ${e.id}`);
+	assert.deepEqual([...kept.gaps.values()].map((gap) => gap.record_key), broken);
+});
+for (const host of HOSTS) test(`${host.name}: a chat now and then without an answer does not end the asking`, async () => {
+	const chats = tenChats();
+	const asked: string[] = [];
+	const quiet = ["chat-0", "chat-1", "chat-3", "chat-4", "chat-6"];
+	await sync(host, chats, keep(), { silence: { chat: (id) => quiet.includes(id), account: true, asked } });
+	assert.ok(!asked.includes("account"));
+	assert.equal(new Set(asked).size, 10, host.name);
+});
+for (const host of HOSTS) test(`${host.name}: when only the chats are silent, the asking ends at the time limit and the sync is saved`, async () => {
+	const chats = tenChats();
+	const kept = keep();
+	await sync(host, chats, kept, {});
+	const before = placesOf(kept);
+	const asked: string[] = [];
+	await sync(host, chats, kept, { silence: { chat: () => true, account: false, asked, outOfTime: () => asked.length >= 6 } });
+	assert.deepEqual(asked, chats.slice(0, 6).map((chat) => chat.id));
+	assert.deepEqual(placesOf(kept), before);
+	assert.equal(kept.gaps.size, 10);
+	// An answer between the silent chats does not put the limit off.
+	asked.length = 0;
+	const answers = ["chat-2", "chat-5"];
+	await sync(host, chats, kept, { silence: { chat: (id) => !answers.includes(id), account: false, asked, outOfTime: () => asked.length >= 3 } });
+	assert.deepEqual(asked, chats.slice(0, 4).map((chat) => chat.id));
+});
+for (const host of HOSTS) test(`${host.name}: only a real answer to the account question goes on, and a server error is not silence`, async () => {
+	const asked: string[] = [];
+	await sync(host, tenChats(), keep(), { silence: { chat: () => true, account: true, accountStatus: 503, asked } });
+	assert.deepEqual(asked, ["chat-0", "chat-1", "chat-2", "account"]);
+	asked.length = 0;
+	const kept = keep();
+	await sync(host, tenChats(), kept, { silence: { chat: () => true, account: true, accountStatus: 401, asked } });
+	assert.deepEqual(asked, ["chat-0", "chat-1", "chat-2", "account"]);
+	assert.deepEqual(kept.positions, {}, "signed out: the sync ends");
+	asked.length = 0;
+	await sync(host, tenChats(), keep(), { silence: { chat: () => true, account: true, status: 503, asked } });
+	assert.equal(asked.length, 10);
+	assert.ok(!asked.includes("account"));
+});
+for (const host of HOSTS) test(`${host.name}: silence that begins with the older pages ends the asking too, and keeps the chats that are whole`, async () => {
+	const chats = tenChats();
+	chats.at(-1)!.events.length = 2;
+	const kept = keep();
+	const asked: string[] = [];
+	await sync(host, chats, kept, { silence: { chat: (_id, cursor) => cursor !== null, account: true, asked } });
+	assert.deepEqual(asked.slice(10), ["chat-0", "chat-1", "chat-2", "account"], host.name);
+	assert.deepEqual([...kept.rows.get("chat_events")!.keys()], ["c9-0", "c9-1"]);
+	assert.equal(kept.gaps.size, 9);
+	await sync(host, chats, kept, {});
+	verify(chats, kept);
 });
 test("fixed-seed synthetic chat histories converge across actual host decisions", async () => {
 	for (let seed = 1; seed <= 200; seed++) for (const host of HOSTS) {
