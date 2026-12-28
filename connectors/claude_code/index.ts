@@ -99,9 +99,11 @@ import {
 	buildUsageRecord,
 	extractContent,
 	extractProse,
+	isAnswerCard,
 	LINE_PROGRESS_INTERVAL,
 	MESSAGE_CONTENT_PREVIEW_CHARS,
 	makeEmptySessionAccumulator,
+	mayHoldAnswerCard,
 	mergeSessionObservations,
 	parseCsvEnv,
 	parseFrontmatter,
@@ -120,6 +122,7 @@ import {
 	sessionIdsOf,
 } from "./session-groups.ts";
 import type {
+	ClaudeAnswerCards,
 	ClaudeChildFileCursorV1,
 	ClaudeChildStream,
 	ClaudeCodeState,
@@ -349,8 +352,12 @@ function updateSessionAccumulatorFromCurrentLine(
  * 5 = first format where a file can owe the typed messages alone. Two files can
  * hold the same message under two sessions, so sending one again can move it to
  * another conversation (see `readChildFileCursors`).
+ * 6 = first format where a file can owe its question cards alone. A file that an
+ * earlier format saved can hold cards that were sent without the person's words
+ * (see `sendOwedCards`).
  */
-export const MESSAGES_CURSOR_VERSION = 5 as const;
+export const MESSAGES_CURSOR_VERSION = 6 as const;
+const CARDLESS_MESSAGES_CURSOR_VERSION = 5 as const;
 const WHOLE_REPLAY_MESSAGES_CURSOR_VERSION = 4 as const;
 const UNQUEUED_MESSAGES_CURSOR_VERSION = 3 as const;
 const AMBIGUOUS_MESSAGES_CURSOR_VERSION = 2 as const;
@@ -359,6 +366,7 @@ const MESSAGES_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
 	AMBIGUOUS_MESSAGES_CURSOR_VERSION,
 	UNQUEUED_MESSAGES_CURSOR_VERSION,
 	WHOLE_REPLAY_MESSAGES_CURSOR_VERSION,
+	CARDLESS_MESSAGES_CURSOR_VERSION,
 	MESSAGES_CURSOR_VERSION,
 ]);
 
@@ -1964,6 +1972,25 @@ function readMessagesDebt(input: {
 	return typedOwed ? "typed" : "none";
 }
 
+/** Format 1 owes nothing here: a run with messages reads its files again. */
+function readAnswerCards(
+	value: unknown,
+	committedOffsetBytes: number,
+	version: unknown,
+): ClaudeAnswerCards | undefined {
+	if (version === 1) return undefined;
+	const unread = { owed_to_bytes: committedOffsetBytes };
+	if (version !== MESSAGES_CURSOR_VERSION) return unread;
+	if (value === undefined) return undefined;
+	if (!isRecord(value)) return unread;
+	const { ids, owed_to_bytes: owedTo } = value;
+	if (!isOwedOffset(owedTo, committedOffsetBytes + 1)) return unread;
+	if (ids === undefined) return { owed_to_bytes: owedTo };
+	return Array.isArray(ids) && ids.every((id) => typeof id === "string")
+		? { ids, owed_to_bytes: owedTo }
+		: unread;
+}
+
 /** `readPaths` holds the files that the run which saved `value` has read. */
 function readChildFileCursors(
 	value: unknown,
@@ -1983,6 +2010,7 @@ function readChildFileCursors(
 			readStringOrNull(cursor.current_session_id) !== undefined
 		) {
 			const {
+				answer_cards: savedCards,
 				attachments_owed_from_bytes: owedFrom,
 				typed_messages_owed: typedOwed,
 				unemitted_streams: unemitted,
@@ -1999,8 +2027,14 @@ function readChildFileCursors(
 				typedOwed: typedOwed === true,
 				version,
 			});
+			const cards = readAnswerCards(
+				savedCards,
+				cursor.committed_offset_bytes,
+				version,
+			);
 			out[path] = {
 				...physical,
+				...(cards ? { answer_cards: cards } : {}),
 				current_session_id: cursor.current_session_id as string | null,
 				...(isOwedOffset(owedFrom, cursor.committed_offset_bytes)
 					? { attachments_owed_from_bytes: owedFrom }
@@ -2438,8 +2472,20 @@ async function tryScanTranscript<T>(
 }
 
 /**
+ * A subagent source (forcedSessionId set) carries its own stable identity in its
+ * basename, independent of any sessionId value inside its JSONL lines — mirrors
+ * processJsonlFile's derivation and legacy listTranscripts.
+ */
+function subagentSessionIdOf(source: ClaudeJsonlSource): string | null {
+	return source.forcedSessionId
+		? basename(source.path).replace(JSONL_SUFFIX_RE, "")
+		: null;
+}
+
+/**
  * A sub-agent can start with messages of its main transcript. They stay there,
- * so the first read of a sub-agent leaves them out. Later lines are its own.
+ * so the first read of a sub-agent leaves them out, and so does a read that
+ * sends what an earlier run left owed. Later lines are its own.
  */
 export function mainTranscripts(
 	sources: readonly ClaudeJsonlSource[],
@@ -2472,12 +2518,12 @@ export function mainTranscripts(
 	};
 	return async <T>(
 		{ mainPath, path, projectDir }: ClaudeJsonlSource,
-		isFirstRead: boolean,
+		isFirstSend: boolean,
 		scan: (isElsewhere: LineEmitDeps["isElsewhere"]) => Promise<T>,
 	): Promise<T> => {
 		if (folder !== projectDir) known.clear();
 		folder = projectDir;
-		if (!isFirstRead) return scan(undefined);
+		if (!isFirstSend) return scan(undefined);
 		if (mainPath) {
 			if (paths.has(mainPath) && !known.has(mainPath))
 				known.set(mainPath, await readIds(mainPath));
@@ -2506,12 +2552,7 @@ async function scanSessionSource(input: {
 	rebuilt: boolean;
 	sessionIds: Set<string>;
 }> {
-	// A subagent source (forcedSessionId set) carries its own stable identity
-	// in its basename, independent of any sessionId value inside its JSONL
-	// lines — mirrors processJsonlFile's derivation and legacy listTranscripts.
-	const subagentSessionId = input.source.forcedSessionId
-		? basename(input.source.path).replace(JSONL_SUFFIX_RE, "")
-		: null;
+	const subagentSessionId = subagentSessionIdOf(input.source);
 	const observation = input.cursor
 		? cloneObservations(input.cursor.observation, input.source.forcedSessionId)
 		: makeJsonlObservations(input.source.forcedSessionId, subagentSessionId);
@@ -2941,6 +2982,103 @@ type CommittedReplay =
 	| { kind: "replayed"; attachmentsOwedFrom: number | undefined }
 	| { kind: "lineage_changed" };
 
+type DeliverLine = (line: Buffer, byteOffset: number) => Promise<void>;
+
+/**
+ * Open a file for reads of the lines an earlier run committed. `use` gets a
+ * function that reads them all once and returns their hash; it gives
+ * `undefined` when that is not the hash the cursor holds, and so does this for
+ * a file that is now shorter. A file that changed in the meantime throws.
+ */
+async function withCommittedPrefix<T>(
+	input: {
+		cursor: ClaudeChildFileCursorV1;
+		source: ClaudeJsonlSource;
+		telemetry: LocalJsonlTelemetry;
+	},
+	use: (
+		readPrefix: (deliver: DeliverLine | null) => Promise<string>,
+	) => Promise<T | undefined>,
+): Promise<T | undefined> {
+	const { cursor, source } = input;
+	const end = cursor.committed_offset_bytes;
+	if (
+		!isLocalJsonlPhysicalCursorV1(cursor) ||
+		end > cursor.observed_size_bytes
+	) {
+		return undefined;
+	}
+	const handle = await readSource(source.path, "open", () =>
+		openLocalJsonl(source.path),
+	);
+	let failed = false;
+	try {
+		const snapshot = await readSource(source.path, "stat", () => handle.stat());
+		if (snapshot.size < end) return undefined;
+		const readPrefix = async (deliver: DeliverLine | null): Promise<string> => {
+			const hash = createHash("sha256");
+			let position = 0;
+			let lineStart = 0;
+			const framer = new LocalJsonlFramer();
+			while (position < end) {
+				const buffer = Buffer.allocUnsafe(
+					Math.min(REPLAY_READ_CHUNK_BYTES, end - position),
+				);
+				const { bytesRead } = await readSource(source.path, "read", () =>
+					handle.read(buffer, 0, buffer.length, position),
+				);
+				if (bytesRead !== buffer.length) {
+					throw new LocalJsonlUnstableSourceError(
+						"local JSONL source ended during a committed-prefix read",
+					);
+				}
+				input.telemetry.replayBytesRead += bytesRead;
+				position += bytesRead;
+				hash.update(buffer);
+				if (!deliver) continue;
+				for (const line of framer.push(buffer)) {
+					await deliver(line.subarray(0, line.length - 1), lineStart);
+					lineStart += line.length;
+				}
+			}
+			if (framer.incomplete()) {
+				throw new LocalJsonlUnstableSourceError(
+					"local JSONL committed offset is not on a line boundary",
+				);
+			}
+			return hash.digest("hex");
+		};
+		const result = await use(readPrefix);
+		if (result === undefined) return undefined;
+		const afterHandle = await readSource(source.path, "stat", () =>
+			handle.stat(),
+		);
+		const afterPath = await readSource(source.path, "stat", () =>
+			handle.statPath(),
+		);
+		if (
+			afterHandle.dev !== snapshot.dev ||
+			afterHandle.ino !== snapshot.ino ||
+			afterPath.dev !== snapshot.dev ||
+			afterPath.ino !== snapshot.ino ||
+			afterHandle.size < snapshot.size ||
+			(afterHandle.size === snapshot.size &&
+				afterHandle.mtimeMs !== snapshot.mtimeMs)
+		) {
+			throw new LocalJsonlUnstableSourceError(
+				"local JSONL committed prefix changed during a replay",
+			);
+		}
+		return result;
+	} catch (error) {
+		failed = true;
+		throw error;
+	} finally {
+		if (failed) await handle.close().catch(() => undefined);
+		else await readSource(source.path, "close", () => handle.close());
+	}
+}
+
 /**
  * Emit records from the lines an earlier run committed, `[0, committed)`:
  * messages when `messages` is set, attachments from `attachmentsFrom` on
@@ -2959,20 +3097,20 @@ async function replayCommittedPrefix(input: {
 	attachmentsFrom: number | undefined;
 	cursor: ClaudeChildFileCursorV1;
 	deps: LineEmitDeps;
-	/** `typed` sends only the messages typed while Claude works. */
-	messages: "all" | "typed" | "none";
+	/**
+	 * `typed` sends only the messages typed while Claude works; `cards`, only
+	 * the question cards with these ids before this byte.
+	 */
+	messages:
+		| "all"
+		| "typed"
+		| "none"
+		| { beforeByte: number; cards: ReadonlySet<string> };
 	source: ClaudeJsonlSource;
 	subagentSessionId: string | null;
 	telemetry: LocalJsonlTelemetry;
 }): Promise<CommittedReplay> {
 	const { cursor, source } = input;
-	const end = cursor.committed_offset_bytes;
-	if (
-		!isLocalJsonlPhysicalCursorV1(cursor) ||
-		end > cursor.observed_size_bytes
-	) {
-		return { kind: "lineage_changed" };
-	}
 	const only = (streams: readonly ClaudeChildStream[]): LineEmitDeps => ({
 		...input.deps,
 		requested: new Map(
@@ -3008,7 +3146,10 @@ async function replayCommittedPrefix(input: {
 			byteOffset >= input.attachmentsFrom;
 		const messages =
 			input.messages === "all" ||
-			(input.messages === "typed" && queuedUserMessage(obj) !== null);
+			(input.messages === "typed" && queuedUserMessage(obj) !== null) ||
+			(typeof input.messages === "object" &&
+				byteOffset < input.messages.beforeByte &&
+				input.messages.cards.has(answerCardId(obj) ?? ""));
 		const deps = messages
 			? attachments
 				? bothDeps
@@ -3021,82 +3162,57 @@ async function replayCommittedPrefix(input: {
 		if (owed && attachments) owedFrom ??= byteOffset;
 	};
 
-	const handle = await readSource(source.path, "open", () =>
-		openLocalJsonl(source.path),
-	);
-	let failed = false;
-	try {
-		const snapshot = await readSource(source.path, "stat", () => handle.stat());
-		if (snapshot.size < end) return { kind: "lineage_changed" };
-		const readRange = async (
-			deliver: ((line: Buffer, byteOffset: number) => Promise<void>) | null,
-		): Promise<string> => {
-			const hash = createHash("sha256");
-			let position = 0;
-			let lineStart = 0;
-			const framer = new LocalJsonlFramer();
-			while (position < end) {
-				const buffer = Buffer.allocUnsafe(
-					Math.min(REPLAY_READ_CHUNK_BYTES, end - position),
-				);
-				const { bytesRead } = await readSource(source.path, "read", () =>
-					handle.read(buffer, 0, buffer.length, position),
-				);
-				if (bytesRead !== buffer.length) {
-					throw new LocalJsonlUnstableSourceError(
-						"local JSONL source ended during a committed-prefix read",
-					);
-				}
-				input.telemetry.replayBytesRead += bytesRead;
-				position += bytesRead;
-				hash.update(buffer);
-				if (!deliver) continue;
-				for (const line of framer.push(buffer)) {
-					await deliver(line.subarray(0, line.length - 1), lineStart);
-					lineStart += line.length;
-				}
-			}
-			if (framer.incomplete()) {
-				throw new LocalJsonlUnstableSourceError(
-					"local JSONL committed offset is not on a line boundary",
-				);
-			}
-			return hash.digest("hex");
-		};
+	const replayed = await withCommittedPrefix(input, async (readPrefix) => {
 		// Decide identity first: nothing is emitted for a file that is not the
 		// one the cursor describes.
-		if ((await readRange(null)) !== cursor.committed_prefix_sha256) {
-			return { kind: "lineage_changed" };
-		}
-		const replayed = await readRange(onLine);
-		const afterHandle = await readSource(source.path, "stat", () =>
-			handle.stat(),
-		);
-		const afterPath = await readSource(source.path, "stat", () =>
-			handle.statPath(),
-		);
-		if (
-			replayed !== cursor.committed_prefix_sha256 ||
-			afterHandle.dev !== snapshot.dev ||
-			afterHandle.ino !== snapshot.ino ||
-			afterPath.dev !== snapshot.dev ||
-			afterPath.ino !== snapshot.ino ||
-			afterHandle.size < snapshot.size ||
-			(afterHandle.size === snapshot.size &&
-				afterHandle.mtimeMs !== snapshot.mtimeMs)
-		) {
+		if ((await readPrefix(null)) !== cursor.committed_prefix_sha256)
+			return undefined;
+		if ((await readPrefix(onLine)) !== cursor.committed_prefix_sha256) {
 			throw new LocalJsonlUnstableSourceError(
 				"local JSONL committed prefix changed during a replay",
 			);
 		}
-		return { kind: "replayed", attachmentsOwedFrom: owedFrom };
-	} catch (error) {
-		failed = true;
-		throw error;
-	} finally {
-		if (failed) await handle.close().catch(() => undefined);
-		else await readSource(source.path, "close", () => handle.close());
-	}
+		return true;
+	});
+	return replayed
+		? { kind: "replayed", attachmentsOwedFrom: owedFrom }
+		: { kind: "lineage_changed" };
+}
+
+/** The id under which the message of this line is saved, if it is a card. */
+function answerCardId(obj: JsonlObject): string | undefined {
+	return isMessageType(obj.type) && obj.uuid && isAnswerCard(obj)
+		? obj.uuid
+		: undefined;
+}
+
+/**
+ * Look once through the lines an earlier run committed and note their question
+ * cards. `undefined` when the file is not the one the cursor describes.
+ */
+async function findAnswerCards(
+	cards: ClaudeAnswerCards,
+	input: Parameters<typeof withCommittedPrefix>[0],
+): Promise<ClaudeAnswerCards | undefined> {
+	const ids = new Set<string>();
+	let isOwed = false;
+	return withCommittedPrefix(input, async (readPrefix) => {
+		const hash = await readPrefix(async (line, byteOffset) => {
+			if (!mayHoldAnswerCard(line)) return;
+			let obj: unknown;
+			try {
+				obj = JSON.parse(line.toString("utf8"));
+			} catch {
+				return;
+			}
+			const id = isRecord(obj) ? answerCardId(obj) : undefined;
+			if (!id) return;
+			ids.add(id);
+			isOwed ||= byteOffset < cards.owed_to_bytes;
+		});
+		if (hash !== input.cursor.committed_prefix_sha256) return undefined;
+		return { ids: [...ids], owed_to_bytes: isOwed ? cards.owed_to_bytes : 0 };
+	});
 }
 
 export async function scanChildSource(input: {
@@ -3112,12 +3228,7 @@ export async function scanChildSource(input: {
 }): Promise<{
 	cursor: ClaudeChildFileCursorV1;
 }> {
-	// A subagent source (forcedSessionId set) carries its own stable identity
-	// in its basename, independent of any sessionId value inside its JSONL
-	// lines — mirrors processJsonlFile's derivation and legacy listTranscripts.
-	const subagentSessionId = input.source.forcedSessionId
-		? basename(input.source.path).replace(JSONL_SUFFIX_RE, "")
-		: null;
+	const subagentSessionId = subagentSessionIdOf(input.source);
 	const observation = makeJsonlObservations(
 		input.source.forcedSessionId,
 		subagentSessionId,
@@ -3178,10 +3289,13 @@ export async function scanChildSource(input: {
 		else replaySkipped = true;
 	}
 	let scanOwedFrom: number | undefined;
+	const newCards = new Set<string>();
 	const result = await scanClaudeJsonl({
 		path: input.source.path,
 		prior: input.cursor,
 		onObject: async (obj, byteOffset) => {
+			const card = answerCardId(obj);
+			if (card) newCards.add(card);
 			observeJsonlFields(obj, observation, input.source.forcedSessionId);
 			const owed = await processJsonlLine({
 				buildOnly: !input.emitRecords,
@@ -3229,7 +3343,18 @@ export async function scanChildSource(input: {
 		!rebuilt &&
 		!unemittedStreams.includes("messages") &&
 		(debtsKept || !input.requested.has("messages"));
+	const priorCards = rebuilt ? undefined : input.cursor?.answer_cards;
+	const cardIds =
+		priorCards && !priorCards.ids
+			? undefined
+			: [...new Set([...(priorCards?.ids ?? []), ...newCards])];
+	// Whoever owes all messages, or sent them all just now, owes no cards besides.
+	const cardsOwedTo =
+		replayMessages === "all" || unemittedStreams.includes("messages")
+			? 0
+			: (priorCards?.owed_to_bytes ?? 0);
 	const {
+		answer_cards: _cards,
 		attachments_owed_from_bytes: _settled,
 		typed_messages_owed: _typed,
 		unemitted_streams: _covered,
@@ -3238,6 +3363,14 @@ export async function scanChildSource(input: {
 	return {
 		cursor: {
 			...physical,
+			...(cardIds?.length === 0
+				? {}
+				: {
+						answer_cards: {
+							...(cardIds ? { ids: cardIds } : {}),
+							owed_to_bytes: cardsOwedTo,
+						},
+					}),
 			current_session_id: observation.sessionId,
 			...(owedFrom === undefined
 				? {}
@@ -3246,6 +3379,121 @@ export async function scanChildSource(input: {
 			unemitted_streams: unemittedStreams,
 		},
 	};
+}
+
+/**
+ * Send the question cards that an earlier version sent without the person's
+ * words, and nothing else. It comes last in a run and uses what is left of its
+ * limit. Changes `cursors`; returns true when a later run has to go on.
+ *
+ * Two files can hold the same message under two sessions, and sending it again
+ * could move it to the other conversation. So all files are looked through first
+ * and only a card that stands in exactly one of them is sent. A file that cannot
+ * be read, or is left out, holds back the cards of its own project folder alone:
+ * a copy is made beside its original. Two cases stay, in which a message moves to
+ * the other conversation: its copy is gone before the card is sent, or the copy
+ * stands in another folder that nobody can look through yet.
+ */
+async function sendOwedCards(input: {
+	cursors: Record<string, ClaudeChildFileCursorV1>;
+	deps: LineEmitDeps;
+	folderOf: (path: string) => string;
+	isAtLimit: (bytesRead: number) => boolean;
+	/** False for a run that does not ask for all messages: the debt stays. */
+	isRequested: boolean;
+	isUnavailable: (path: string) => boolean;
+	sourceGaps: Record<string, ClaudeSourceGap>;
+	sources: readonly ClaudeJsonlSource[];
+	telemetry: LocalJsonlTelemetry;
+}): Promise<boolean> {
+	const { cursors, folderOf, sources, telemetry } = input;
+	const setCards = (path: string, cards: ClaudeAnswerCards | undefined) => {
+		const { answer_cards: _, ...cursor } =
+			cursors[path] as ClaudeChildFileCursorV1;
+		cursors[path] = cards ? { ...cursor, answer_cards: cards } : cursor;
+	};
+	/** All notes stay while any card still waits: its copy can be in any folder. */
+	const dropNotes = () => {
+		const all = Object.entries(cursors);
+		if (all.some(([, cursor]) => cursor.answer_cards?.owed_to_bytes)) return;
+		for (const [path, cursor] of all)
+			if (cursor.answer_cards) setCards(path, undefined);
+	};
+	const present = new Set(sources.map((source) => source.path));
+	/** Project folders with a file that nobody can look through now. */
+	const held = new Set<string>();
+	for (const [path, cursor] of Object.entries(cursors)) {
+		if (!cursor.answer_cards || present.has(path)) continue;
+		if (!input.isUnavailable(path)) setCards(path, undefined);
+		else if (!cursor.answer_cards.ids) held.add(folderOf(path));
+	}
+	const isOwed = Object.values(cursors).some(
+		(cursor) => cursor.answer_cards?.owed_to_bytes,
+	);
+	if (!isOwed) dropNotes();
+	if (!(isOwed && input.isRequested)) return false;
+
+	let bytesRead = 0;
+	let isUnfinished = false;
+	const look = async <T>(
+		{ path }: ClaudeJsonlSource,
+		read: (cursor: ClaudeChildFileCursorV1) => Promise<T | undefined>,
+	): Promise<T | undefined> => {
+		const cursor = cursors[path] as ClaudeChildFileCursorV1;
+		const before = telemetry.replayBytesRead;
+		// Its messages are all there, so a failure is not reported as a gap.
+		const result = await tryScanTranscript(path, {}, () => read(cursor));
+		// What was really read: a file that cannot be opened uses up no limit.
+		bytesRead += telemetry.replayBytesRead - before;
+		if (result === undefined) held.add(folderOf(path));
+		return result;
+	};
+	for (const source of sources) {
+		const cursor = cursors[source.path];
+		if (!cursor) {
+			if (input.sourceGaps[source.path]) held.add(folderOf(source.path));
+			else isUnfinished = true;
+			continue;
+		}
+		const cards = cursor.answer_cards;
+		if (!cards || cards.ids) continue;
+		if (input.isAtLimit(bytesRead)) return true;
+		const found = await look(source, () =>
+			findAnswerCards(cards, { cursor, source, telemetry }),
+		);
+		if (found) setCards(source.path, found.ids?.length ? found : undefined);
+	}
+	if (isUnfinished) return true;
+
+	const filesWith = new Map<string, number>();
+	for (const cursor of Object.values(cursors))
+		for (const id of cursor.answer_cards?.ids ?? [])
+			filesWith.set(id, (filesWith.get(id) ?? 0) + 1);
+	for (const source of sources) {
+		const cards = cursors[source.path]?.answer_cards;
+		if (!(cards?.ids && cards.owed_to_bytes > 0)) continue;
+		if (held.has(folderOf(source.path))) continue;
+		const single = new Set(cards.ids.filter((id) => filesWith.get(id) === 1));
+		if (single.size > 0) {
+			if (input.isAtLimit(bytesRead)) return true;
+			const sent = await look(source, async (cursor) => {
+				const replay = await replayCommittedPrefix({
+					attachmentsFrom: undefined,
+					cursor,
+					deps: input.deps,
+					messages: { beforeByte: cards.owed_to_bytes, cards: single },
+					source,
+					subagentSessionId: subagentSessionIdOf(source),
+					telemetry,
+				});
+				return replay.kind === "replayed" ? true : undefined;
+			});
+			if (!sent) continue;
+		}
+		setCards(source.path, { ...cards, owed_to_bytes: 0 });
+	}
+	dropNotes();
+	return false;
 }
 
 async function emitChangedSessions(input: {
@@ -3771,6 +4019,13 @@ if (isMainModule(import.meta.url)) {
 					reportedGaps.add(`symlink:${path}`);
 				}
 			};
+			const projectFolderOf = (path: string): string | undefined => {
+				// The setting can be relative or end with a slash.
+				const root = resolve(projectsDir) + sep;
+				const full = resolve(path);
+				if (!full.startsWith(root)) return undefined;
+				return full.slice(root.length).split(sep)[0];
+			};
 			/**
 			 * In a project folder that the person's options leave out. It is not read
 			 * and nothing of it is sent. The places of its messages, attachments and
@@ -3779,12 +4034,8 @@ if (isMainModule(import.meta.url)) {
 			 * lines of folders that are read, and is made again when that changes.
 			 */
 			const isLeftOutPath = (path: string): boolean => {
-				// The setting can be relative or end with a slash.
-				const root = resolve(projectsDir) + sep;
-				const full = resolve(path);
-				if (!full.startsWith(root)) return false;
-				const [name = ""] = full.slice(root.length).split(sep);
-				return !isChosenProjectDir(name);
+				const name = projectFolderOf(path);
+				return name !== undefined && !isChosenProjectDir(name);
 			};
 			const isUnreadablePath = (path: string): boolean =>
 				[...failedDirectories, ...skippedSymlinks].some(
@@ -4343,10 +4594,11 @@ if (isMainModule(import.meta.url)) {
 					}
 
 					let childrenDeferred = false;
+					let bytesReadByChildren = 0;
 					if (requested.has("messages") || requested.has("attachments")) {
 						/** Records of lines read before are due: the file is read again. */
 						const owesRecords = (cursor: ClaudeChildFileCursorV1): boolean =>
-							cursor.unemitted_streams?.some((stream) =>
+							(cursor.unemitted_streams ?? []).some((stream) =>
 								requested.has(stream),
 							) ||
 							(cursor.typed_messages_owed === true &&
@@ -4379,6 +4631,10 @@ if (isMainModule(import.meta.url)) {
 								}
 								continue;
 							}
+							// The lines sent late can be those of its main transcript too.
+							const isFirstSend =
+								!prior ||
+								(source.mainPath !== undefined && owesRecords(prior));
 							const candidateLegacyBaseline =
 								messageUsesLegacyJsonlMtimes &&
 								messageLegacyJsonlMtimes.has(source.path);
@@ -4386,7 +4642,7 @@ if (isMainModule(import.meta.url)) {
 								source.path,
 								childSourceGaps,
 								() =>
-									withMain(source, !prior, (isElsewhere) =>
+									withMain(source, isFirstSend, (isElsewhere) =>
 										scanChildSource({
 											captureContext,
 											captureLedger,
@@ -4448,6 +4704,7 @@ if (isMainModule(import.meta.url)) {
 							newMessageFileMtimes[source.path] =
 								scanned.cursor.observed_mtime_ms;
 						}
+						bytesReadByChildren = gained;
 					}
 
 					if (requested.has("messages") || requested.has("attachments")) {
@@ -4469,6 +4726,28 @@ if (isMainModule(import.meta.url)) {
 							},
 						});
 					}
+					// A sync of selected records or dates is no place to catch up.
+					const messagesScope = requested.get("messages");
+					const { since, until } = messagesScope?.time_range ?? {};
+					const cardsDeferred = await sendOwedCards({
+						cursors: nextChildCursors,
+						deps: { emitRecord, requested },
+						folderOf: (path) => projectFolderOf(path) ?? "",
+						isAtLimit: (bytesRead) => {
+							const read = bytesReadByChildren + bytesRead;
+							return (
+								read >= RUN_LIMIT_BYTES ||
+								(read > 0 && recordsSent >= RUN_LIMIT_RECORDS)
+							);
+						},
+						isRequested:
+							messagesScope !== undefined &&
+							!(messagesScope.resources?.length || since || until),
+						isUnavailable: isUnavailablePath,
+						sourceGaps: childSourceGaps,
+						sources,
+						telemetry,
+					});
 					if (requested.has("messages") || requested.has("attachments")) {
 						const cursor = {
 							file_cursors: nextChildCursors,
@@ -4504,6 +4783,14 @@ if (isMainModule(import.meta.url)) {
 					// The local collector shows a person only this message.
 					if (sessionsDeferred || childrenDeferred)
 						await emit({ type: "PROGRESS", message: partMessage });
+					else if (cardsDeferred)
+						// Not `moreToCome`: every message is there, and one app would keep
+						// the older place and begin the search again at each sync.
+						await emit({
+							type: "PROGRESS",
+							message:
+								"Some of your older answers to Claude's questions are not copied yet, and the rest will come on the next syncs.",
+						});
 					for (const stream of ["sessions", "messages", "attachments"]) {
 						const deferred =
 							stream === "sessions" ? sessionsDeferred : childrenDeferred;

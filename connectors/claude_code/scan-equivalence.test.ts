@@ -308,10 +308,11 @@ function position(history: History, state: State): Record<string, string> {
 		for (const [id, total] of Object.entries(saved.session_aggregates ?? {}))
 			out[`total ${id}`] = digest(history, total);
 		// Numbers 4 and 5 of the sessions say only that they were built, and
-		// sent, once more.
+		// sent, once more; number 6 of the messages, that no card is owed.
 		const version = saved.local_jsonl_cursor_version;
+		const known = stream === "sessions" ? { 5: 3 } : { 6: 5 };
 		out[`${stream} version`] = String(
-			stream === "sessions" && version === 5 ? 3 : version,
+			(known as Record<number, number>)[version] ?? version,
 		);
 		out[`${stream} gaps`] = digest(history, saved.source_gaps);
 	}

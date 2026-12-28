@@ -129,6 +129,19 @@ export interface ClaudeChildFileCursorV1 extends LocalJsonlPhysicalCursorV1 {
 	 * Claude works. The next run that requests messages sends these alone.
 	 */
 	typed_messages_owed?: true;
+	/** Kept only while a file still owes the answers to question cards. */
+	answer_cards?: ClaudeAnswerCards;
+}
+
+/**
+ * A card is a line whose saved message changes because it now has the words of a
+ * question to the person, or of their answer (see `isAnswerCard`).
+ */
+export interface ClaudeAnswerCards {
+	/** The cards of all committed lines. Absent: nobody has looked for them yet. */
+	ids?: string[];
+	/** The cards before this byte were sent without those words. 0: none was. */
+	owed_to_bytes: number;
 }
 
 /** The streams whose records come from the lines one child cursor walks. */
@@ -159,9 +172,10 @@ export interface ClaudeMessagesCursorV1 {
 	 * 2 once messages were emitted with `prose` (a stored 1 is the old format);
 	 * 3 once every file cursor states which streams it covers;
 	 * 4 once messages typed while Claude works were sent;
-	 * 5 once a file can owe those alone (`typed_messages_owed`).
+	 * 5 once a file can owe those alone (`typed_messages_owed`);
+	 * 6 once a file can owe its question cards alone (`answer_cards`).
 	 */
-	local_jsonl_cursor_version: 1 | 2 | 3 | 4 | 5;
+	local_jsonl_cursor_version: 1 | 2 | 3 | 4 | 5 | 6;
 	/** Start date the runtime applied, per stream, to what these positions passed. */
 	read_since?: { attachments?: string; messages?: string };
 }
