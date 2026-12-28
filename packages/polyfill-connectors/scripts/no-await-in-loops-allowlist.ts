@@ -84,7 +84,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/apple_photos/integration.test.ts",
-			line: 625,
+			line: 654,
 			column: 17,
 			category: "test_assertion_sequencing",
 			note: "Each import starts from the state the previous one saved.",

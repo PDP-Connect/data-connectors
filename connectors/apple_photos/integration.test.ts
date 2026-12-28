@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, utimesSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
@@ -199,6 +199,35 @@ test("apple_photos SKIP_RESULTs export_not_found when the export dir exists but 
 			/\[apple_photos-diagnostic\] coverage \{"files_scanned":0,"reason":"export_dir_empty","status":"missing","stream":"photos"\}/,
 		);
 	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("apple_photos says what to do when the export dir may not be opened", async (t) => {
+	if (process.platform === "win32" || process.getuid?.() === 0) {
+		t.skip("folder permissions do not stop this user");
+		return;
+	}
+	const dir = buildEmptyExportDirFixture();
+	try {
+		writeFileSync(join(dir, "photo.jpg"), "made-up photo");
+		chmodSync(dir, 0o000);
+		const result = await runApplePhotos(dir, ["photos"]);
+		const skip = skips(result.messages).find((s) => s.stream === "photos");
+		assert.ok(skip, "expected a photos SKIP_RESULT for a closed export dir");
+		assert.equal(skip?.reason, "export_not_found");
+		assert.match(skip?.message ?? "", /Privacy & Security/);
+		assert.match(
+			progressMessages(result.messages, "photos").join("\n"),
+			/^Photo export folder can't be opened$/,
+		);
+		assert.equal(records(result.messages, "photos").length, 0);
+		assert.equal(
+			result.messages.some((message) => message.type === "STATE"),
+			false,
+		);
+	} finally {
+		chmodSync(dir, 0o700);
 		await rm(dir, { force: true, recursive: true });
 	}
 });

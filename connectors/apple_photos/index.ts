@@ -129,10 +129,23 @@ function resolveExportDir(): string | null {
 	}
 }
 
-/** True if `dir` contains no entries at all (empty top-level listing). */
-async function isEmptyDir(dir: string): Promise<boolean> {
-	const entries = await readdir(dir);
-	return entries.length === 0;
+/**
+ * Whether the export folder can be listed and holds anything. macOS lets an
+ * app see that a folder exists and still refuses to list it until the person
+ * allows it, so "unreadable" is a state of its own.
+ */
+async function exportDirContent(
+	dir: string,
+): Promise<"empty" | "present" | "unreadable"> {
+	try {
+		return (await readdir(dir)).length === 0 ? "empty" : "present";
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException | null)?.code;
+		if (code === "EACCES" || code === "EPERM") {
+			return "unreadable";
+		}
+		throw error;
+	}
 }
 
 function hasSupportedExtension(filename: string): boolean {
@@ -149,6 +162,7 @@ type CoverageReason =
 	| "collected"
 	| "export_dir_empty"
 	| "export_dir_missing"
+	| "export_dir_unreadable"
 	| "blob_upload_incomplete"
 	| "blob_upload_too_large"
 	| "blob_upload_needs_attention"
@@ -205,6 +219,9 @@ function coverageMessage(
 	}
 	if (reason === "export_dir_empty") {
 		return "Photo export folder is empty";
+	}
+	if (reason === "export_dir_unreadable") {
+		return "Photo export folder can't be opened";
 	}
 	const found = `Found ${photosFound} ${photosFound === 1 ? "photo" : "photos"} in your export`;
 	const skips =
@@ -463,7 +480,25 @@ runConnector({
 			return;
 		}
 
-		if (await isEmptyDir(dir)) {
+		const content = await exportDirContent(dir);
+		if (content === "unreadable") {
+			await emitCoverageProgress(emit, {
+				reason: "export_dir_unreadable",
+				status: "missing",
+			});
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "photos",
+				reason: "export_not_found",
+				message:
+					"The photo import folder exists, but this app may not open it. On a Mac, allow the app under " +
+					"System Settings → Privacy & Security → Files and Folders, then sync again. " +
+					"Elsewhere, give your user account permission to read the folder.",
+			});
+			return;
+		}
+
+		if (content === "empty") {
 			await emitCoverageProgress(emit, {
 				reason: "export_dir_empty",
 				status: "missing",
