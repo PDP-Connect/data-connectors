@@ -1667,6 +1667,46 @@ test("collectAnthropic: multi-part manifest — one part's one-shot URL fails to
 	}
 });
 
+for (const { streams, fails, keys } of [
+	{
+		streams: ["conversations", "messages"],
+		fails: "projects",
+		keys: ["conv-1", "msg-1"],
+	},
+	{ streams: ["messages"], fails: "projects", keys: ["msg-1"] },
+	{ streams: ["projects"], fails: "conversations", keys: ["proj-1"] },
+	{
+		streams: ["project_documents"],
+		fails: "conversations",
+		keys: ["doc-1", "doc-2"],
+	},
+]) {
+	test(`collectAnthropic: a failed ${fails} part does not discard ${streams.join("+")}, which is then not called complete`, async () => {
+		const run = await runFullCompletion("manifest", {
+			streams,
+			failParts: [fails],
+		});
+
+		assert.deepEqual(skipsOf(run.protocolMessages), []);
+		assert.deepEqual(
+			streams.flatMap((stream) =>
+				run.recordsOf(stream).map((record) => record.data.id),
+			),
+			keys,
+		);
+		// The failed part could hold some of these too, so a host must not
+		// replace what it stored with this list.
+		assert.deepEqual(run.proofs, []);
+		assert.ok(
+			statesOf(run.protocolMessages).some(
+				(state) =>
+					state.stream === streams[0] &&
+					"synced_at" in (state.cursor as Record<string, unknown>),
+			),
+		);
+	});
+}
+
 // ─── Archive recognition, nonce retention, export rate limit ─────────────
 
 function oldFormatFetchStub(counter: { exportRequests: number }): FetchStub {
@@ -5007,6 +5047,8 @@ async function runFullCompletion(
 			part: number;
 			entries: Array<{ name: string; content: unknown }>;
 		}>;
+		/** Manifest mode: parts of these categories never download. */
+		failParts?: string[];
 		/** Manifest mode: override the declared file count to test inventory integrity. */
 		manifestTotalFiles?: number;
 		/** Awaited before each RECORD reaches the sink; may defer or reject. */
@@ -5118,7 +5160,13 @@ async function runFullCompletion(
 		);
 		serveDownloads(
 			context.page,
-			new Map(zips.map((bytes, index) => [`tok-${index}`, bytes])),
+			new Map(
+				zips.flatMap((bytes, index) =>
+					input.failParts?.includes(parts[index]?.category ?? "")
+						? []
+						: [[`tok-${index}`, bytes] as const],
+				),
+			),
 		);
 	} else {
 		serveDownload(context.page, await buildManifestPartZip(flat));

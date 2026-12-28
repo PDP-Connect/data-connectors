@@ -1475,6 +1475,27 @@ function manifestPartFeedsStream(category: string, stream: string): boolean {
 }
 
 /**
+ * A content category is the source of its own two streams. Records of the other
+ * group can turn up in it, but a run that left its own two out does not need it.
+ */
+function manifestPartIsNeeded(
+	category: string,
+	requested: Map<string, unknown>,
+): boolean {
+	if (category === "conversations") {
+		return (
+			requested.has(CONVERSATIONS_STREAM) || requested.has(MESSAGES_STREAM)
+		);
+	}
+	if (category === "projects") {
+		return (
+			requested.has(PROJECTS_STREAM) || requested.has(PROJECT_DOCUMENTS_STREAM)
+		);
+	}
+	return true;
+}
+
+/**
  * Download and read one manifest part. Each `export_url` is one-shot
  * (navigating to an already-used or expired one is expected to 403 or
  * simply not fire a `download` event) — that is a normal, anticipated
@@ -3722,10 +3743,29 @@ export async function collectAnthropic({
 			await politeDelay(500);
 		}
 
-		const failed = results.filter((r) => r.outcome === "download_failed");
+		const failed = results.filter(
+			(r) =>
+				r.outcome === "download_failed" &&
+				manifestPartIsNeeded(r.category, requested),
+		);
 		const contentPartFailed = failed.some(({ category }) =>
 			isManifestContentCategory(category),
 		);
+		// Also a part nobody needs can hold records of the kept kinds, so with it
+		// unread no list is whole. A host may replace its stored list with a
+		// list that is called whole.
+		if (
+			results.some(
+				(r) =>
+					r.outcome === "download_failed" &&
+					isManifestContentCategory(r.category),
+			)
+		) {
+			conversationsExact = false;
+			completeMessages = false;
+			projectsExact = false;
+			documentsExact = false;
+		}
 
 		// Only accept present, contiguous category-local parts starting at 0.
 		// The real part-numbering contract is not captured in our fixtures;
