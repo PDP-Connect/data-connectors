@@ -646,13 +646,24 @@ test("a detail page that stays cut short is read a limited number of times", asy
 function syncHarness() {
 	const stored = new Set<string>();
 	const progressLines: string[] = [];
-	const messages: Array<{ type: string; reason?: string; message?: string }> =
-		[];
+	const messages: Array<{
+		type: string;
+		considered?: number;
+		covered?: number;
+		message?: string;
+		reason?: string;
+		recovery_hint?: { action?: string; retryable?: boolean };
+	}> = [];
 	let state: OrdersStateShape = {};
 	const sync = async (
 		page: Page,
 		years: number[],
-		options: { fullRefresh?: boolean; maxListPages?: number } = {},
+		options: {
+			fullRefresh?: boolean;
+			maxListPages?: number;
+			/** The phone tells the connector no collection mode. */
+			phone?: boolean;
+		} = {},
 	) => {
 		const deps: EmitDeps = {
 			capture: null,
@@ -670,7 +681,13 @@ function syncHarness() {
 			emitRecord: async (stream: string, data: { id: string }) => {
 				if (stream === "orders") stored.add(data.id);
 			},
-			collectionMode: options.fullRefresh ? "full_refresh" : "incremental",
+			...(options.phone
+				? {}
+				: {
+						collectionMode: options.fullRefresh
+							? "full_refresh"
+							: "incremental",
+					}),
 			emittedAt: RUN_AT,
 			fullRefresh: options.fullRefresh === true,
 			progress: async (message: string) => {
@@ -684,7 +701,7 @@ function syncHarness() {
 		if (options.maxListPages !== undefined) {
 			runFlags.maxListPages = options.maxListPages;
 		}
-		await walkOrderYears(
+		return await walkOrderYears(
 			page,
 			deps,
 			runFlags,
@@ -1108,7 +1125,7 @@ test("a persistently unreadable card leaves an old year after three complete wal
 	assert.deepEqual(visits, []);
 	assert.match(
 		h.progressLines.at(-1) ?? "",
-		/1 shown orders could not be read/,
+		/2024 \(1 order could not be read\)/,
 	);
 	await h.sync(listPages({ 2024: full2024 }, visits), [2024], {
 		fullRefresh: true,
@@ -1152,6 +1169,70 @@ test("a year left with an unreadable card is read again after a month, once whil
 	await h.sync(listPages({ 2024: full2024 }, visits), [2024]);
 	assert.ok(h.stored.has(id(3)));
 	assert.equal(h.state.years?.["2024"]?.undated_given_up, undefined);
+});
+
+test("a sync that skips a year left with a missing order does not say that every order was read", async () => {
+	const cases: [string, YearPages, "undated_given_up" | "short_given_up"][] = [
+		["unreadable card", { ...full2024, withoutId: [3] }, "undated_given_up"],
+		["order not shown", short2024, "short_given_up"],
+	];
+	for (const [name, broken, field] of cases) {
+		const h = syncHarness();
+		for (let sync = 1; sync <= 3; sync += 1) {
+			const walked = await h.sync(listPages({ 2024: broken }, []), [2024]);
+			assert.equal(walked.yearSweepFinished, false, `${name}, sync ${sync}`);
+		}
+		assert.ok(h.state.years?.["2024"]?.[field], name);
+		// The year is skipped now, and also when it is not planned at all.
+		for (const years of [[2024], []]) {
+			const walked = await h.sync(listPages({ 2024: broken }, []), years);
+			assert.equal(walked.yearSweepFinished, false, `${name}, skipped`);
+		}
+		await h.sync(listPages({ 2024: full2024 }, []), [2024], {
+			fullRefresh: true,
+		});
+		const walked = await h.sync(listPages({ 2024: full2024 }, []), [2024]);
+		assert.equal(walked.yearSweepFinished, true, `${name}, read at last`);
+	}
+});
+
+test("an unreadable card is said in the form in which each app keeps the position", async () => {
+	const broken = { ...full2024, withoutId: [3] };
+	const phone = syncHarness();
+	for (let sync = 1; sync <= 3; sync += 1) {
+		phone.messages.length = 0;
+		await phone.sync(listPages({ 2024: broken }, []), [2024], { phone: true });
+		const skips = phone.messages.filter((m) => m.type === "SKIP_RESULT");
+		assert.equal(skips.length, 1);
+		assert.equal(skips[0]?.reason, "amazon_order_unread_deferred");
+		assert.deepEqual(skips[0]?.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
+		assert.match(skips[0]?.message ?? "", /1 order (still )?could not be read/);
+		assert.ok(phone.messages.every((m) => m.type !== "DETAIL_COVERAGE"));
+	}
+	assert.equal(phone.state.years?.["2024"]?.undated_given_up, 1);
+
+	const server = syncHarness();
+	await server.sync(listPages({ 2024: broken }, []), [2024]);
+	assert.ok(server.messages.every((m) => m.type !== "SKIP_RESULT"));
+	const coverage = server.messages.filter((m) => m.type === "DETAIL_COVERAGE");
+	assert.equal(coverage.length, 1);
+	assert.equal(coverage[0]?.considered, 25);
+	assert.equal(coverage[0]?.covered, 24);
+});
+
+test("a reading dated in the future does not keep a year from being read again", () => {
+	const years = {
+		"2024": {
+			frozen: true,
+			last_scraped: "2031-01-01T00:00:00.000Z",
+			order_count: 25,
+			undated_given_up: 1,
+		},
+	};
+	assert.equal(lookAgainAtUnreadRows(years, RUN_AT)["2024"]?.undated_rows, 1);
 });
 
 test("a full refresh looks again at a year given up on", async () => {

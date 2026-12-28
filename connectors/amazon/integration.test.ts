@@ -898,6 +898,7 @@ async function runOrdersWalk(
 	state: OrdersStateShape | undefined;
 }> {
 	const { deps, emitted, protocolMessages } = makeRecordingDeps({
+		collectionMode: "incremental",
 		emittedAt: "2026-06-01T12:00:00.000Z",
 		skipDetail: true,
 		wantsItems: false,

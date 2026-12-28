@@ -258,13 +258,11 @@ export function lookAgainAtUnreadRows(
 ): YearsCursor {
 	const next: YearsCursor = { ...years };
 	for (const [year, state] of Object.entries(years)) {
-		if (
-			!state?.undated_given_up ||
-			Date.parse(emittedAt) - Date.parse(state.last_scraped) <
-				LOOK_AGAIN_AFTER_MS
-		) {
-			continue;
-		}
+		if (!state?.undated_given_up) continue;
+		const age = Date.parse(emittedAt) - Date.parse(state.last_scraped);
+		// A reading dated after this run comes from a clock that was wrong, so
+		// it is no reason to wait.
+		if (age >= 0 && age < LOOK_AGAIN_AFTER_MS) continue;
 		const { undated_given_up: unread, ...rest } = state;
 		next[year] = {
 			...rest,
@@ -3054,6 +3052,15 @@ function readAfterReturns(year: number, saved: YearState): boolean {
 	);
 }
 
+function ordersPhrase(count: number): string {
+	return `${count} ${count === 1 ? "order" : "orders"}`;
+}
+
+/** Whether a year was left with orders that no sync could store. */
+function leftWithMissingOrders(saved: YearState | undefined): boolean {
+	return Boolean(saved?.undated_given_up || saved?.short_given_up);
+}
+
 function skippedYearNotice(
 	year: number,
 	saved: YearState | undefined,
@@ -3064,7 +3071,7 @@ function skippedYearNotice(
 			? `Amazon did not show ${saved.short_given_up} of its orders`
 			: "",
 		saved?.undated_given_up
-			? `${saved.undated_given_up} shown orders could not be read`
+			? `${ordersPhrase(saved.undated_given_up)} could not be read`
 			: "",
 	].filter(Boolean);
 	return `Skipping year ${year} (${missing.join("; ") || otherwise})`;
@@ -3112,24 +3119,27 @@ export async function applyYearCompletionState({
 	const givenUpTotal = short?.givenUpTotal ?? 0;
 	const stated = short?.statedOrders ?? null;
 	// A missing-orders sentence in the form the app keeps the position
-	// beside: the missing page is named in the saved state and asked
-	// again on its own, so the position may move on past it. Without an
-	// emit to send it through, it goes out as progress.
+	// beside: the saved state holds the missing page, or the year with its
+	// count of unread orders, and a later sync asks for it again, so the
+	// position may move on past it. Without an emit to send it through, it
+	// goes out as progress.
+	const considered = stated ?? yearOrderCount;
 	const sayMissing = async (
 		message: string,
 		missing: number,
+		reason: "amazon_short_page_deferred" | "amazon_order_unread_deferred",
 	): Promise<void> => {
-		if (!emit || stated === null) {
+		if (!emit) {
 			await progress(message, { stream: "orders" });
 			return;
 		}
 		for (const notice of notedMissing({
 			ctx: { collectionMode, replacesLists },
-			considered: stated,
-			covered: Math.max(0, stated - missing - unparseableDateCount),
+			considered,
+			covered: Math.max(0, considered - missing - unparseableDateCount),
 			message,
 			notedInState: true,
-			reason: "amazon_short_page_deferred",
+			reason,
 			stream: "orders",
 		})) {
 			await emit(notice);
@@ -3144,9 +3154,13 @@ export async function applyYearCompletionState({
 			0,
 			stated - pendingMissing - givenUpTotal - unparseableDateCount,
 		);
+		const stillAsked = pendingMissing + unparseableDateCount;
 		await sayMissing(
-			`Amazon counts ${stated} orders in ${year} but did not show ${givenUpTotal} of them, so only ${saved} could be saved.`,
+			`Amazon counts ${ordersPhrase(stated)} in ${year} but did not show ${givenUpTotal} of them${
+				stillAsked > 0 ? `, and ${stillAsked} more could not be read` : ""
+			}, so only ${saved} could be saved.`,
 			pendingMissing + givenUpTotal,
+			"amazon_short_page_deferred",
 		);
 		for (const page of shortListPages?.values() ?? []) {
 			if (
@@ -3175,9 +3189,10 @@ export async function applyYearCompletionState({
 		const stableCount =
 			prior !== undefined && prior.order_count === yearOrderCount;
 		if (undatedGivenUp) {
-			await progress(
-				`Amazon year ${year}: ${unparseableDateCount} shown orders could not be read after ${UNDATED_ROW_SYNC_LIMIT} completed readings; the year is read again in a month.`,
-				{ stream: "orders" },
+			await sayMissing(
+				`Amazon year ${year}: ${ordersPhrase(unparseableDateCount)} still could not be read; this year is left alone for a month and then read again.`,
+				givenUpTotal,
+				"amazon_order_unread_deferred",
 			);
 		}
 		newYearsState[String(year)] = {
@@ -3223,19 +3238,19 @@ export async function applyYearCompletionState({
 			...(givenUpTotal > 0 ? { short_given_up: givenUpTotal } : {}),
 		};
 		if (unparseableDateCount > 0) {
-			await progress(
-				`Amazon year ${year}: ${unparseableDateCount} ${
-					unparseableDateCount === 1 ? "order" : "orders"
-				} could not be read; we will retry this year next run`,
-				{ stream: "orders" },
+			await sayMissing(
+				`Amazon year ${year}: ${ordersPhrase(unparseableDateCount)} could not be read; a later sync reads this year again.`,
+				pendingMissing + givenUpTotal,
+				"amazon_order_unread_deferred",
 			);
 		}
 		if (pendingMissing > 0) {
 			await sayMissing(
-				`Amazon showed fewer of your ${year} orders than it says there are, so the next sync reads ${
+				`Amazon showed fewer of your ${year} orders than it says there are, so a later sync reads ${
 					(short?.pendingPages ?? 1) > 1 ? "those pages" : "that page"
 				} again.`,
 				pendingMissing + givenUpTotal,
+				"amazon_short_page_deferred",
 			);
 		}
 	}
@@ -3799,9 +3814,9 @@ export async function runYear(
 	// Orders with an unreadable card or date send no SKIP_RESULT: DataConnect
 	// saves no position for a stream with a plain one, so a single such order
 	// would make every run of a long history read the same pages again. They are reported
-	// in three places instead: the year is not complete and is read again
-	// (applyYearCompletionState, with a sentence for the person), and the
-	// `orders` coverage of a full sweep counts them as not covered.
+	// by applyYearCompletionState instead, in a form that keeps the position:
+	// the year is not complete and is read again, a sentence tells the person,
+	// and the run does not claim that every order was covered.
 	// A truncated year is reported to the owner as a deferred remainder, never
 	// left to read as a finished year. `..._deferred` is load-bearing: the
 	// reference implementation classifies a skip by its reason string, and only
@@ -4177,9 +4192,14 @@ export async function walkOrderYears(
 		ordersSeen += yearOrderCount;
 		if (truncated) yearSweepFinished = false;
 		else if (!reRead) unreadYearFinished = true;
-		// A year with orders Amazon counts but did not show is not a
-		// complete sweep, however the walk ended.
-		if (short.pendingMissing > 0 || short.givenUpTotal > 0) {
+		// A year with orders Amazon counts but did not show, or showed in a
+		// form that could not be read, is not a complete sweep, however the
+		// walk ended. applyYearCompletionState says what is missing.
+		if (
+			short.pendingMissing > 0 ||
+			short.givenUpTotal > 0 ||
+			unparseableDateCount > 0
+		) {
 			yearSweepFinished = false;
 		}
 		// The walk reached the year's end: nothing is left to continue, and
@@ -4213,6 +4233,10 @@ export async function walkOrderYears(
 			cursor: buildOrdersStateCursor(),
 		});
 		ordersStateEmitted = true;
+	}
+	// Nor is a run that skipped a year left with missing orders.
+	if (Object.values(newYearsState).some(leftWithMissingOrders)) {
+		yearSweepFinished = false;
 	}
 	return { ordersSeen, ordersStateEmitted, yearSweepFinished };
 }
