@@ -104,6 +104,41 @@ export interface ClaudeJsonlGap {
 		| "truncated_jsonl_tail";
 }
 
+/** Byte offsets of whole lines: from the first one up to the end of the last. */
+export type ClaudeLineRange = [start: number, end: number];
+
+/** Lines whose messages keep the plain key in another conversation. */
+export interface ClaudeCopies {
+	/** The conversation with the plain key: `<session>` or `<session>/<agent>`. */
+	of: string;
+	ranges: ClaudeLineRange[];
+}
+
+/** What tells, without reading the file, whether another one can share lines. */
+export interface ClaudeTranscriptMark {
+	/** Every line before this offset was compared with the other transcripts. */
+	at: number;
+	/**
+	 * Short hashes of the ids of the first and the last message, and of the line
+	 * with the earliest time, which in a copy is often the first copied one.
+	 */
+	earliest: number | null;
+	first: number | null;
+	last: number | null;
+	/** Time of the first line that has one. It says which transcript is first. */
+	start: string | null;
+	/** Earliest time of any line. */
+	since: string | null;
+	/** Latest time of any line. */
+	until: string | null;
+}
+
+/** Lines to send once more for these streams, because a key changed. */
+export interface ClaudeOwedLines {
+	ranges: ClaudeLineRange[];
+	streams: ClaudeChildStream[];
+}
+
 export interface ClaudeChildFileCursorV1 extends LocalJsonlPhysicalCursorV1 {
 	/**
 	 * Byte offset of the first committed line whose attachment body could not
@@ -111,8 +146,13 @@ export interface ClaudeChildFileCursorV1 extends LocalJsonlPhysicalCursorV1 {
 	 * attachments, and only attachments, from here. Absent: nothing is owed.
 	 */
 	attachments_owed_from_bytes?: number;
+	/** Copied lines; absent when there are none. See `copies.ts`. */
+	copies?: ClaudeCopies[];
 	jsonl_gaps?: ClaudeJsonlGap[];
 	current_session_id: string | null;
+	/** Absent up to 0.3.58: the file was never compared with the others. */
+	mark?: ClaudeTranscriptMark;
+	owed_lines?: ClaudeOwedLines;
 	/**
 	 * Child streams with no records for the lines before
 	 * `committed_offset_bytes`, because a run advanced the offset without
@@ -148,6 +188,8 @@ export interface ClaudeMessagesCursorV1 {
 	source_gaps?: Record<string, ClaudeSourceGap>;
 	fetched_at: string;
 	file_cursors: Record<string, ClaudeChildFileCursorV1>;
+	/** Marks of transcripts that are gone, for copies that appear later. */
+	gone_marks?: Record<string, ClaudeTranscriptMark>;
 	/**
 	 * Files without a position in `file_cursors`, mostly those of tool results.
 	 * Up to 0.3.57 it also repeated the change time of every position.

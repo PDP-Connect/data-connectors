@@ -27,6 +27,7 @@ import type { EmittedMessage } from "../../packages/polyfill-connectors/src/conn
 import { resolveExecutionRoot } from "../../packages/polyfill-connectors/src/execution-root.ts";
 import { scanLocalJsonl } from "../../packages/polyfill-connectors/src/local-jsonl-cursor.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { copyKey } from "./copies.ts";
 import { makeLocalJsonlTelemetry, scanChildSource } from "./index.ts";
 
 const tempDirs: string[] = [];
@@ -531,7 +532,8 @@ test("M17 live legacy shape: 11,378 mtime entries baseline matching sources whil
 	const source = await makeSource();
 	const stableRows = Array.from({ length: 10_000 }, (_value, index) =>
 		transcriptLine(
-			`00000000-0000-4000-8000-${String(index).padStart(12, "0")}`,
+			// Clear of the id in worker.jsonl: no row here is a copied message.
+			`00000000-0000-4000-8000-${String(100_000 + index).padStart(12, "0")}`,
 			"2026-07-21T00:00:00Z",
 		),
 	);
@@ -3062,6 +3064,10 @@ function savedBy(
 		};
 	};
 	repeatTimes({ messages: saved.messages, sessions: saved.sessions });
+	for (const cursor of Object.values(saved.messages.file_cursors)) {
+		delete cursor.copies;
+		delete cursor.mark;
+	}
 	const old = version === "0.3.46";
 	saved.messages.local_jsonl_cursor_version = old ? 3 : 4;
 	saved.sessions.local_jsonl_cursor_version = old ? 1 : 2;
@@ -3107,11 +3113,19 @@ test("a typed message in two files stays in its session when that file goes", as
 		...source,
 		state: savedBy("0.3.46", first.states),
 	});
-	assert.deepEqual(recordIds(after.records, "messages"), [
-		IDS["top-2"],
-		IDS["top-2"],
-	]);
-	assert.equal(store(after.records).get(IDS["top-2"] ?? ""), COPY_SESSION);
+	// Both files are read again, so each session has its copied messages.
+	const sent = store(after.records);
+	assert.deepEqual(
+		["top-1", "top-2"].map((id) => [
+			sent.get(IDS[id] ?? ""),
+			sent.get(copyKey(IDS[id] ?? "", SESSION_ID)),
+		]),
+		[
+			[COPY_SESSION, SESSION_ID],
+			[COPY_SESSION, SESSION_ID],
+		],
+	);
+	assert.equal(sent.size, 4);
 	await rm(source.copy);
 	const later = await run({ ...source, state: after.states });
 	assert.equal(recordIds(later.records, "messages").length, 0);
@@ -3147,7 +3161,14 @@ test("a replay that stops halfway goes on later and sends each typed message onc
 		...source,
 		state: { ...again.states, attachments: attachmentsOnly.states.attachments },
 	});
-	assert.deepEqual(typedOf(finished), [[IDS["top-2"], SESSION_ID]]);
+	// Now that both can be read, each session has its copied messages.
+	const idOf = (id: string) => IDS[id] ?? "";
+	assert.deepEqual(typedOf(finished), [
+		[copyKey(idOf("top-1"), SESSION_ID), SESSION_ID],
+		[copyKey(idOf("top-2"), SESSION_ID), SESSION_ID],
+		[idOf("top-1"), COPY_SESSION],
+		[idOf("top-2"), COPY_SESSION],
+	]);
 	const steady = await run({ ...source, state: finished.states });
 	assert.equal(steady.records.length, 0);
 	assert.ok(!JSON.stringify(steady.states).includes("typed_messages_owed"));
@@ -3197,7 +3218,10 @@ test("messages that an attachments-only sync of 0.3.47 never sent are all sent",
 	assert.deepEqual(
 		[...store(after.records).keys()].sort(),
 		["top-1", "top-2", "top-3", "other-1", "other-2", "sub-1"]
-			.map((id) => IDS[id])
+			.map((id) => IDS[id] ?? "")
+			.concat(
+				["top-1", "top-2"].map((id) => copyKey(IDS[id] ?? "", SESSION_ID)),
+			)
 			.sort(),
 	);
 });
@@ -3221,7 +3245,7 @@ test("a history that 0.3.46 stored and 0.3.47 read again keeps its messages and 
 	for (const cursor of Object.values(replay.messages.file_cursors))
 		cursor.unemitted_streams = ["messages"];
 	const by0347 = await run({ ...source, state: replay });
-	assert.ok(recordIds(by0347.records, "messages").length > stored.size);
+	assert.equal(recordIds(by0347.records, "messages").length, stored.size);
 	const before = new Map(store(by0347.records, stored));
 	const state = savedBy("0.3.47", by0347.states);
 	const third = state.sessions.session_aggregates[THIRD_SESSION];

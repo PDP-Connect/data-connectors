@@ -295,6 +295,8 @@ function position(history: History, state: State): Record<string, string> {
 		};
 		for (const [path, cursor] of Object.entries(saved.file_cursors)) {
 			const {
+				copies,
+				mark,
 				observed_compressed_bytes,
 				observed_ctime_ms,
 				observed_ino,

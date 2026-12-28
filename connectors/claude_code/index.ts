@@ -89,6 +89,18 @@ import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import { ZSTD_UNAVAILABLE } from "../../packages/polyfill-connectors/src/zstd-file.ts";
 import {
+	type AbsentTranscript,
+	type CopyTelemetry,
+	conversationOf,
+	copyKey,
+	fileConversation,
+	inRanges,
+	isCopyAt,
+	MAX_GONE_MARKS,
+	type SettledCopies,
+	settleCopies,
+} from "./copies.ts";
+import {
 	ATTACHMENT_PREVIEW_CHARS,
 	applyProjectDirScope,
 	BYTES_PER_MB,
@@ -121,10 +133,14 @@ import type {
 	ClaudeChildFileCursorV1,
 	ClaudeChildStream,
 	ClaudeCodeState,
+	ClaudeCopies,
 	ClaudeJsonlGap,
+	ClaudeLineRange,
 	ClaudeMessagesCursorV1,
+	ClaudeOwedLines,
 	ClaudeSessionFileCursorV1,
 	ClaudeSourceGap,
+	ClaudeTranscriptMark,
 	ContentPart,
 	JsonlObject,
 	JsonlObservations,
@@ -557,6 +573,8 @@ export interface ProcessJsonlLineArgs {
 	 * emits messages/attachments after sessions have landed.
 	 */
 	buildOnly?: boolean;
+	/** Another conversation keeps the plain key of this line. */
+	copy?: boolean;
 	deps: LineEmitDeps;
 	obj: JsonlObject;
 	obs: JsonlObservations;
@@ -580,13 +598,15 @@ export interface ProcessJsonlLineArgs {
  *     `summary` header).
  *   - message lines also emit one attachment record per tool_use /
  *     tool_result block when the `attachments` stream is requested.
- *   - No uuid → no record (uuid is the emitted record id).
+ *   - No uuid → no record (uuid is the emitted record id, except for a copy,
+ *     whose id is made from its conversation and the uuid: see `copies.ts`).
  *
  * Returns true when an attachment body from this line was not captured
  * although capture is enabled, so the caller must not settle the line.
  */
 export async function processJsonlLine({
 	buildOnly,
+	copy,
 	deps,
 	obj,
 	obs,
@@ -604,10 +624,13 @@ export async function processJsonlLine({
 	if (buildOnly || !uuid) {
 		return false;
 	}
+	const id = copy
+		? copyKey(uuid, conversationOf(sessionId, obs.subagentSessionId))
+		: uuid;
 	if (message && deps.requested.has("messages")) {
 		await deps.emitRecord(
 			"messages",
-			buildMessageRecord(message, sessionId, uuid, obs.subagentSessionId),
+			buildMessageRecord(message, sessionId, id, obs.subagentSessionId),
 		);
 	}
 	if (!deps.requested.has("attachments")) {
@@ -615,9 +638,9 @@ export async function processJsonlLine({
 	}
 	const captureContext = deps.captureContext ?? null;
 	const attachments = isMessage
-		? await buildToolBlockRecords(obj, sessionId, uuid, captureContext)
+		? await buildToolBlockRecords(obj, sessionId, id, captureContext)
 		: isAttachmentType(type)
-			? [await buildAttachmentRecord(obj, sessionId, uuid, captureContext)]
+			? [await buildAttachmentRecord(obj, sessionId, id, captureContext)]
 			: [];
 	let bodyOwed = false;
 	for (const record of attachments) {
@@ -1946,6 +1969,90 @@ function readMessagesDebt(input: {
 	return typedOwed ? "typed" : "none";
 }
 
+function readLineRanges(value: unknown): ClaudeLineRange[] | undefined {
+	if (!Array.isArray(value)) return undefined;
+	const ranges: ClaudeLineRange[] = [];
+	for (const range of value) {
+		if (!Array.isArray(range) || range.length !== 2) return undefined;
+		const [start, end]: unknown[] = range;
+		if (
+			!(
+				Number.isSafeInteger(start) &&
+				Number.isSafeInteger(end) &&
+				(start as number) >= (ranges.at(-1)?.[1] ?? 0) &&
+				(end as number) > (start as number)
+			)
+		)
+			return undefined;
+		ranges.push([start as number, end as number]);
+	}
+	return ranges;
+}
+
+function readTranscriptMark(value: unknown): ClaudeTranscriptMark | undefined {
+	if (!(isRecord(value) && Number.isSafeInteger(value.at))) return undefined;
+	const [since, start, until] = [value.since, value.start, value.until].map(
+		readStringOrNull,
+	);
+	const [earliest, first, last] = [value.earliest, value.first, value.last].map(
+		(hash) =>
+			hash === null || Number.isSafeInteger(hash)
+				? (hash as number | null)
+				: undefined,
+	);
+	if (
+		since === undefined ||
+		start === undefined ||
+		until === undefined ||
+		earliest === undefined ||
+		first === undefined ||
+		last === undefined
+	)
+		return undefined;
+	return { at: value.at as number, earliest, first, last, since, start, until };
+}
+
+/**
+ * What is saved about copies. One damaged part drops all of it, and the file is
+ * then compared with the others once more, like one of an older version.
+ */
+function readSavedCopies(cursor: Record<string, unknown>): {
+	copies?: ClaudeCopies[];
+	mark?: ClaudeTranscriptMark;
+	owed_lines?: ClaudeOwedLines;
+} {
+	const mark = readTranscriptMark(cursor.mark);
+	if (!mark) return {};
+	const copies: ClaudeCopies[] = [];
+	for (const copy of Array.isArray(cursor.copies) ? cursor.copies : []) {
+		const ranges = isRecord(copy) ? readLineRanges(copy.ranges) : undefined;
+		if (!(isRecord(copy) && typeof copy.of === "string" && ranges)) return {};
+		copies.push({ of: copy.of, ranges });
+	}
+	const saved = { mark, ...(copies.length > 0 ? { copies } : {}) };
+	if (cursor.owed_lines === undefined) return saved;
+	const owed = cursor.owed_lines;
+	const ranges = isRecord(owed) ? readLineRanges(owed.ranges) : undefined;
+	if (!(isRecord(owed) && Array.isArray(owed.streams) && ranges)) return {};
+	const { streams } = owed;
+	return {
+		...saved,
+		owed_lines: {
+			ranges,
+			streams: CHILD_STREAMS.filter((stream) => streams.includes(stream)),
+		},
+	};
+}
+
+function readGoneMarks(value: unknown): Record<string, ClaudeTranscriptMark> {
+	const marks: Record<string, ClaudeTranscriptMark> = {};
+	for (const [path, saved] of Object.entries(isRecord(value) ? value : {})) {
+		const mark = readTranscriptMark(saved);
+		if (mark) marks[path] = mark;
+	}
+	return marks;
+}
+
 /** `readPaths` holds the files that the run which saved `value` has read. */
 function readChildFileCursors(
 	value: unknown,
@@ -1966,6 +2073,9 @@ function readChildFileCursors(
 		) {
 			const {
 				attachments_owed_from_bytes: owedFrom,
+				copies: _copies,
+				mark: _mark,
+				owed_lines: _owedLines,
 				typed_messages_owed: typedOwed,
 				unemitted_streams: unemitted,
 				...physical
@@ -1983,6 +2093,7 @@ function readChildFileCursors(
 			});
 			out[path] = {
 				...physical,
+				...readSavedCopies(cursor),
 				current_session_id: cursor.current_session_id as string | null,
 				...(isOwedOffset(owedFrom, cursor.committed_offset_bytes)
 					? { attachments_owed_from_bytes: owedFrom }
@@ -2163,6 +2274,7 @@ async function scanClaudeJsonl(input: {
 
 export interface LocalJsonlTelemetry {
 	appendFiles: number;
+	copies: CopyTelemetry;
 	cursorStateBytes: number;
 	fastSkipFiles: number;
 	prefixBytesHashed: number;
@@ -2177,6 +2289,7 @@ export interface LocalJsonlTelemetry {
 export function makeLocalJsonlTelemetry(): LocalJsonlTelemetry {
 	return {
 		appendFiles: 0,
+		copies: { bytesRead: 0, filesReadAgain: 0 },
 		cursorStateBytes: 0,
 		fastSkipFiles: 0,
 		prefixBytesHashed: 0,
@@ -2219,6 +2332,8 @@ async function emitLocalJsonlTelemetry(
 ): Promise<void> {
 	connectorDiagnostic("claude_code", "local_jsonl_telemetry", {
 		append_files: telemetry.appendFiles,
+		copy_check_bytes_read: telemetry.copies.bytesRead,
+		copy_check_files_read_again: telemetry.copies.filesReadAgain,
 		cursor_state_bytes: telemetry.cursorStateBytes,
 		fast_skip_files: telemetry.fastSkipFiles,
 		prefix_bytes_hashed: telemetry.prefixBytesHashed,
@@ -2571,8 +2686,8 @@ async function wasMoved(
  * at which the local collector ends a scan without taking its position.
  *
  * The parts keep the order of the files, and a run that stops at one file leaves
- * all later ones. Two files can hold the same message under two sessions, and
- * the one sent last keeps it, so another order would move messages.
+ * all later ones. Which of two sessions keeps the plain key of a message that
+ * both hold does not depend on the parts (see `copies.ts`).
  */
 const RUN_LIMIT_BYTES =
 	Number(process.env.PDPP_CLAUDE_CODE_RUN_LIMIT_BYTES) || 2_000_000_000;
@@ -2876,10 +2991,13 @@ type CommittedReplay =
  */
 async function replayCommittedPrefix(input: {
 	attachmentsFrom: number | undefined;
+	copies: readonly ClaudeCopies[] | undefined;
 	cursor: ClaudeChildFileCursorV1;
 	deps: LineEmitDeps;
 	/** `typed` sends only the messages typed while Claude works. */
 	messages: "all" | "typed" | "none";
+	/** Lines to send again for these streams, because their key changed. */
+	owedLines: ClaudeOwedLines | undefined;
 	source: ClaudeJsonlSource;
 	subagentSessionId: string | null;
 	telemetry: LocalJsonlTelemetry;
@@ -2900,14 +3018,9 @@ async function replayCommittedPrefix(input: {
 			),
 		),
 	});
-	const messagesDeps =
-		input.messages === "none" ? undefined : only(["messages"]);
-	const attachmentsDeps =
-		input.attachmentsFrom === undefined ? undefined : only(["attachments"]);
-	const bothDeps =
-		messagesDeps && input.attachmentsFrom !== undefined
-			? only(["messages", "attachments"])
-			: undefined;
+	const messagesDeps = only(["messages"]);
+	const attachmentsDeps = only(["attachments"]);
+	const bothDeps = only(["messages", "attachments"]);
 	const observation = makeJsonlObservations(
 		source.forcedSessionId,
 		input.subagentSessionId,
@@ -2922,10 +3035,16 @@ async function replayCommittedPrefix(input: {
 		}
 		if (!isRecord(obj)) return;
 		observeJsonlFields(obj, observation, source.forcedSessionId);
+		const owedStreams =
+			input.owedLines && inRanges(input.owedLines.ranges, byteOffset)
+				? input.owedLines.streams
+				: [];
 		const attachments =
-			input.attachmentsFrom !== undefined &&
-			byteOffset >= input.attachmentsFrom;
+			owedStreams.includes("attachments") ||
+			(input.attachmentsFrom !== undefined &&
+				byteOffset >= input.attachmentsFrom);
 		const messages =
+			owedStreams.includes("messages") ||
 			input.messages === "all" ||
 			(input.messages === "typed" && queuedUserMessage(obj) !== null);
 		const deps = messages
@@ -2936,7 +3055,12 @@ async function replayCommittedPrefix(input: {
 				? attachmentsDeps
 				: undefined;
 		if (!deps) return;
-		const owed = await processJsonlLine({ deps, obj, obs: observation });
+		const owed = await processJsonlLine({
+			copy: isCopyAt(input.copies, byteOffset),
+			deps,
+			obj,
+			obs: observation,
+		});
 		if (owed && attachments) owedFrom ??= byteOffset;
 	};
 
@@ -3032,6 +3156,8 @@ export async function scanChildSource(input: {
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	emitRecords: boolean;
 	requested: Map<string, StreamScope>;
+	/** The copies of this file; without them no line is taken as one. */
+	settled?: SettledCopies | undefined;
 	source: ClaudeJsonlSource;
 	telemetry: LocalJsonlTelemetry;
 }): Promise<{
@@ -3083,17 +3209,27 @@ export async function scanChildSource(input: {
 		: typedMessagesOwed && input.requested.has("messages")
 			? "typed"
 			: "none";
+	const copies = input.settled ? input.settled.copies : input.cursor?.copies;
+	const owedLines = input.settled
+		? input.settled.owed
+		: input.cursor?.owed_lines;
+	const owedNow = owedLines?.streams.some((stream) =>
+		input.requested.has(stream),
+	);
 	let replayOwedFrom: number | undefined;
 	let replaySkipped = false;
 	if (
 		input.cursor &&
-		(replayMessages !== "none" || attachmentsFrom !== undefined)
+		!input.settled?.fromStart &&
+		(replayMessages !== "none" || attachmentsFrom !== undefined || owedNow)
 	) {
 		const replay = await replayCommittedPrefix({
 			attachmentsFrom,
+			copies,
 			cursor: input.cursor,
 			deps,
 			messages: replayMessages,
+			owedLines: owedNow ? owedLines : undefined,
 			source: input.source,
 			subagentSessionId,
 			telemetry: input.telemetry,
@@ -3109,6 +3245,7 @@ export async function scanChildSource(input: {
 			observeJsonlFields(obj, observation, input.source.forcedSessionId);
 			const owed = await processJsonlLine({
 				buildOnly: !input.emitRecords,
+				copy: isCopyAt(copies, byteOffset),
 				deps,
 				obj,
 				obs: observation,
@@ -3153,8 +3290,23 @@ export async function scanChildSource(input: {
 		!rebuilt &&
 		!unemittedStreams.includes("messages") &&
 		(debtsKept || !input.requested.has("messages"));
+	// The copies are those of the file that was compared with the others. If the
+	// scan met another one, a later run compares it again.
+	const sameFile =
+		input.settled === undefined
+			? !rebuilt
+			: input.settled.fromStart
+				? rebuilt || !input.cursor
+				: !rebuilt;
+	const mark = sameFile ? (input.settled ?? input.cursor)?.mark : undefined;
+	const lateOwed = owedLines?.streams.filter(
+		(stream) => debtsKept || !input.requested.has(stream),
+	);
 	const {
 		attachments_owed_from_bytes: _settled,
+		copies: _copies,
+		mark: _mark,
+		owed_lines: _owedLines,
 		typed_messages_owed: _typed,
 		unemitted_streams: _covered,
 		...physical
@@ -3166,10 +3318,71 @@ export async function scanChildSource(input: {
 			...(owedFrom === undefined
 				? {}
 				: { attachments_owed_from_bytes: owedFrom }),
+			...(mark
+				? {
+						mark: {
+							...mark,
+							at: Math.min(mark.at, physical.committed_offset_bytes),
+						},
+						...(copies?.length ? { copies: [...copies] } : {}),
+						...(owedLines && lateOwed?.length
+							? { owed_lines: { ...owedLines, streams: lateOwed } }
+							: {}),
+					}
+				: {}),
 			...(typedStillOwed ? { typed_messages_owed: true } : {}),
 			unemitted_streams: unemittedStreams,
 		},
 	};
+}
+
+/** The conversation of a transcript by its path alone, for one that is gone. */
+function conversationOfPath(baseDir: string, path: string): string {
+	const [, session = "", folder] = relative(baseDir, path).split(sep);
+	return fileConversation(path, folder === "subagents" ? session : null);
+}
+
+function projectDirOf(baseDir: string, path: string): string {
+	return relative(baseDir, path).split(sep)[0] ?? "";
+}
+
+/**
+ * Compare the new and grown transcripts of this run with the others of their
+ * project folder. The files after the limit wait, as they do in the scan.
+ */
+async function settleAllCopies(input: {
+	absent: readonly (AbsentTranscript & { path: string })[];
+	baseDir: string;
+	cursors: Readonly<Record<string, ClaudeChildFileCursorV1>>;
+	limitBytes: number;
+	sizes: ReadonlyMap<string, number>;
+	sources: readonly ClaudeJsonlSource[];
+	telemetry: CopyTelemetry;
+	waiting: ReadonlySet<string>;
+}): Promise<Map<string, SettledCopies>> {
+	const folders = new Map<
+		string,
+		Parameters<typeof settleCopies>[0][number][]
+	>();
+	let planned = 0;
+	for (const { forcedSessionId, path, projectDir } of input.sources) {
+		const prior = input.cursors[path];
+		const size = input.sizes.get(path);
+		const willBeRead = planned < input.limitBytes && !input.waiting.has(path);
+		planned += unreadBytes(size ?? 0, prior);
+		const folder = folders.get(projectDir) ?? [];
+		folder.push({ forcedSessionId, path, prior, size, willBeRead });
+		folders.set(projectDir, folder);
+	}
+	const settled = new Map<string, SettledCopies>();
+	for (const [projectDir, sources] of folders) {
+		const absent = input.absent.filter(
+			({ path }) => projectDirOf(input.baseDir, path) === projectDir,
+		);
+		const found = await settleCopies(sources, absent, input.telemetry);
+		for (const [path, copies] of found) settled.set(path, copies);
+	}
+	return settled;
 }
 
 async function emitChangedSessions(input: {
@@ -4245,6 +4458,28 @@ if (isMainModule(import.meta.url)) {
 						}
 					}
 
+					// Transcripts whose messages were sent, and that are not here now.
+					const presentConversations = new Set(
+						sources.map((source) =>
+							fileConversation(source.path, source.forcedSessionId),
+						),
+					);
+					const goneMarks = readGoneMarks(messageRaw?.gone_marks);
+					const absentTranscripts: (AbsentTranscript & { path: string })[] = [];
+					const noteAbsent = (path: string, mark: ClaudeTranscriptMark) => {
+						const conversation = conversationOfPath(baseDir, path);
+						if (presentConversations.has(conversation)) return false;
+						absentTranscripts.push({ conversation, mark, path });
+						return true;
+					};
+					for (const [path, mark] of Object.entries(goneMarks))
+						if (!noteAbsent(path, mark)) delete goneMarks[path];
+					for (const [path, { mark }] of Object.entries(priorChildCursors)) {
+						if (enumeratedPaths.has(path) || !mark) continue;
+						if (noteAbsent(path, mark) && !nextChildCursors[path])
+							goneMarks[path] = mark;
+					}
+
 					let childrenDeferred = false;
 					if (requested.has("messages") || requested.has("attachments")) {
 						/** Records of lines read before are due: the file is read again. */
@@ -4252,10 +4487,39 @@ if (isMainModule(import.meta.url)) {
 							cursor.unemitted_streams?.some((stream) =>
 								requested.has(stream),
 							) ||
+							cursor.owed_lines?.streams.some((stream) =>
+								requested.has(stream),
+							) ||
 							(cursor.typed_messages_owed === true &&
 								requested.has("messages")) ||
 							(cursor.attachments_owed_from_bytes !== undefined &&
 								requested.has("attachments"));
+						// A place that older versions kept by change times alone has no
+						// offsets yet. The run after this one looks for copies.
+						const settled =
+							messageLegacyJsonlMtimes.size > 0
+								? new Map<string, SettledCopies>()
+								: await settleAllCopies({
+										absent: absentTranscripts,
+										baseDir,
+										cursors: priorChildCursors,
+										limitBytes: RUN_LIMIT_BYTES,
+										sizes: fileSizes,
+										sources,
+										telemetry: telemetry.copies,
+										waiting: unsummarisedPaths,
+									});
+						for (const [path, { copies, fromStart, mark, owed }] of settled) {
+							const prior = priorChildCursors[path];
+							if (!prior || fromStart) continue;
+							const { copies: _, owed_lines: __, ...rest } = prior;
+							priorChildCursors[path] = {
+								...rest,
+								mark,
+								...(copies.length > 0 ? { copies } : {}),
+								...(owed ? { owed_lines: owed } : {}),
+							};
+						}
 						let gained = 0;
 						for (const source of sources) {
 							const prior = priorChildCursors[source.path];
@@ -4295,6 +4559,7 @@ if (isMainModule(import.meta.url)) {
 										emitRecord,
 										emitRecords: !candidateLegacyBaseline,
 										requested,
+										settled: settled.get(source.path),
 										source,
 										telemetry,
 									}),
@@ -4366,8 +4631,16 @@ if (isMainModule(import.meta.url)) {
 						});
 					}
 					if (requested.has("messages") || requested.has("attachments")) {
+						const keptGoneMarks = Object.entries(goneMarks)
+							.sort(([, a], [, b]) =>
+								(a.until ?? "") < (b.until ?? "") ? 1 : -1,
+							)
+							.slice(0, MAX_GONE_MARKS);
 						const cursor = {
 							file_cursors: nextChildCursors,
+							...(keptGoneMarks.length > 0
+								? { gone_marks: Object.fromEntries(keptGoneMarks) }
+								: {}),
 							read_since: childReadSince,
 							source_gaps: childSourceGaps,
 							file_mtimes: timesWithoutPosition(
