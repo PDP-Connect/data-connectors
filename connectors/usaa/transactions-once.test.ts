@@ -1452,3 +1452,69 @@ test("a later whole export can settle all corrections suppressed by a hole in a 
 	await one.sync(() => csv(PAY_CSV, ...earlier, charge("2026-07-30", 101), ...inner.slice(4), LATE_CSV, late));
 	assert.equal(chargesInStore(one).filter(row => row.date === "2026-08-01").length, 6);
 });
+
+test("a statement with no date that can be read gets no guessed year", async () => {
+	const one = owner();
+	const run = await one.sync(
+		() => null,
+		[
+			{
+				delivered: "first quarter",
+				lines: [
+					"Statement Closing Date 07/31/26",
+					"TRANSACTIONS",
+					"07/03 COFFEE SHOP 0042 -$4.50",
+					"ENDING BALANCE",
+				],
+			},
+			{
+				delivered: "second quarter",
+				lines: ["TRANSACTIONS", "01/09 OLD GROCER -$31.00", "ENDING BALANCE"],
+			},
+		],
+	);
+	assert.deepEqual(one.rows(), ["2026-07-03 -450 COFFEE SHOP 0042"]);
+	const skips = run.messages
+		.filter((m) => m.type === "SKIP_RESULT")
+		.filter((m) => m.reason.startsWith("pdf_"));
+	assert.deepEqual(
+		skips.map((m) => [m.stream, m.reason, m.message]),
+		[
+			[
+				"transactions",
+				"pdf_template_unknown",
+				"No date could be read for the statement at row 2, so its transactions were not saved",
+			],
+		],
+	);
+});
+
+test("a card statement line that cannot be read is reported, and the others are kept", async () => {
+	const one = owner([card]);
+	const run = await one.sync(
+		() => null,
+		[
+			cardStatement(
+				"TRANSACTIONS",
+				"07/03 07/04 COFFEE SHOP 0042 $4.50",
+				"07/05 07/06 OLD GROCER $3I.O0",
+				"TOTAL TRANSACTIONS $35.50",
+			),
+		],
+	);
+	assert.equal(one.store.size, 1, "the line that was read is stored");
+	const skips = run.messages
+		.filter((m) => m.type === "SKIP_RESULT")
+		.filter((m) => m.reason.startsWith("pdf_"));
+	assert.deepEqual(
+		skips.map((m) => [m.stream, m.reason, m.message]),
+		[
+			[
+				"transactions",
+				"pdf_parse_failed",
+				"1 line(s) of the statement at row 1 could not be read",
+			],
+		],
+	);
+	assert.equal(JSON.stringify(skips).includes("GROCER"), false);
+});

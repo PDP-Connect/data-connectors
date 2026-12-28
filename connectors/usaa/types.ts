@@ -22,6 +22,8 @@ export interface StatementRow {
 	account_id: string | null;
 	account_reference?: string | null;
 	date_delivered: string | null;
+	/** The date as the list showed it, read or not. */
+	date_listed?: string | undefined;
 	id: string;
 	rowIndex: number;
 	title: string | null;

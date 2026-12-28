@@ -272,3 +272,44 @@ test("raw CSV over the parser cap reports too_large without an upload-size overr
 	);
 	assert.equal(unsupported.status, "unsupported");
 });
+
+test("validateNetflixExportArtifact refuses, in the import's words, a file whose date orders disagree and leave a row unclear", () => {
+	const csv = `Title,Date
+"Day first",25/03/2024
+"Month first",03/25/2024
+"Unclear",05/03/2024`;
+	const validation = validateNetflixExportArtifact(csv, {
+		fileName: "NetflixViewingHistory.csv",
+	});
+
+	assert.equal(validation.status, "ambiguous_date_order");
+	assert.match(validation.remediation ?? "", /order or disagree/u);
+});
+
+test("validateNetflixExportArtifact refuses unclear dates under a heading with a suffix", () => {
+	const csv = `Title,Date (local)\n"Unclear",05/03/2024`;
+	const validation = validateNetflixExportArtifact(csv, {
+		fileName: "NetflixViewingHistory.csv",
+	});
+
+	assert.equal(validation.status, "ambiguous_date_order");
+});
+
+test("validateNetflixExportArtifact refuses a file with more rows than the import takes", () => {
+	const csv = `Title,Date\n${"Show,2024-01-15\n".repeat(100_001)}`;
+	const validation = validateNetflixExportArtifact(csv, {
+		fileName: "NetflixViewingHistory.csv",
+	});
+
+	assert.equal(validation.status, "too_large");
+});
+
+test("validateNetflixExportArtifact reads a date whose day and month are equal", () => {
+	const validation = validateNetflixExportArtifact(
+		`Title,Date\n"Same either way",03/03/2024`,
+		{ fileName: "NetflixViewingHistory.csv" },
+	);
+
+	assert.equal(validation.status, "valid");
+	assert.equal(validation.estimated_records, 1);
+});

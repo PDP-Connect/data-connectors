@@ -392,6 +392,12 @@ class FakeWebApp {
 		(this.window["document"] as { cookie: string }).cookie = "guest_id=v1%3A1";
 	}
 
+	/** The owner switches to another account in the same browser. */
+	switchAccount(): void {
+		(this.window["document"] as { cookie: string }).cookie =
+			"guest_id=v1%3A1; twid=u%3D1900000000000000002; ct0=synthetic-csrf-token";
+	}
+
 	/** X sends the page to its sign-in flow. */
 	sendToSignIn(): void {
 		(this.window["location"] as { pathname: string }).pathname =
@@ -1749,6 +1755,23 @@ test("a sign-out during the drawer click stops the run before the route fallback
 		line.startsWith("[x_browser-diagnostic] run "),
 	);
 	assert.match(run ?? "", /"stop":"sign_in_required"/);
+});
+
+test("bookmarks that arrive after a change of account are not saved", async () => {
+	const app = new FakeWebApp();
+	app.onRequest = ({ operation }) => {
+		if (operation === "Bookmarks") {
+			app.switchAccount();
+		}
+	};
+	const h = harness(app);
+	await collectXBrowser(h.ctx, FAST);
+	assert.deepEqual(h.ids("bookmarks"), []);
+	assert.deepEqual(h.skips(), {
+		bookmarks: "sign_in_required",
+		likes: "run_stopped_early",
+	});
+	assert.deepEqual(Object.keys(h.states()), ["posts"]);
 });
 
 test("losing the twid cookie mid-run stops the run as sign-in required", async () => {

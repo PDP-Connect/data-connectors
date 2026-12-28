@@ -177,6 +177,7 @@ export interface DiscordCollectContext {
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
 	page: DiscordPage;
+	replacesLists?: BrowserCollectContext["replacesLists"];
 	requested: BrowserCollectContext["requested"];
 	state: Record<string, unknown>;
 }
@@ -1490,6 +1491,7 @@ export async function collectDiscordBrowser(
 	}
 
 	let serverIds: string[] = [];
+	let unreadServers = 0;
 	const serverNames = new Map<string, string | null>();
 	if (ctx.requested.has(SERVERS) || ctx.requested.has(MESSAGES)) {
 		await ctx.emit({
@@ -1510,6 +1512,7 @@ export async function collectDiscordBrowser(
 			]);
 		} else {
 			serverIds = servers.records.map((record) => String(record.id));
+			unreadServers = servers.unreadable;
 			for (const record of servers.records) {
 				serverNames.set(
 					String(record.id),
@@ -1564,7 +1567,7 @@ export async function collectDiscordBrowser(
 	}
 
 	await collectMessageInventory(ctx, {
-		api, options, ownerId, serverIds, serverNames,
+		api, options, ownerId, serverIds, serverNames, unreadServers,
 		captureStatus: capture.status,
 	});
 }
@@ -1573,9 +1576,10 @@ export async function collectDiscordBrowser(
  * servers have been resolved. The API interface is an already established
  * reader; this phase never establishes a session or opens any transport. */
 export async function collectMessageInventory(
-	ctx: Pick<DiscordCollectContext, "collectionMode" | "emit" | "emitRecord" | "requested" | "state">,
+	ctx: Pick<DiscordCollectContext, "collectionMode" | "emit" | "emitRecord" | "replacesLists" | "requested" | "state">,
 	{
 		api, options, ownerId, serverIds, serverNames, captureStatus,
+		unreadServers = 0,
 	}: {
 		api: Api;
 		options: DiscordCollectOptions;
@@ -1583,11 +1587,24 @@ export async function collectMessageInventory(
 		serverIds: readonly string[];
 		serverNames: ReadonlyMap<string, string | null>;
 		captureStatus?: CaptureStatus;
+		/** Server entries of this run's list that could not be read. */
+		unreadServers?: number;
 	},
 ): Promise<void> {
-	const place = openPlace(ctx, {
+	// A server behind an unreadable entry is not searched. An app that replaces
+	// its list would drop that server's messages; beside a notice it keeps them,
+	// and saves no place.
+	const keepsList = ctx.replacesLists === true && unreadServers > 0;
+	const placeCtx: typeof ctx = keepsList
+		? { ...ctx, emit: (m) => (m.type === "STATE" ? Promise.resolve() : ctx.emit(m)) }
+		: ctx;
+	const place = openPlace(placeCtx, {
 		deferredReason: "discord_run_limit_deferred",
-		names: { one: "Discord message", many: "Discord messages" },
+		// An unreadable server entry is owed beside the messages.
+		names:
+			unreadServers > 0
+				? { one: "Discord server or message", many: "Discord servers or messages" }
+				: { one: "Discord message", many: "Discord messages" },
 		stream: MESSAGES,
 		timeField: { field: "timestamp", format: "date-time" },
 		unreadable: (message) =>
@@ -1612,7 +1629,8 @@ export async function collectMessageInventory(
 	const joined = new Set(serverIds);
 	const cursors: Record<string, ServerCursor> = {};
 	for (const [id, cursor] of Object.entries(stored.servers)) {
-		if (joined.has(id)) cursors[id] = cursor;
+		// A server missing from a list with unreadable entries may be one of them.
+		if (joined.has(id) || unreadServers > 0) cursors[id] = cursor;
 	}
 	const cursorsBefore = JSON.stringify(cursors);
 	// Servers never searched come first, then the stored order.
@@ -1794,7 +1812,28 @@ export async function collectMessageInventory(
 			}
 		}
 	}
+	// An unreadable server entry is owed like any entry. It must not end the sync
+	// early: a read that never ends is never begun again, so no later full
+	// refresh would read old, edited messages.
+	for (let nth = 0; nth < unreadServers; nth += 1) {
+		part.pass(`server-entry:${nth}`, "unreadable");
+		listed += 1;
+	}
 	part.page(listed);
+	if (unreadServers > 0) {
+		const message = `${plural(unreadServers, "server", "servers")} in your Discord list could not be read, so their messages were not searched.`;
+		await ctx.emit(
+			keepsList
+				? {
+						type: "SKIP_RESULT",
+						stream: MESSAGES,
+						reason: "discord_records_unreadable",
+						recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
+						message,
+					}
+				: { type: "PROGRESS", stream: MESSAGES, message },
+		);
+	}
 
 	const result = {
 		at: {
@@ -1867,7 +1906,11 @@ export async function collectMessageInventory(
 		s: MESSAGES,
 		st: stop
 			? "stopped"
-			: limitCutWork || unfinished > 0 || skippedServers > 0 || waiting > 0
+			: limitCutWork ||
+					unfinished > 0 ||
+					skippedServers > 0 ||
+					waiting > 0 ||
+					unreadServers > 0
 				? "partial"
 				: "complete",
 		v: captureStatus?.version,

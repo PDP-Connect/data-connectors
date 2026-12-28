@@ -825,6 +825,66 @@ test("a walk of the whole list finds an edit far back, and starts again when an 
 	assert.deepEqual(await run(139), [1, 2, 3, 4, 5, 6, 7, 1]);
 });
 
+test("a page missed in a walk of the whole list is read by the next run", async () => {
+	const state = await settle(syntheticActivityPages(140));
+	const run = async (cursor: unknown, pages: Record<string, string>) => {
+		const log: number[] = [];
+		const h = harness(BOTH, { activities: cursor });
+		await withStrava(
+			(url, init) => {
+				log.push(Number(url.searchParams.get("page")));
+				return listFetcher(pages)(url, init);
+			},
+			() => collectStravaBrowser(h.ctx, FAST),
+		);
+		return { log, h };
+	};
+	const good = syntheticActivityPages(140);
+	const repeated = await run(daysLater(state, 31), {
+		...good,
+		"3": good["2"] as string,
+	});
+	assert.equal(repeated.h.skips().length > 0, true);
+	const next = await run(repeated.h.cursor(), good);
+	assert.ok(next.log.includes(3), `pages read: ${next.log.join(",")}`);
+});
+
+test("a total that is always one too high is accepted after a second read from the top", async () => {
+	const settled = (await settle(syntheticActivityPages(140))) as Record<
+		string,
+		unknown
+	>;
+	// One too many on every page, as when Strava counts an activity it never lists.
+	const pages = Object.fromEntries(
+		Object.entries(syntheticActivityPages(140)).map(([n, body]) => [
+			n,
+			JSON.stringify({ ...JSON.parse(body), total: 141 }),
+		]),
+	);
+	pages["8"] = '{"models":[],"page":8,"perPage":20,"total":141}';
+	const run = async (cursor: unknown) => {
+		const log: number[] = [];
+		const h = harness(BOTH, { activities: cursor });
+		await withStrava(
+			(url, init) => {
+				log.push(Number(url.searchParams.get("page")));
+				return listFetcher(pages)(url, init);
+			},
+			() => collectStravaBrowser(h.ctx, FAST),
+		);
+		return { log, h, cursor: h.cursor() as Record<string, unknown> };
+	};
+	const first = await run(daysLater(settled, 31));
+	assert.equal(first.h.skips().length, 1);
+	const second = await run(first.cursor);
+	assert.deepEqual(second.h.skips(), []);
+	assert.equal(second.cursor.list_walk, undefined);
+	const third = await run(second.cursor);
+	assert.deepEqual(third.log, [1]);
+	assert.deepEqual(third.h.skips(), []);
+	assert.equal((third.cursor.known_ids as string[]).length, 140);
+});
+
 test("an edit whose details fail three times is not lost, and never saved without its details or gear", async () => {
 	const state = await settle(syntheticActivityPages(60));
 	const pages = editedPages(60, (models) => {
@@ -2507,4 +2567,46 @@ test("an app that replaces its list does not take one empty answer for an emptie
 		() => collectStravaBrowser(refresh.ctx, FAST),
 	);
 	assert.notEqual(refresh.skips().length, 0, "not shown as a complete empty list");
+});
+
+test("a list that ends early and then comes empty twice costs no owed details and no endless reading", async () => {
+	const good = syntheticActivityPages(45);
+	// One too many on every page, so the list ends before its total.
+	const oneHigh = Object.fromEntries(
+		Object.entries(good).map(([n, body]) => [
+			n,
+			JSON.stringify({ ...JSON.parse(body), total: 46 }),
+		]),
+	);
+	oneHigh["4"] = '{"models":[],"page":4,"perPage":20,"total":46}';
+	const first = harness(BOTH);
+	await withStrava(listFetcher(good), () =>
+		collectStravaBrowser(first.ctx, { ...FAST, maxDetails: 1 }),
+	);
+	let cursor = daysLater(first.cursor(), 31);
+	const seen: Array<[string, number, boolean]> = [];
+	const syncs = [oneHigh, oneHigh, NO_ACTIVITIES, oneHigh, oneHigh, oneHigh, oneHigh];
+	for (const pages of syncs) {
+		const log: string[] = [];
+		const h = harness(BOTH, { activities: cursor }, undefined, "incremental");
+		await withStrava(listFetcher(pages, log), () =>
+			collectStravaBrowser(h.ctx, { ...FAST, maxDetails: 1 }),
+		);
+		cursor = h.cursor();
+		seen.push([
+			log.map((query) => new URLSearchParams(query).get("page")).join(""),
+			owed(cursor).length,
+			h.skips().some((skip) => String(skip.message).includes("ended the activity list")),
+		]);
+	}
+	// Pages read, details still owed (one is fetched per sync), missed-page notice.
+	assert.deepEqual(seen, [
+		["1234", 44, true],
+		["1234", 43, false], // short by the same again: normal from here on
+		["11", 43, false], // empty twice: nothing fetched, nothing dropped
+		["1234", 42, true], // the list is back: read whole once more
+		["1234", 41, false],
+		["123", 40, false],
+		["12", 39, false], // only as far as the next owed detail
+	]);
 });

@@ -96,7 +96,12 @@ async function loadLocalSources(
 	try {
 		files = (await readdir(dir)).filter((name) => ICS_EXT_RE.test(name)).sort();
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT")
+		// Only the default folder may be absent: a named one that is gone was
+		// moved or mistyped.
+		if (
+			(error as NodeJS.ErrnoException).code === "ENOENT" &&
+			!process.env.ICAL_IMPORT_DIR
+		)
 			return { sources, incomplete: false };
 		await emit({
 			type: "SKIP_RESULT",

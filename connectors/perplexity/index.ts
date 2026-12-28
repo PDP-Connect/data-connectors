@@ -212,6 +212,8 @@ const SYNC_STATE_VERSION = 2;
 interface MessagesCursor {
 	v: typeof SYNC_STATE_VERSION;
 	synced: Record<string, ThreadSync>;
+	/** Creation times of threads that have no `synced` entry. */
+	create_times?: Record<string, string>;
 	list_resume?: ListResume;
 	thread_resume?: Record<string, ThreadResume>;
 }
@@ -1237,6 +1239,14 @@ function storedState(ctx: BrowserCollectContext): StoredState {
 	const threadResume = readThreadResume(
 		isPlainObject(cursor) ? cursor.thread_resume : undefined,
 	);
+	const carried = isPlainObject(cursor) ? cursor.create_times : undefined;
+	for (const [id, value] of Object.entries(
+		isPlainObject(carried) ? carried : {},
+	)) {
+		if (typeof value === "string") {
+			createTimes.set(id, value);
+		}
+	}
 	if (!isPlainObject(cursor) || !isPlainObject(cursor.synced)) {
 		return { synced, createTimes, listResume, threadResume };
 	}
@@ -1254,6 +1264,24 @@ function storedState(ctx: BrowserCollectContext): StoredState {
 		}
 	}
 	return { synced, createTimes, listResume, threadResume };
+}
+
+/**
+ * The creation times a STATE must keep beside `synced`: those of listed
+ * threads it does not remember, and of unlisted ones if the walk did not see
+ * the whole list.
+ */
+function unsyncedCreateTimes(
+	createTimes: ReadonlyMap<string, string>,
+	synced: Record<string, ThreadSync>,
+	listed: readonly { id: string }[],
+	keepUnlisted: boolean,
+): { create_times?: Record<string, string> } {
+	const listedIds = new Set(listed.map((thread) => thread.id));
+	const kept = [...createTimes].filter(
+		([id]) => synced[id] === undefined && (keepUnlisted || listedIds.has(id)),
+	);
+	return kept.length > 0 ? { create_times: Object.fromEntries(kept) } : {};
 }
 
 /** The remembered threads a run may skip on: none on a full refresh. */
@@ -2313,6 +2341,7 @@ export async function collectPerplexity(
 		const cursor: MessagesCursor = {
 			v: SYNC_STATE_VERSION,
 			synced,
+			...unsyncedCreateTimes(createTimes, synced, listed, true),
 			...(listResume ? { list_resume: listResume } : {}),
 			...(Object.keys(threadResume).length > 0 ? { thread_resume: threadResume } : {}),
 		};
@@ -2424,6 +2453,12 @@ export async function collectPerplexity(
 			cursor: {
 				v: SYNC_STATE_VERSION,
 				synced,
+				...unsyncedCreateTimes(
+					createTimes,
+					synced,
+					listed,
+					truncated || storedEarly.listResume !== undefined,
+				),
 				...(Object.keys(threadResume).length > 0
 					? { thread_resume: threadResume }
 					: {}),

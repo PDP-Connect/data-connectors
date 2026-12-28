@@ -363,3 +363,51 @@ test("current_activity: connector fingerprint (excludes fetched_at) == compactio
 		"fetched_at must not participate; both runs hash identically",
 	);
 });
+
+test("current_activity: a charge stored as posted while pending is stored once over later syncs", async () => {
+	const page = (pending: boolean) =>
+		`<table><tr class="mds-activity-table__row" data-values="May 14, 2026, SYNTHETIC MERCHANT, $12.00${pending ? ", Pending" : ""}"></tr></table>`;
+	const store = new Map<string, Record<string, unknown>>();
+	let state: Record<string, unknown> | undefined;
+	const sync = async (html: string, emittedAt: string) => {
+		const run = makeDeps(
+			emittedAt,
+			state
+				? openCursorFrom(state)
+				: openFingerprintCursor(undefined, {
+						excludeFromFingerprint: ["fetched_at"],
+					}),
+		);
+		await runCurrentActivity(run.deps, html, [ACCOUNT], [ACCOUNT]);
+		for (const { data } of run.emitted) {
+			const record = data as Record<string, unknown>;
+			if (record.deleted) store.delete(String(record.id));
+			else store.set(String(record.id), record);
+		}
+		state = nextStateFrom(run.messages);
+		return [...store.values()].map((r) => r.status);
+	};
+
+	// The published version read a pending row without seeing the word, and
+	// stored it as posted.
+	assert.deepEqual(await sync(page(false), "2026-05-15T10:00:00.000Z"), [
+		"posted",
+	]);
+	const [first] = store.keys();
+	assert.deepEqual(await sync(page(true), "2026-05-15T11:00:00.000Z"), [
+		"posted",
+	]);
+	assert.deepEqual(await sync(page(false), "2026-05-16T10:00:00.000Z"), [
+		"posted",
+	]);
+	assert.deepEqual([...store.keys()], [first]);
+
+	// Someone who starts with this version.
+	store.clear();
+	state = undefined;
+	assert.deepEqual(await sync(page(true), "2026-05-15T10:00:00.000Z"), []);
+	assert.deepEqual(await sync(page(true), "2026-05-15T11:00:00.000Z"), []);
+	assert.deepEqual(await sync(page(false), "2026-05-16T10:00:00.000Z"), [
+		"posted",
+	]);
+});

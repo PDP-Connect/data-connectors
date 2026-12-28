@@ -51,6 +51,7 @@ import {
 	detectStatementClosing,
 	detectStatementYear,
 	hashId,
+	isoDate,
 	parseCreditCardEra,
 	parseModernCheckingEra,
 	fileUrlForPath as parsersFileUrlForPath,
@@ -547,19 +548,67 @@ async function clickDownloadAndConsume(
  *   { ok: true, buffer, suggestedFilename } on success
  *   { ok: false, reason, diag }            on failure
  */
+const cellText = (value: string | null | undefined): string =>
+	(value ?? "").replace(/\s+/g, " ").trim();
+
+/** Rows whose date was not read and that another listed row looks the same as:
+ *  nothing tells which PDF belongs to which. */
+function undatedLookalikes(
+	statements: readonly StatementRow[],
+): Set<StatementRow> {
+	const firstByLook = new Map<string, StatementRow>();
+	const lookalikes = new Set<StatementRow>();
+	for (const s of statements) {
+		if (s.date_delivered !== null) continue;
+		const look = JSON.stringify([
+			s.title,
+			cellText(s.date_listed),
+			cellText(s.account_reference),
+		]);
+		const first = firstByLook.get(look);
+		if (first) lookalikes.add(first).add(s);
+		else firstByLook.set(look, s);
+	}
+	return lookalikes;
+}
+
+/** True when the row still holds the statement it was listed as. The list on
+ *  the page can change while earlier PDFs download. A date that was not read
+ *  must show the same text as when it was listed. */
+async function rowStillHolds(
+	row: Locator,
+	statement: StatementRow,
+): Promise<boolean> {
+	const [title = "", date = "", account = ""] = (
+		await row.locator("td").allInnerTexts()
+	).map(cellText);
+	const sameDate =
+		statement.date_delivered === null
+			? date !== "" && date === cellText(statement.date_listed)
+			: isoDate(date) === statement.date_delivered;
+	return (
+		title === (statement.title ?? "") &&
+		sameDate &&
+		account === cellText(statement.account_reference)
+	);
+}
+
 async function downloadStatementFromRow({
 	page,
-	rowIndex,
+	statement,
 	capture,
 	captureLabel,
 }: {
 	page: Page;
-	rowIndex: number;
+	statement: StatementRow;
 	capture?: CaptureSession | null | undefined;
 	captureLabel?: string | undefined;
 }): Promise<DownloadResult> {
-	const row = page.locator("tbody tr").nth(rowIndex);
-	if (!(await row.count().catch(() => 0))) {
+	const row = page.locator("tbody tr").nth(statement.rowIndex);
+	if (
+		!(await row.count().catch(() => 0)) ||
+		!(await rowStillHolds(row, statement).catch(() => false))
+	) {
 		return { ok: false, reason: "row_missing" };
 	}
 
@@ -691,6 +740,7 @@ async function hydrateOneStatement(
 	hydrated: HydratedStatement[],
 	{ onProgress, onSkip }: HydrateCallbacks,
 	capture?: CaptureSession | null,
+	isLookalike = false,
 ): Promise<void> {
 	if (onProgress) {
 		onProgress({
@@ -699,14 +749,16 @@ async function hydrateOneStatement(
 			title: statement.title,
 		});
 	}
-	const result = await downloadStatementFromRow({
-		page,
-		rowIndex: statement.rowIndex,
-		capture,
-		captureLabel: capture
-			? `statement-download-row-${statement.rowIndex}`
-			: undefined,
-	});
+	const result = isLookalike
+		? ({ ok: false, reason: "row_missing", diag: null } as const)
+		: await downloadStatementFromRow({
+				page,
+				statement,
+				capture,
+				captureLabel: capture
+					? `statement-download-row-${statement.rowIndex}`
+					: undefined,
+			});
 	if (!result.ok) {
 		if (onSkip) {
 			onSkip({
@@ -772,6 +824,7 @@ export async function hydrateStatementPdfs({
 		capture,
 		"statement-hydration",
 	);
+	const lookalikes = undatedLookalikes(statements);
 	try {
 		for (const s of statements) {
 			await hydrateOneStatement(
@@ -784,6 +837,7 @@ export async function hydrateStatementPdfs({
 					onSkip,
 				},
 				capture,
+				lookalikes.has(s),
 			);
 			// Small jitter between rows so we don't visibly hammer USAA's SPA.
 			await sleep(ROW_JITTER_MS);
@@ -830,10 +884,13 @@ async function extractPdfText(buffer: Buffer): Promise<string> {
 
 /**
  * Determine the statement's closing context: prefer the in-PDF closing date,
- * then the period supplied by the statement index (YYYY-MM), then current
- * year as last resort.
+ * then the period supplied by the statement index (YYYY-MM). Null when neither
+ * gives one: a year is never guessed.
  */
-function resolveClosing(text: string, period: string | null): StatementClosing {
+function resolveClosing(
+	text: string,
+	period: string | null,
+): StatementClosing | null {
 	const fromText = detectStatementClosing(text);
 	if (fromText) {
 		return fromText;
@@ -844,7 +901,7 @@ function resolveClosing(text: string, period: string | null): StatementClosing {
 			return { closingYear: y, closingMonth: m };
 		}
 	}
-	return { closingYear: new Date().getFullYear(), closingMonth: 12 };
+	return null;
 }
 
 /** Parse with the parser for the kind of account. A statement of an account
@@ -855,7 +912,7 @@ function runEraParsers(
 	text: string,
 	closing: StatementClosing,
 	kind: StatementKind | null,
-): { chosen: string | null; best: ParsedStatementTxn[] } {
+): { chosen: string | null; best: ParsedStatementTxn[] & { rejected?: number } } {
 	const attempts: Array<{
 		era: string;
 		fn: (t: string, c: { closing: StatementClosing }) => ParsedStatementTxn[];
@@ -961,9 +1018,23 @@ export async function parsePdfStatement({
 	/** Other records an earlier version can have made from the same rows. They
 	 *  can include a record of `txns`. */
 	superseded: StatementTxnRecord[];
+	/** Card statement lines that look like transactions and were not read. */
+	unreadLines: number;
+	/** Neither the PDF nor the list gave a date, so no row has a known year. */
+	isUndated?: true;
 }> {
 	const text = await extractPdfText(buffer);
 	const closing = resolveClosing(text, period);
+	if (!closing) {
+		return {
+			txns: [],
+			parseMeta: { era: "unknown", year: 0 },
+			reconciliation: { status: "unavailable", reason: "no_period_balances" },
+			superseded: [],
+			unreadLines: 0,
+			isUndated: true,
+		};
+	}
 	const { chosen, best } = runEraParsers(text, closing, kind);
 
 	// The completeness anchor. Computed here because this is the only place
@@ -983,6 +1054,7 @@ export async function parsePdfStatement({
 			},
 			reconciliation,
 			superseded: [],
+			unreadLines: 0,
 		};
 	}
 
@@ -1006,6 +1078,7 @@ export async function parsePdfStatement({
 			closingMonth: closing.closingMonth,
 		},
 		reconciliation,
+		unreadLines: best.rejected ?? 0,
 	};
 }
 

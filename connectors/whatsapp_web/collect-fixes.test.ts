@@ -928,6 +928,24 @@ test("pageshim probe: signed in only when the app knows its own user, and it nev
 	}
 });
 
+test("the group read tells a member list that has not loaded from an empty one", async () => {
+	const runner = vmRunner({
+		WAWebCollections: {
+			WAWebGroupMetadataCollection: {
+				getModelsArray: () => [
+					{ id: "one@g.us" },
+					{ id: "two@g.us", participants: { getModelsArray: () => [] } },
+				],
+			},
+		},
+	});
+	const groups = (await listGroups(runner)) as Array<{
+		participants: unknown;
+	}>;
+	assert.equal(groups[0]?.participants, null);
+	assert.equal((groups[1]?.participants as unknown[]).length, 0);
+});
+
 test("every page script is one expression, as the PageShim host wraps it in await (...)", async () => {
 	const scripts: string[] = [STORES_SCRIPT, SIGNED_IN_SCRIPT];
 	const capture: ScriptRunner = {

@@ -536,3 +536,14 @@ test("mixed-case component markers still emit a calendar event", async t => {
 	const got = await sync(dir);
 	assert.deepEqual(got.messages.flatMap(msg => msg.type === "RECORD" ? [msg.data.uid] : []), ["mixed"]);
 });
+test("an import folder that was named and is not there is reported", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "ical-events-"));
+	t.after(() => rm(dir, { recursive: true, force: true }));
+	const result = await sync(join(dir, "moved"));
+	assert.deepEqual(
+		result.messages.flatMap((msg) =>
+			msg.type === "SKIP_RESULT" ? [msg.reason] : [],
+		),
+		["source_incomplete"],
+	);
+});

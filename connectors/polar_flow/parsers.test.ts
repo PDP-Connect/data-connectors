@@ -626,3 +626,20 @@ test("sleepRows keeps an empty list distinct from a malformed aggregate shape", 
 	assert.equal(sleepRows({ rows: [] }), null);
 	assert.equal(sleepRows(null), null);
 });
+
+test("heart rate samples: an exercise that lists no samples does not take away the others", () => {
+	const series = heartRateSamples(
+		{
+			id: 5,
+			samples: {
+				"6": { HEART_RATE: {} },
+				"7": { HEART_RATE: { samples: { interval: "PT1S", values: [120] } } },
+			},
+		},
+		5,
+	);
+	assert.deepEqual(
+		Array.isArray(series) ? series.map((s) => [s.exercise_id, s.bpm]) : series,
+		[["7", [120]]],
+	);
+});

@@ -3852,3 +3852,34 @@ test("a robot check in a full refresh does not empty the nutrition list of the d
 	assert.deepEqual((await refresh(fortyProducts[2])).replaced, []);
 	assert.deepEqual((await refresh()).replaced, ["nutrition"]);
 });
+
+test("an order page the browser cannot hand over does not stop the orders after it", async () => {
+	const visited: string[] = [];
+	const site = ordersSiteByOrder(
+		[
+			searchPage(
+				1,
+				[
+					[ORDER_A, "B012345678"],
+					[ORDER_B, "B012345678"],
+				],
+				false,
+			),
+		],
+		{ [ORDER_A]: DETAIL_HTML, [ORDER_B]: DETAIL_HTML },
+		visited,
+	);
+	const read = site.content.bind(site);
+	site.content = () =>
+		site.url().includes(ORDER_A)
+			? Promise.reject(new Error("page is navigating"))
+			: read();
+	const { harness } = await withoutPacing(() =>
+		runCollectOrders(site, ["orders", "order_items"]),
+	);
+	assert.deepEqual(visited, [ORDER_A, ORDER_B]);
+	assert.equal(
+		harness.emitted.find((r) => r.stream === "orders")?.data.id,
+		ORDER_B,
+	);
+});

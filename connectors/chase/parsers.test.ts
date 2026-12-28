@@ -1222,3 +1222,22 @@ test("an unmatched account button is counted as unreadable", () => {
 	const clean = parseDashboardAccountsDom(valid);
 	assert.equal((clean as typeof clean & { unreadable?: number }).unreadable, 0);
 });
+
+test("parseCurrentActivityDom: a dated row Chase marks Pending is not posted", () => {
+	const [row] = parseCurrentActivityDom(
+		'<table><tr class="mds-activity-table__row" data-values="Apr 13, 2026, SYNTHETIC MERCHANT, $12.00, Pending"></tr></table>',
+		"2026-04-14",
+	);
+	assert.equal(row?.activity_date, "2026-04-13");
+	assert.equal(row?.status, "pending");
+	assert.equal(row?.posted_date, null);
+});
+
+test("parseCurrentActivityDom: a shop number in brackets is not the amount", () => {
+	const [row] = parseCurrentActivityDom(
+		"<table><tr><td>Apr 13, 2026</td> <td>SYNTHETIC STORE (123)</td> <td>$39.08</td> <td>Posted</td></tr></table>",
+		"2026-04-14",
+	);
+	assert.equal(row?.shown_amount_cents, 3908);
+	assert.equal(row?.description, "SYNTHETIC STORE (123)");
+});

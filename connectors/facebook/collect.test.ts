@@ -439,6 +439,77 @@ describe("collectFacebook", () => {
 		assert.ok(!types.includes("DETAIL_COVERAGE"));
 	});
 
+	it("keeps the place when a later page has no end signal", async () => {
+		const page = (n: number): JsonRecord =>
+			friendsPage(n * 1000, { end_cursor: `c${n + 1}`, has_next_page: true });
+		const noSignal = friendsPage(2000, {
+			end_cursor: "c1",
+			has_next_page: true,
+		});
+		const h = harness({
+			streams: ["friends"],
+			pages: {
+				[ME]: meSnapshot,
+				[FRIENDS_URL]: {
+					landedUrl: FRIENDS_URL,
+					scripts: [preloaded("adp_f", { data: page(0).data })],
+				},
+			},
+			captured: [FRIENDS_OP],
+			replies: [response(page(1)), response(noSignal)],
+		});
+		await collectFacebook(h.ctx, h.services);
+		assert.deepEqual(h.failures, []);
+		assert.equal(
+			(stateFor(h, "friends") as { cursor: { next_cursor: string } }).cursor
+				.next_cursor,
+			"c2",
+		);
+		assert.ok(h.emitted.some((entry) => entry.type === "SKIP_RESULT"));
+	});
+
+	it("reports a list whose page is broken every time, after one restart", async () => {
+		const page = (n: number): JsonRecord =>
+			friendsPage(n * 1000, { end_cursor: `c${n + 1}`, has_next_page: true });
+		const broken = response(
+			friendsPage(2000, { end_cursor: "c1", has_next_page: true }),
+		);
+		const fromTop = [response(page(1)), broken];
+		let state: unknown;
+		const failed: number[] = [];
+		for (let sync = 1; sync <= 5; sync++) {
+			const h = harness({
+				streams: ["friends"],
+				pages: {
+					[ME]: meSnapshot,
+					[FRIENDS_URL]: {
+						landedUrl: FRIENDS_URL,
+						scripts: [preloaded("adp_f", { data: page(0).data })],
+					},
+				},
+				captured: [FRIENDS_OP],
+				// From a saved place the broken page comes first, then the walk
+				// from the top meets it again.
+				replies:
+					(state as { next_cursor?: string } | undefined)?.next_cursor ===
+					undefined
+						? [...fromTop]
+						: [broken, ...fromTop],
+				state: { friends: state },
+			});
+			// A day apart, as with a daily sync.
+			Object.assign(h.ctx, {
+				emittedAt: new Date(Date.UTC(2026, 9, 25 + sync)).toISOString(),
+			});
+			await collectFacebook(h.ctx, h.services);
+			if (h.failures.length > 0) failed.push(sync);
+			state =
+				(stateFor(h, "friends") as { cursor?: unknown } | undefined)?.cursor ??
+				state;
+		}
+		assert.deepEqual(failed, [3, 4, 5]);
+	});
+
 	it("does not claim completion when a page lacks page_info", async () => {
 		const page = friendsPage(1000, { end_cursor: "c2", has_next_page: false });
 		delete (

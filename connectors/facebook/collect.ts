@@ -813,7 +813,14 @@ async function walkQueryPages(
 			erroredOnPage(plan, payload, connection),
 		);
 		if (plan.stopAfterPage?.()) return "end";
-		const next = nextCursor(plan, state, connection, added, restartedFromTop);
+		let next: string;
+		try {
+			next = nextCursor(plan, state, connection, added, restartedFromTop);
+		} catch (error) {
+			// Past the first page, stop before this one: the place reached stands.
+			if (page > 0 && canStop(error)) return stopped(error);
+			throw error;
+		}
 		if (next === "end") return "end";
 		moveTo(plan, state, next);
 	}
@@ -1253,6 +1260,8 @@ type SavedPlace = { account: string } & (
 	| {
 			/** The next run starts at the top. When this was decided. */
 			restart: string;
+			/** How many items the walk from the top met before it stopped. */
+			edges?: number;
 	  }
 );
 
@@ -1268,8 +1277,13 @@ function savedPlace(
 ): SavedPlace | null {
 	const saved = asRecord(state);
 	if (saved?.account !== account) return null;
-	const { newest_time, next_cursor, restart, saved_at, unread } = saved;
-	if (typeof restart === "string") return { account, restart };
+	const { edges, newest_time, next_cursor, restart, saved_at, unread } = saved;
+	if (typeof restart === "string")
+		return {
+			account,
+			restart,
+			...(typeof edges === "number" ? { edges } : {}),
+		};
 	if (
 		!(
 			typeof next_cursor === "string" &&
@@ -1381,7 +1395,15 @@ async function readPlacedList(
 		(!from ||
 			walked.place.next_cursor !== from.next_cursor ||
 			walked.place.newest_time !== from.newest_time);
-	if (stopped && !refused && !placeMoved) throw walked.error;
+	// So is a walk from the top that, after a restart, gets no further than the
+	// one before it: a page that is broken every time would otherwise take turns
+	// between a saved part and another start, and never be reported. The restart
+	// may be old: daily and weekly syncs are further apart than its wait.
+	const stuck =
+		saved !== null &&
+		"restart" in saved &&
+		walked.edges <= (saved.edges ?? -1);
+	if (stopped && !refused && (!placeMoved || stuck)) throw walked.error;
 	const deferred = atLimit || stopped;
 	const unread = reader.unread + (walked.continued ? (from?.unread ?? 0) : 0);
 	/** Saves this run's place, or none at the end of its list, beside the other one. */
@@ -1434,7 +1456,11 @@ async function readPlacedList(
 					"This sync could not read all of this Facebook list. The next one starts again at the top.",
 			}),
 		);
-		await save({ account, restart: emittedAt });
+		await save({
+			account,
+			restart: emittedAt,
+			...(stopped ? { edges: walked.edges } : {}),
+		});
 		return;
 	}
 	if (!deferred) {

@@ -540,7 +540,7 @@ export async function listGroups(page: ScriptRunner): Promise<unknown> {
 			owner: w(g.owner),
 			announce: !!g.announce,
 			restrict: !!g.restrict,
-			participants: g.participants ? g.participants.getModelsArray().map((p) => ({ id: w(p.id), is_admin: !!p.isAdmin, is_super_admin: !!p.isSuperAdmin })) : [],
+			participants: g.participants ? g.participants.getModelsArray().map((p) => ({ id: w(p.id), is_admin: !!p.isAdmin, is_super_admin: !!p.isSuperAdmin })) : null,
 		}));
 	})()
 	`);
@@ -1278,6 +1278,7 @@ export type WhatsAppCollectContext = Pick<
 	/** Gaps earlier runs left pending; absent (the PageShim host) means none. */
 	detailGaps?: BrowserCollectContext["detailGaps"];
 	recoveryOnly?: boolean;
+	replacesLists?: BrowserCollectContext["replacesLists"];
 	reportStreamFailure?: BrowserCollectContext["reportStreamFailure"];
 	/** Further pages of pending gaps; absent means the START page is all. */
 	requestDetailGapPage?: BrowserCollectContext["requestDetailGapPage"];
@@ -1610,8 +1611,13 @@ async function settleGroups(
 	stores: WhatsAppWebStores,
 	groupChatIds: readonly string[],
 	timings: CollectionTimings,
-): Promise<{ groups: WaGroup[]; missing: string[] } | null> {
+): Promise<{
+	groups: WaGroup[];
+	missing: string[];
+	unloaded: string[];
+} | null> {
 	let groups: WaGroup[] = [];
+	let bare: string[] = [];
 	let missing: string[] = [];
 	for (let i = 0; i <= timings.settleAttempts; i++) {
 		if (i > 0) await wait(timings.settleMs);
@@ -1619,15 +1625,27 @@ async function settleGroups(
 		if (parsed === null) return null;
 		const seen = new Set<string>();
 		groups = [];
+		bare = [];
 		for (const group of parsed) {
 			if (seen.has(group.id)) continue;
+			// Never saved without its member list: that would replace the stored
+			// one. In a chat it is waited for.
+			if (!group.participants) {
+				bare.push(group.id);
+				continue;
+			}
 			seen.add(group.id);
 			groups.push(group);
 		}
 		missing = groupChatIds.filter((id) => !seen.has(id));
 		if (missing.length === 0) break;
 	}
-	return { groups, missing };
+	// A member list still absent after the whole wait never fails the sync: the
+	// group may be one the person left, and no list will ever come. Only a chat
+	// with no group record at all stays missing.
+	missing = missing.filter((id) => !bare.includes(id));
+	const unloaded = bare.filter((id) => !groups.some((group) => group.id === id));
+	return { groups, missing, unloaded };
 }
 
 /**
@@ -2239,11 +2257,13 @@ export async function collectWith(
 	// contact set. Under `resources`, only the requested groups are proven
 	// and emitted, unless contacts need every group's participants.
 	let groupsMissing: string[] = [];
+	let groupsWithoutList: string[] = [];
 	let groupsFailed = false;
 	const contactIds = new Set<string>();
 	for (const chat of [...chats, ...backupOnly.map((entry) => entry.chat)]) {
 		if (chatKind(chat.id, chat.server) === "user") contactIds.add(chat.id);
 	}
+	const fromBackup = new Set<string>();
 	if (backup !== null)
 		for (const group of backup.groups(backupOnly)) {
 			for (const { id } of group.participants ?? []) contactIds.add(id);
@@ -2251,8 +2271,10 @@ export async function collectWith(
 			// would say that nobody was in it, and replace one saved earlier.
 			if (!want.has(GROUPS) || !group.participants?.length) continue;
 			const built = buildGroup(group, tally);
-			if (built.replaced === 0 && isStorable(GROUPS, built.record))
+			if (built.replaced === 0 && isStorable(GROUPS, built.record)) {
+				fromBackup.add(group.id);
 				await ctx.emitRecord(GROUPS, built.record);
+			}
 		}
 	if (want.has(GROUPS) || want.has(CONTACTS)) {
 		const groupChatIds = chats
@@ -2267,6 +2289,7 @@ export async function collectWith(
 		const settled = await settleGroups(stores, groupChatIds, timings);
 		groupsFailed = settled === null;
 		groupsMissing = settled?.missing ?? [];
+		groupsWithoutList = settled?.unloaded ?? [];
 		const groupRecords: RecordData[] = [];
 		let unsafeGroups = 0;
 		for (const group of settled?.groups ?? []) {
@@ -2300,6 +2323,25 @@ export async function collectWith(
 				(id) => groupBounds.resources === null || groupBounds.resources.has(id),
 			);
 			for (const record of groupRecords) await ctx.emitRecord(GROUPS, record);
+			const unsaved = groupsWithoutList.filter(
+				(id) =>
+					!fromBackup.has(id) &&
+					(groupBounds.resources === null || groupBounds.resources.has(id)),
+			);
+			// An app that replaces its list would drop a group that is not sent;
+			// beside a notice it keeps it, and saves no position. At any other
+			// sync nothing is lost, so nothing is said.
+			const keepsList = ctx.replacesLists === true && unsaved.length > 0;
+			if (keepsList) {
+				const one = unsaved.length === 1;
+				await ctx.emit({
+					type: "SKIP_RESULT",
+					stream: GROUPS,
+					reason: "temporary_unavailable",
+					recovery_hint: RETRY_BY_RUNTIME,
+					message: `${unsaved.length} ${one ? "group" : "groups"}, such as ${one ? "one" : "ones"} you left, ${one ? "has" : "have"} no member list on WhatsApp Web. Your saved groups are kept.`,
+				});
+			}
 			if (groupsMissingSelected.length > 0) {
 				await failStream(
 					ctx,
@@ -2314,15 +2356,34 @@ export async function collectWith(
 					`${unsafeGroups} groups hold a value that cannot be stored and were not imported; groups are not checkpointed as complete.`,
 					false,
 				);
-			} else {
-				await ctx.emit({
-					type: "STATE",
-					stream: GROUPS,
-					cursor: {
-						version: CURSOR_VERSION,
-						ids: groupRecords.map((r) => String(r.id)),
-					},
-				});
+			} else if (!keepsList) {
+				// A group that is not sent leaves the list short: the count says so.
+				// A notice would come at every sync to a person who left the group.
+				if (unsaved.length > 0) {
+					const sent = new Set(
+						[...groupRecords.map((r) => String(r.id)), ...fromBackup].filter(
+							(id) => groupBounds.resources?.has(id) ?? true,
+						),
+					);
+					await emitDetailCoverage(ctx, {
+						stream: GROUPS,
+						stateStream: GROUPS,
+						requiredKeys: [],
+						hydratedKeys: [],
+						considered: sent.size + unsaved.length,
+						covered: sent.size,
+					});
+				}
+				// With no list at all the page may not have loaded: no position.
+				if (unsaved.length === 0 || settled?.groups.length !== 0)
+					await ctx.emit({
+						type: "STATE",
+						stream: GROUPS,
+						cursor: {
+							version: CURSOR_VERSION,
+							ids: groupRecords.map((r) => String(r.id)),
+						},
+					});
 			}
 		}
 	}
@@ -2425,6 +2486,16 @@ export async function collectWith(
 				`${unsafeContacts} contacts hold a value that cannot be stored and were not imported; contacts are not checkpointed as complete.`,
 				false,
 			);
+		} else if (ctx.replacesLists === true && groupsWithoutList.length > 0) {
+			// A person seen only in such a group would drop out of the list.
+			await ctx.emit({
+				type: "SKIP_RESULT",
+				stream: CONTACTS,
+				reason: "temporary_unavailable",
+				recovery_hint: RETRY_BY_RUNTIME,
+				message:
+					"Some group member lists are not on WhatsApp Web, so the contact list may be short. Your saved contacts are kept.",
+			});
 		} else {
 			await ctx.emit({
 				type: "STATE",
@@ -2832,6 +2903,7 @@ export type WhatsAppRunContext = Pick<
 			| "detailGaps"
 			| "isRecordSelected"
 			| "recoveryOnly"
+			| "replacesLists"
 			| "reportStreamFailure"
 			| "requestDetailGapPage"
 			| "progress"
@@ -2955,6 +3027,7 @@ export async function collect(
 				requested: ctx.requested,
 				detailGaps: ctx.detailGaps ?? [],
 				recoveryOnly: ctx.recoveryOnly === true,
+				replacesLists: ctx.replacesLists === true,
 				freshLink,
 				...(ctx.state ? { state: ctx.state } : {}),
 				...(ctx.progress ? { progress: ctx.progress } : {}),

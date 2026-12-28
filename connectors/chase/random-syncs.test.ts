@@ -16,6 +16,7 @@ import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fi
 import { openStatementHydrationCursor } from "../../packages/polyfill-connectors/src/statement-hydration-carry-forward.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
+import { ServerMessages } from "../_conformance/host-model/server-messages.ts";
 import {
 	buildServedAccountGapLookup,
 	buildServedStatementGapLookup,
@@ -25,6 +26,7 @@ import {
 	emitTransactionsStateIfAny,
 	emitTransactionsDetailCoverage,
 	processNoActivity,
+	forgetUnlistedAccounts,
 	processParsedAccountQfx,
 	readPriorAccountFingerprints,
 	readPriorCurrentActivityFingerprints,
@@ -443,4 +445,39 @@ test("a quiet account is asked for its saved day and gets no notice", async () =
 		assert.ok(!read.told);
 		assert.ok(!("late_start" in read.position));
 	}
+});
+
+test("an unreadable account tile and a late file in one run are one report the server accepts", async () => {
+	const [listed, hidden] = accounts as [ChaseAccount, ChaseAccount];
+	const positions = { transactions: { per_account: {
+		[listed.internal_id]: { max_seen_date: day(10), no_gaps: true },
+		[hidden.internal_id]: { max_seen_date: day(10), no_gaps: true },
+	} } };
+	const host = HOSTS.find((candidate) => candidate.name === "server")!;
+	let kept: string[] = [];
+	// What Chase sends. The model's run keeps only the first report of a stream.
+	const sent: EmittedMessage[] = [];
+	const run = await runOnce({
+		host, manifest, streams: ["accounts", "transactions"], validateRecord,
+		timeRangeFieldFor: consentTimeFieldResolver("chase"),
+		collect: async (ctx) => {
+			const emit = async (message: EmittedMessage) => { sent.push(message); await ctx.emit(message); };
+			const deps = depsFor({ ...ctx, emit }, ctx.state, { wantsAccounts: true, wantsTransactions: true, host: ctx });
+			await forgetUnlistedAccounts(deps, Object.assign([listed], { unreadable: 1 }));
+			await runTransactionsAndBalances(deps, {} as Parameters<typeof runTransactionsAndBalances>[1], [listed], async (inner, _page, account) => {
+				await processParsedAccountQfx(inner, account, "date_range", payload([row("late", 50)], 1));
+				return { kind: "hydrated", accountId: account.internal_id };
+			});
+			kept = Object.keys(deps.maxSeenByAccount);
+		},
+	}, { positions, gaps: new Map() });
+	assert.equal(run.error, undefined);
+	// The server's own rules for each line: a second report ends the run there.
+	const server = new ServerMessages(manifest.streams, ["accounts", "transactions"], new Set());
+	for (const message of sent) server.check(message);
+	assert.deepEqual(kept, [listed.internal_id, hidden.internal_id]);
+	assert.deepEqual(
+		sent.flatMap((m) => (m.type === "DETAIL_COVERAGE" && m.state_stream === "transactions" ? [[m.considered, m.covered]] : [])),
+		[[2, 0]],
+	);
 });

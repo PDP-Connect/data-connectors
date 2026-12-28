@@ -470,11 +470,22 @@ export interface TikTokCollectOptions {
 async function evaluateInPage(
 	page: TikTokPage,
 	script: string,
+	/** What to return for a page that runs nothing at all. */
+	silent: unknown = null,
 ): Promise<unknown> {
+	// The page times its own request. This covers a page that runs nothing at all.
+	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
-		return await page.evaluate(script, undefined, undefined, false);
+		return await Promise.race([
+			page.evaluate(script, undefined, undefined, false),
+			new Promise((resolve) => {
+				timer = setTimeout(resolve, REQUEST_TIMEOUT_MS + 10_000, silent);
+			}),
+		]);
 	} catch {
 		return null;
+	} finally {
+		clearTimeout(timer);
 	}
 }
 
@@ -743,10 +754,14 @@ interface WatchStatus {
 	copied?: Record<string, boolean>;
 	transport?: string | null;
 	wrongPage?: boolean;
+	/** The page ran nothing: not an answer about the session. */
+	frozen?: boolean;
 }
 
 async function watch(page: TikTokPage): Promise<WatchStatus | null> {
-	const status = await evaluateInPage(page, WATCH_EXPRESSION);
+	const status = await evaluateInPage(page, WATCH_EXPRESSION, {
+		frozen: true,
+	});
 	return status !== null && typeof status === "object"
 		? (status as WatchStatus)
 		: null;
@@ -761,6 +776,7 @@ async function waitForClient(
 		await delay(POLL_INTERVAL_MS);
 		const status = await watch(page);
 		if (status?.client === true) return true;
+		if (status?.frozen) return false;
 	}
 	return false;
 }
@@ -782,6 +798,8 @@ async function prepareReader(
 ): Promise<boolean> {
 	const first = await watch(page);
 	if (first?.client === true) return true;
+	// Not moved: the caller reads the page again, then stops as interrupted.
+	if (first?.frozen) return false;
 	if (first !== null && first.wrongPage !== true) {
 		if (await waitForClient(page, delay)) return true;
 	}
@@ -840,6 +858,7 @@ export async function readSessionCheck(
 	const challenge = { state: "unknown", reason: "challenge" } as const;
 	const transient = { state: "unknown", reason: "transient" } as const;
 	let status = await watch(page);
+	if (status?.frozen) return transient;
 	if (!status || status.wrongPage === true) return noClient;
 	// A page that just loaded may not have finished its own first request, so
 	// the reader holds no client parameters yet. Wait for it (bounded, no
@@ -851,6 +870,7 @@ export async function readSessionCheck(
 	) {
 		await delay(POLL_INTERVAL_MS);
 		status = await watch(page);
+		if (status?.frozen) return transient;
 		if (!status || status.wrongPage === true) return noClient;
 	}
 	const result = await fetchApi(page, "/passport/account/info/v2/", {});

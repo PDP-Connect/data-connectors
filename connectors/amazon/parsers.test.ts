@@ -19,6 +19,7 @@ import {
 	parseOrderDate,
 	parseOrderDetailDom,
 	parseOrdersListDom,
+	isActualReturn,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import { AMAZON_STORES } from "./stores.ts";
@@ -1169,6 +1170,7 @@ test("buildOrderItemRecord: distinguishes returns from return-window wording", (
 	const cases: [string | null, boolean][] = [
 		["This item can be returned until January 31", false],
 		["May be returned for 30 days", false],
+		["This item can also be returned until January 31", false],
 		["This item can be returned until January 31. Refund issued", true],
 		["Return or replace items: Eligible through November 30, 2026", false],
 		["Return window closed on October 4, 2026", false],
@@ -1837,4 +1839,36 @@ test("fopo: a rate on its own subline under the Qty line is the rate", () => {
 	assert.equal(item.weight_unit, "lb");
 	assert.equal(item.price_per_weight_unit, "$4.00");
 	assert.equal(item.line_total, "$6.00");
+});
+
+test("isActualReturn: says yes only when the item went back", () => {
+	for (const [status, returned] of [
+		["Returned on January 1", true],
+		["Return received", true],
+		["Refund issued", true],
+		["This item cannot be returned. Refund issued", true],
+		["This item cannot be returned", false],
+		["This item can't be returned", false],
+		["This item has not been returned", false],
+		["This item hasn't been returned yet", false],
+		["Not yet returned", false],
+		["This item has not been refunded", false],
+		["This item can be easily returned", false],
+		["This item can still easily be returned", false],
+		["This item may also be returned until January 31", false],
+		["This item can no longer be returned", false],
+		["This item is not eligible to be returned", false],
+		["This item is no longer eligible to be returned or refunded", false],
+		["This item is not eligible to be returned. Refund issued", true],
+		["This item could be returned", false],
+		["This item was never returned", false],
+		["This item has not yet been fully refunded", false],
+		["No items returned", false],
+		["This item can be returned or refunded", false],
+		["Return has been received", true],
+		["Refund was issued", true],
+		["Return completed", true],
+	] as const) {
+		assert.equal(isActualReturn(status), returned, status);
+	}
 });

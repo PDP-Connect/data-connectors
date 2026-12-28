@@ -255,7 +255,7 @@ test("listConnectionsPage does not turn an invalid JSON response into a verified
 		baseUrl: "https://example.invalid",
 		fetch: transport.fetch,
 	});
-	await assert.rejects(client.listConnectionsPage(), SyntaxError);
+	await assert.rejects(client.listConnectionsPage(), PeopleApiError);
 	assert.equal(transport.calls.length, 1);
 });
 
@@ -411,4 +411,15 @@ test("readAccountId asks for the signed-in account and refuses an answer without
 	assert.match(url.pathname, /\/people\/me$/);
 	assert.equal(url.searchParams.get("personFields"), "metadata");
 	await assert.rejects(clientFor({}).readAccountId(), /google_people_invalid_account/);
+});
+
+test("a page that is not JSON is a People API error, so the sync tries again", async () => {
+	const client = new GooglePeopleClient({
+		accessToken: "fixture-only",
+		fetch: async () => new Response("<html><body>fictional gateway page</body></html>", { status: 200 }),
+	});
+	await assert.rejects(
+		() => client.listConnectionsPage({}),
+		(error: Error) => error.message === "google_people_api_error: 200" && !JSON.stringify(error).includes("gateway page"),
+	);
 });

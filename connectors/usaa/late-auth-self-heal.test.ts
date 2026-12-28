@@ -1031,3 +1031,31 @@ test("runInboxStream: inbox nav bounces to logon, repair fails → session-dead 
 		);
 	});
 });
+
+test("runInboxStream: a message whose date was not read is saved but not counted as read", async () => {
+	await withFastTimers(async () => {
+		const run = makeHarness();
+		const stored: unknown[] = [];
+		const emitRecord = run.deps.emitRecord;
+		run.deps.emitRecord = async (stream, data) => {
+			stored.push(data);
+			await emitRecord(stream, data);
+		};
+		const { page } = makeSequencedPage(["https://www.usaa.com/my/inbox"]);
+		Object.assign(page, {
+			evaluate: () =>
+				Promise.resolve([
+					{ status: "Read", date_short: "Mar 5", preview: "fictional one" },
+					{ status: "Read", date_short: "06/01/2026", preview: "fictional two" },
+				]),
+		});
+
+		await runInboxStream(run.deps, FAKE_CONTEXT, page, NEVER_CALLED_SEND_INTERACTION, {}, freshRunState());
+
+		assert.equal(stored.length, 2);
+		assert.deepEqual(
+			run.messages.flatMap((m) => (m.type === "DETAIL_COVERAGE" ? [[m.considered, m.covered]] : [])),
+			[[2, 1]],
+		);
+	});
+});
