@@ -10,6 +10,7 @@ import {
 	type EmittedMessage,
 	type RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { assertLeftOut } from "../_conformance/host-model/left-out.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { collectNotion, type NotionIO } from "./collect.ts";
@@ -269,3 +270,22 @@ test("a rate limit after databases that cannot be saved is an error, not a place
 	);
 	assert.deepEqual([reasons, positions], [[], []]);
 });
+
+test("each kind of data left out, and turned on again", () =>
+	assertLeftOut(() => {
+		const source: Model[] = Array.from({ length: 5 }, (_, i) => ({ id: i + 1, day: i + 1, edit: i + 1, value: "initial " + i }));
+		// The fake source orders its rows when it is made: one for each request.
+		const io: NotionIO = {
+			read: (path, token, init) => {
+				const wantsDatabases = path.startsWith("/databases/") || init.body?.filter?.value === "data_source";
+				return fakeIO(source, wantsDatabases ? "databases" : "pages", {}).read(path, token, init);
+			},
+		};
+		return {
+			manifest: MANIFEST, validateRecord, timeRangeFieldFor: consentTimeFieldResolver("notion"),
+			streams: ["pages", "databases"],
+			rows: () => ({ pages: source.map((r) => id(r.id)), databases: source.map((r) => id(r.id)) }),
+			changes: { 2: () => source.push({ id: 100, day: 7, edit: 11, value: "new" }, { id: 200, day: 1, edit: 2, value: "late" }) },
+			collect: (ctx) => collectNotion({ ...ctx, credentials: { NOTION_API_TOKEN: "fictional-fixture" } }, io),
+		};
+	}));

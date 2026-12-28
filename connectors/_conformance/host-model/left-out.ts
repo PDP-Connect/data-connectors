@@ -33,9 +33,16 @@ export function leftOutChoices(streams: readonly string[]): string[][] {
 }
 
 /** When a row was read says nothing about the source. */
-const READ_AT: ReadonlySet<string> = new Set(["fetched_at", "observed_at"]);
+const READ_AT: ReadonlySet<string> = new Set([
+	"fetched_at",
+	"fetchedAt",
+	"observed_at",
+]);
 
-/** A plan without `rows` has the rows that the run with all streams stored. */
+/**
+ * A plan without `rows` has the rows that the run with all streams stored. Its
+ * source must not change between syncs: a row added later would count at once.
+ */
 type LeftOutPlan = Omit<SyncPlan, "host" | "rows"> & Partial<SyncPlan>;
 
 /** One run, with the last content sent for each row. */
@@ -129,9 +136,11 @@ export async function assertLeftOut(
 	} = {},
 ): Promise<void> {
 	const names = plan().streams.map((s) => (typeof s === "string" ? s : s.name));
-	const all = await watched(plan(), {});
+	const first = plan();
+	assert.ok(first.rows || !first.changes, "a source that changes needs rows");
+	const all = await watched(first, {});
 	// Without `rows` there is no truth yet for this run to be judged by.
-	if (plan().rows) assertSyncs(all.report, known([], false));
+	if (first.rows) assertSyncs(all.report, known([], false));
 	const stored = all.report.syncs.at(-1)?.keys ?? {};
 	for (const name of names)
 		assert.ok(stored[name]?.length, `the run with all streams has no ${name}`);
