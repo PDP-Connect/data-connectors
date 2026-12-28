@@ -33,10 +33,7 @@
  */
 
 import { isMainModule, resourceSet } from "@pdpp/connector-protocol";
-import {
-	RetryExhaustedError,
-	redactTransportDetail,
-} from "@pdpp/connector-protocol/http-retry";
+import { redactTransportDetail } from "@pdpp/connector-protocol/http-retry";
 import {
 	type ConnectorHttpGovernor,
 	createConnectorHttpGovernor,
@@ -299,6 +296,14 @@ function requireYnabArray<T>(value: unknown, field: string): T[] {
 		throw new Error(`ynab_response_malformed: ${field} must be an array`);
 	}
 	return value as T[];
+}
+
+/** Check a list before any of its rows is sent. */
+function requireYnabRows(res: unknown, field: string): void {
+	const envelope = requireYnabObject(res, "wire envelope");
+	const data = requireYnabObject(envelope.data, "data");
+	const rows = requireYnabArray(data[field], `data.${field}`);
+	for (const row of rows) requireYnabObject(row, `data.${field}[]`);
 }
 
 function parseCategoriesResponse(res: YnabCategoriesResponse): {
@@ -1426,22 +1431,9 @@ async function emitAccountsAndStats({
 	};
 }
 
-function isAccountListUnavailable(error: unknown): boolean {
-	if (error instanceof SyntaxError) return true;
-	// The governor wraps exhausted HTTP retries; retain only the numeric status.
-	const cause = error instanceof Error ? error.cause : undefined;
-	const response =
-		cause instanceof RetryExhaustedError ? cause.originalCause : error;
-	const status =
-		response && typeof response === "object" && "status" in response
-			? response.status
-			: undefined;
-	return typeof status === "number" && status >= 500 && status < 600;
-}
-
 async function fetchBudgetAccounts(
 	ctx: BudgetCtx,
-): Promise<YnabAccountList | undefined> {
+): Promise<YnabAccountList> {
 	const {
 		budgetId,
 		budgetOrdinal = 0,
@@ -1462,32 +1454,21 @@ async function fetchBudgetAccounts(
 		cursor_present: false,
 	};
 	await progress("Fetching YNAB accounts window", requestExtra);
-	let res: { data: YnabAccountList };
-	try {
-		res = await request<{ data: YnabAccountList }>(
-			`/budgets/${budgetId}/accounts`,
-			token,
-			{},
-			progress,
-			requestExtra,
-		);
-	} catch (error) {
-		if (isAccountListUnavailable(error)) return undefined;
-		throw error;
-	}
-	const data = res?.data;
+	const res = await request<{ data: YnabAccountList }>(
+		`/budgets/${budgetId}/accounts`,
+		token,
+		{},
+		progress,
+		requestExtra,
+	);
+	requireYnabRows(res, "accounts");
+	const { data } = res;
 	if (
-		!Array.isArray(data?.accounts) ||
-		!data.accounts.every(
-			(account) =>
-				account !== null &&
-				typeof account === "object" &&
-				typeof account.id === "string",
-		) ||
+		!data.accounts.every((account) => typeof account.id === "string") ||
 		!Number.isSafeInteger(data.server_knowledge) ||
 		data.server_knowledge < 0
 	) {
-		return undefined;
+		throw new Error("ynab_response_malformed: data.accounts");
 	}
 	await progress("Fetched YNAB accounts window", {
 		stream,
@@ -1803,6 +1784,7 @@ export async function collectPayees(ctx: BudgetCtx): Promise<CoverageFact> {
 		requestExtra,
 	);
 	let enumeratedFresh = window.fresh;
+	requireYnabRows(res, "payees");
 	if (!enumeratedFresh && res.data.payees.length === 0) {
 		res = await request<YnabPayeesResponse>(
 			`/budgets/${budgetId}/payees`,
@@ -1814,6 +1796,7 @@ export async function collectPayees(ctx: BudgetCtx): Promise<CoverageFact> {
 				cursor_present: false,
 			},
 		);
+		requireYnabRows(res, "payees");
 		enumeratedFresh = true;
 	}
 	await progress("Fetched YNAB payees window", {
@@ -1927,6 +1910,7 @@ async function collectPayeeLocations(
 			cursor_present: false,
 		},
 	);
+	requireYnabRows(res, "payee_locations");
 	await progress("Fetched YNAB payee locations window", {
 		stream: "payee_locations",
 		phase: "page",
@@ -2033,7 +2017,9 @@ function heldTransactionWindow(
 /** Only a local transaction-window read can be deferred to the next sync. */
 class TransactionWindowUnavailable extends Error {}
 
-function isLocalTransactionWindowError(error: unknown): boolean {
+/** YNAB did not give this one list: a 5xx after the retries, or an answer that
+ *  cannot be read. Access, rate limit and network errors hold for every list. */
+function isListUnavailable(error: unknown): boolean {
 	if (error instanceof YnabHttpError) return error.status >= 500 && error.status < 600;
 	return error instanceof SyntaxError ||
 		(error instanceof Error && (
@@ -2209,8 +2195,8 @@ export async function collectTransactions(
 			priorKnowledge,
 		);
 	} catch (error) {
-		if (!isLocalTransactionWindowError(error)) throw error;
-		throw new TransactionWindowUnavailable("YNAB transaction window unavailable");
+		if (!isListUnavailable(error)) throw error;
+		throw new TransactionWindowUnavailable("YNAB transaction window unavailable", { cause: error });
 	}
 	const cursor = window.server_knowledge;
 	const pending = new Set(
@@ -2538,6 +2524,7 @@ export async function collectScheduledTransactions(
 		},
 	);
 	let enumeratedFresh = window.fresh;
+	requireYnabRows(res, "scheduled_transactions");
 	if (!enumeratedFresh && res.data.scheduled_transactions.length === 0) {
 		res = await request<YnabScheduledTransactionsResponse>(
 			`/budgets/${budgetId}/scheduled_transactions`,
@@ -2551,6 +2538,7 @@ export async function collectScheduledTransactions(
 				cursor_present: false,
 			},
 		);
+		requireYnabRows(res, "scheduled_transactions");
 		enumeratedFresh = true;
 	}
 	await progress("Fetched YNAB scheduled transactions window", {
@@ -2670,6 +2658,7 @@ async function fetchMonthsIfNeeded(
 		},
 	);
 	let enumeratedFresh = window.fresh;
+	requireYnabRows(res, "months");
 	if (!enumeratedFresh && res.data.months.length === 0) {
 		res = await request<YnabMonthsResponse>(
 			`/budgets/${budgetId}/months`,
@@ -2683,6 +2672,7 @@ async function fetchMonthsIfNeeded(
 				cursor_present: false,
 			},
 		);
+		requireYnabRows(res, "months");
 		enumeratedFresh = true;
 	}
 	const monthList = res.data.months;
@@ -2696,20 +2686,6 @@ async function fetchMonthsIfNeeded(
 		count: monthList.length,
 		total: monthList.length,
 	});
-	if (requested.has("months")) {
-		const records = monthList.map((month) =>
-			monthRecord(month, budgetId, currencyIsoCode),
-		);
-		for (const record of records) {
-			await trackAndEmit("months", record);
-		}
-		await checkpointScopedRows(
-			ctx,
-			"months",
-			res.data.server_knowledge,
-			records,
-		);
-	}
 	const changedFrom = enumeratedFresh
 		? undefined
 		: monthList
@@ -2732,7 +2708,22 @@ async function fetchMonthsIfNeeded(
 				cursor_present: false,
 			},
 		);
+		requireYnabRows(all, "months");
 		detailMonths = all.data.months;
+	}
+	if (requested.has("months")) {
+		const records = monthList.map((month) =>
+			monthRecord(month, budgetId, currencyIsoCode),
+		);
+		for (const record of records) {
+			await trackAndEmit("months", record);
+		}
+		await checkpointScopedRows(
+			ctx,
+			"months",
+			res.data.server_knowledge,
+			records,
+		);
 	}
 	return {
 		...(changedFrom === undefined ? {} : { changedFrom }),
@@ -3171,59 +3162,99 @@ interface CollectForBudgetFacts {
 	transactions?: CoverageFact;
 }
 
+/** What this sync could not read, over all its budgets. */
+interface UnreadLists {
+	/** Streams that keep their old place. */
+	incomplete: Set<string>;
+	/** The list asked for last did not come. */
+	lastFailed: boolean;
+	/** Budgets whose transactions did not come. */
+	transactions: string[];
+}
+
+/**
+ * Read one list of one budget. A list that YNAB does not give waits for the
+ * next sync, and the other lists go on. When the next one fails as well, YNAB
+ * is down, so the sync ends.
+ */
+async function readList<T>(
+	unread: UnreadLists,
+	streams: readonly string[],
+	read: () => Promise<T>,
+): Promise<T | undefined> {
+	try {
+		const list = await read();
+		unread.lastFailed = false;
+		return list;
+	} catch (error) {
+		if (unread.lastFailed || !isListUnavailable(error)) throw error;
+		unread.lastFailed = true;
+		for (const stream of streams) unread.incomplete.add(stream);
+		return undefined;
+	}
+}
+
 async function collectForBudget(
 	ctx: BudgetCtx,
-	incomplete: Set<string>,
-	transactionFailures: string[],
+	unread: UnreadLists,
 ): Promise<CollectForBudgetFacts> {
 	const { requested } = ctx;
 	const wantsAccountRecords =
 		requested.has("accounts") || requested.has("account_stats");
 	const wantsTransactions = requested.has("transactions");
 	let accounts: AccountsBudgetFact | undefined;
-	let categories: CoverageFact | undefined;
-	let categoryGroups: CoverageFact | undefined;
-	let payees: CoverageFact | undefined;
 	let transactions: CoverageFact | undefined;
 	const accountList =
 		wantsAccountRecords || wantsTransactions
-			? await fetchBudgetAccounts(ctx)
+			? await readList(
+					unread,
+					// A stats-only run also updates the accounts checkpoint on success.
+					[
+						...(wantsAccountRecords ? ["accounts", "account_stats"] : []),
+						"transactions",
+					],
+					() => fetchBudgetAccounts(ctx),
+				)
 			: undefined;
-	if (wantsAccountRecords) {
-		if (accountList) {
-			accounts = await collectAccounts(ctx, accountList);
-		} else {
-			// A stats-only run also updates the accounts checkpoint on success.
-			incomplete.add("accounts");
-			if (requested.has("account_stats")) incomplete.add("account_stats");
+	if (wantsAccountRecords && accountList) {
+		accounts = await collectAccounts(ctx, accountList);
+	}
+	const { categories, categoryGroups } =
+		(requested.has("categories") || requested.has("category_groups")
+			? await readList(unread, ["categories", "category_groups"], () =>
+					collectCategoriesAndGroups(ctx),
+				)
+			: undefined) ?? {};
+	const payees = requested.has("payees")
+		? await readList(unread, ["payees"], () => collectPayees(ctx))
+		: undefined;
+	const payeeLocations = requested.has("payee_locations")
+		? await readList(unread, ["payee_locations"], () =>
+				collectPayeeLocations(ctx),
+			)
+		: undefined;
+	if (wantsTransactions && accountList) {
+		try {
+			transactions = await collectTransactions(ctx, accountList.accounts);
+			unread.lastFailed = false;
+		} catch (error) {
+			if (!(error instanceof TransactionWindowUnavailable)) throw error;
+			if (unread.lastFailed) throw error.cause;
+			unread.lastFailed = true;
+			unread.transactions.push(ctx.budgetId);
 		}
 	}
-	if (requested.has("categories") || requested.has("category_groups")) {
-		({ categories, categoryGroups } = await collectCategoriesAndGroups(ctx));
-	}
-	if (requested.has("payees")) {
-		payees = await collectPayees(ctx);
-	}
-	let payeeLocations: PayeeLocationsBudgetFact | undefined;
-	if (requested.has("payee_locations")) {
-		payeeLocations = await collectPayeeLocations(ctx);
-	}
-	if (wantsTransactions) {
-		if (accountList) {
-			try {
-				transactions = await collectTransactions(ctx, accountList.accounts);
-			} catch (error) {
-				if (!(error instanceof TransactionWindowUnavailable)) throw error;
-				transactionFailures.push(ctx.budgetId);
-			}
-		} else incomplete.add("transactions");
-	}
-	let scheduledTransactions: ScheduledTransactionsBudgetFact | undefined;
-	if (requested.has("scheduled_transactions")) {
-		scheduledTransactions = await collectScheduledTransactions(ctx);
-	}
-
-	const { months, readCategories } = await collectMonthStreams(ctx);
+	const scheduledTransactions = requested.has("scheduled_transactions")
+		? await readList(unread, ["scheduled_transactions"], () =>
+				collectScheduledTransactions(ctx),
+			)
+		: undefined;
+	const { months, readCategories } =
+		(requested.has("months") || requested.has("month_categories")
+			? await readList(unread, ["months", "month_categories"], () =>
+					collectMonthStreams(ctx),
+				)
+			: undefined) ?? {};
 
 	return {
 		...(accounts === undefined ? {} : { accounts }),
@@ -3540,14 +3571,16 @@ export async function ynabCollect(
 	const runProgress: ProgressFn = progress;
 	const incomplete = new Set<string>();
 	const transactionFailures: string[] = [];
+	const unread: UnreadLists = {
+		incomplete,
+		lastFailed: false,
+		transactions: transactionFailures,
+	};
 	const transactionSuccesses = new Set<string>();
 	// These checkpoints describe the whole stream, not just the current budget.
 	const heldState = new Map<string, Parameters<EmitFn>[0]>();
 	const emitBudgetMessage: EmitFn = (message) => {
-		if (
-			message.type === "STATE" &&
-			["accounts", "account_stats", "transactions"].includes(message.stream)
-		) {
+		if (message.type === "STATE") {
 			heldState.set(message.stream, message);
 			return Promise.resolve();
 		}
@@ -3672,8 +3705,7 @@ export async function ynabCollect(
 				trackAndEmit,
 				progress,
 			},
-			incomplete,
-			transactionFailures,
+			unread,
 		);
 		transactionDetails.budgetsLeft -= 1;
 		appendBudgetFacts(coverageFacts, facts);
@@ -3721,14 +3753,12 @@ export async function ynabCollect(
 			reference_only: true, ...(gap.lease_id ? { lease_id: gap.lease_id } : {}),
 		});
 	}
-	const finishAccountDependentStream = async (
-		stream: string,
-	): Promise<void> => {
+	const finishStream = async (stream: string): Promise<void> => {
 		if (incomplete.has(stream)) {
 			if (!requested.has(stream)) return;
 			const message = stream === "transactions" && transactionFailures.length > 0
 				? "YNAB transaction windows could not be read for one or more budgets."
-				: "YNAB accounts could not be read for one or more budgets.";
+				: `YNAB ${["account_stats", "transactions"].includes(stream) ? "accounts" : stream.replaceAll("_", " ")} could not be read for one or more budgets.`;
 			if (reportStreamFailure) {
 				await reportStreamFailure(stream, message, { retryable: true });
 			} else {
@@ -3745,13 +3775,14 @@ export async function ynabCollect(
 		const checkpoint = heldState.get(stream);
 		if (checkpoint) await emit(checkpoint);
 	};
-	await finishAccountDependentStream("accounts");
-	await finishAccountDependentStream("account_stats");
-	await finishAccountDependentStream("transactions");
+	for (const stream of new Set([...heldState.keys(), ...incomplete])) {
+		await finishStream(stream);
+	}
 	const monthCounts = aggregateCoverageFacts(coverageFacts.monthCategories);
 	if (
 		monthWalk &&
 		monthCounts &&
+		!incomplete.has("month_categories") &&
 		(await reportUnreadMonths(ctx, monthWalk, monthCounts))
 	) {
 		incomplete.add("month_categories");
