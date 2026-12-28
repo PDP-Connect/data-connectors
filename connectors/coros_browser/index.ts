@@ -900,7 +900,38 @@ async function readWindow(
 			);
 		return { ok: true, built };
 	}
+	const first = await readActivities(ctx, window, p, run);
+	if (!first.ok || first.listed.size >= first.count) return first;
+	// COROS counts more activities than its pages gave: read the window once
+	// more, and take it when it is whole or gives the same answer again.
+	const second = await readActivities(ctx, window, p, run);
+	if (!second.ok || second.listed.size >= second.count) return second;
+	const same =
+		second.listed.size === first.listed.size &&
+		[...second.listed].every((row) => first.listed.has(row));
+	return same
+		? second
+		: {
+				ok: false,
+				reason: "collection_interrupted",
+				message:
+					"COROS gave fewer activities than it counts. Sync again to complete this period.",
+			};
+}
+
+async function readActivities(
+	ctx: CorosCollectContext,
+	window: { from: string; to: string },
+	p: Pacing,
+	run: Run,
+): Promise<
+	| { ok: true; built: Array<RecordData | null>; listed: Set<string>; count: number }
+	| Failure
+> {
 	const built: Array<RecordData | null> = [];
+	const listedRows = new Set<string>();
+	let count = 0;
+	const done = () => ({ ok: true as const, built, listed: listedRows, count });
 	let advertisedTotalPage: number | null = null;
 	let populatedTotalPage = 0;
 	for (let pageNumber = 1; ; pageNumber += 1) {
@@ -941,13 +972,15 @@ async function readWindow(
 			}
 		}
 		built.push(...listed.rows.map(activityRecord));
-		if (listed.rows.length === 0) return { ok: true, built };
+		for (const row of listed.rows) listedRows.add(JSON.stringify(row));
+		count = Math.max(count, listed.count ?? 0);
+		if (listed.rows.length === 0) return done();
 		if (listed.totalPage !== null)
 			populatedTotalPage = Math.max(populatedTotalPage, listed.totalPage);
 		if (advertisedTotalPage !== null) {
-			if (pageNumber >= advertisedTotalPage) return { ok: true, built };
+			if (pageNumber >= advertisedTotalPage) return done();
 		} else if (listed.rows.length < PAGE_SIZE) {
-			return { ok: true, built };
+			return done();
 		}
 	}
 }

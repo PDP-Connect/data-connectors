@@ -1938,3 +1938,46 @@ test("collect: planned workouts still read four weeks ahead on every run, with a
 		next_day: "2026-12-09",
 	});
 });
+
+for (const [name, wrong, ids, activityReads, skips] of [
+	["one wrong empty answer is read again", [0], 3, 2, 0],
+	["a list that answers the same twice is accepted", [0, 1], 0, 2, 0],
+	["a healthy list is read once", [], 3, 1, 0],
+] as const) {
+	test(`collect: fewer rows than COROS counts: ${name}`, async () => {
+		const data = fixtureData();
+		const base = data.activities[1] as Record<string, unknown>;
+		data.activities = Array.from({ length: 3 }, (_, i) => ({
+			...base,
+			labelId: `47600000000000${String(1000 + i)}`,
+		}));
+		let reads = 0;
+		const { page, paths } = fakePage(
+			corosApi(data, (_data, path) => {
+				if (!path.startsWith("/activity/query?")) return;
+				const read = reads++;
+				if (!(wrong as readonly number[]).includes(read)) return;
+				return {
+					status: 200,
+					contentType: "application/json",
+					body: JSON.stringify({
+						result: "0000",
+						data: { count: 3, pageNumber: 1, totalPage: 0, dataList: [] },
+					}),
+				};
+			}),
+		);
+		const { ctx, records, messages } = context(
+			page,
+			{ activities: undefined },
+			{ activities: { v: 1, floor: "2016-01-01", next_day: "2026-11-09" } },
+		);
+		await collectCorosBrowser(ctx, FAST, NOW);
+		assert.equal(idsOf(records, "activities").length, ids);
+		assert.equal(skipsOf(messages).length, skips);
+		assert.equal(
+			paths.filter((path) => path.startsWith("/activity/query?")).length,
+			activityReads,
+		);
+	});
+}
