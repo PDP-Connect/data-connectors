@@ -116,6 +116,9 @@ interface TweetsContext extends ReportContext {
 export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 	const { emit, emitRecord, importDir, state, timeRange } = ctx;
 	const files = tweetArchiveFiles(importDir);
+	const mixedNames =
+		archiveFiles(importDir, "tweets").length > 0 &&
+		archiveFiles(importDir, "tweet").length > 0;
 	if (files.length === 0) {
 		await emit({
 			type: "SKIP_RESULT",
@@ -141,12 +144,24 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 		stream: "tweets",
 		message: "Reading your tweets",
 	});
-	await reportMissingFiles(emit, "tweets", importDir, [
+	const missing = await reportMissingFiles(emit, "tweets", importDir, [
 		"tweets",
 		"tweet",
 		"note-tweet",
 	]);
-	const fullTexts = await readFullTexts(importDir, files, emit);
+	if (mixedNames) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "tweets",
+			reason: "archive_incomplete",
+			message:
+				"Both older and newer names of the tweets file are present. Import each complete archive separately.",
+		});
+	}
+	// Without every file, a long text can seem to belong to the wrong post.
+	const fullTexts = missing
+		? new Map<string, string>()
+		: await readFullTexts(importDir, files, emit);
 	// Counts of likes and reposts change. An archive made after the one last
 	// read sends its posts again; any other one only adds what is not stored.
 	const generatedAt = await archiveGenerationTime(importDir);
@@ -163,91 +178,99 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 	const decodedIds = new Set<string>(state?.decoded_ids ?? []);
 	let itemOrdinal = 0;
 	let unreadable = 0;
-	const iterator = streamArchiveFiles(files)[Symbol.asyncIterator]();
-	try {
-		for (;;) {
-			let step: IteratorResult<unknown>;
-			try {
-				step = await iterator.next();
-			} catch {
-				// Only iteration failure is source data failure; sink failures still propagate.
-				await emit({
-					type: "SKIP_RESULT",
-					stream: "tweets",
-					reason: "archive_malformed",
-					message:
-						"The archive file is malformed. Retry with a complete export.",
-				});
-				return;
-			}
-			if (step.done) {
-				break;
-			}
-			const raw = step.value;
-			itemOrdinal += 1;
-			const tweet = unwrapTweetEntry(raw);
-			const rec = buildTweetRecord(tweet);
-			if (!rec?.id) {
-				unreadable += 1;
-				continue;
-			}
-			if (timeRange && isOutsideTimeRange(timeRange, rec.created_at)) {
-				continue;
-			}
-			const id = String(rec.id);
-			const longRec = { ...rec, text: fullTexts.get(id) ?? null };
-			// A full text that cannot be saved must not cost the post itself.
-			const isLong =
-				longRec.text !== null && validateRecord("tweets", longRec).ok;
-			const isDecoded = rec.text !== archivedText(tweet);
-			const wasSeen = seenIds.has(id);
-			const isRicher =
-				(isLong && !fullTextIds.has(id)) || (isDecoded && !decodedIds.has(id));
-			// The full text of a post is never replaced by its short one.
-			const losesText = fullTextIds.has(id) && !isLong;
-			if (wasSeen && (losesText || !(isRicher || isNewerArchive))) {
-				continue;
-			}
-			const record = isLong ? longRec : { ...rec };
-			// Only a stored tweet is remembered: one outside the selection, or
-			// refused, is offered again by the next sync.
-			if (ctx.isRecordSelected?.("tweets", record) ?? true) {
-				const latestBefore = latest;
-				onRefused(record, () => {
-					seenIds.delete(id);
-					fullTextIds.delete(id);
-					decodedIds.delete(id);
-					latest = latestBefore;
+	let malformedFile = false;
+	for (const file of files) {
+		const iterator = streamArchiveFiles([file])[Symbol.asyncIterator]();
+		try {
+			for (;;) {
+				let step: IteratorResult<unknown>;
+				try {
+					step = await iterator.next();
+				} catch {
+					// Only iteration failure is source data failure; sink failures still propagate.
+					malformedFile = true;
+					break;
+				}
+				if (step.done) {
+					break;
+				}
+				const raw = step.value;
+				itemOrdinal += 1;
+				const tweet = unwrapTweetEntry(raw);
+				const rec = buildTweetRecord(tweet);
+				if (!rec?.id) {
+					unreadable += 1;
+					continue;
+				}
+				if (timeRange && isOutsideTimeRange(timeRange, rec.created_at)) {
+					continue;
+				}
+				const id = String(rec.id);
+				const longRec = { ...rec, text: fullTexts.get(id) ?? null };
+				// A full text that cannot be saved must not cost the post itself.
+				const isLong =
+					longRec.text !== null && validateRecord("tweets", longRec).ok;
+				const isDecoded = rec.text !== archivedText(tweet);
+				const wasSeen = seenIds.has(id);
+				const isRicher =
+					(isLong && !fullTextIds.has(id)) ||
+					(isDecoded && !decodedIds.has(id));
+				// The full text of a post is never replaced by its short one.
+				const losesText = fullTextIds.has(id) && !isLong;
+				if (wasSeen && (losesText || !(isRicher || isNewerArchive))) {
+					continue;
+				}
+				const record = isLong ? longRec : { ...rec };
+				// Only a stored tweet is remembered: one outside the selection, or
+				// refused, is offered again by the next sync.
+				if (ctx.isRecordSelected?.("tweets", record) ?? true) {
+					const latestBefore = latest;
+					onRefused(record, () => {
+						seenIds.delete(id);
+						fullTextIds.delete(id);
+						decodedIds.delete(id);
+						latest = latestBefore;
+						sentAll = false;
+					});
+					seenIds.add(id);
+					if (isLong) {
+						fullTextIds.add(id);
+					}
+					if (isDecoded) {
+						decodedIds.add(id);
+					}
+					latest = advanceCursor(latest, rec.created_at);
+				} else {
 					sentAll = false;
-				});
-				seenIds.add(id);
-				if (isLong) {
-					fullTextIds.add(id);
 				}
-				if (isDecoded) {
-					decodedIds.add(id);
+				await emitRecord("tweets", record);
+				if (itemOrdinal % 10_000 === 0) {
+					connectorDiagnostic("twitter_archive", "stream_progress", {
+						phase: "emit",
+						pass: "emit",
+						stream: "tweets",
+						item: itemOrdinal,
+					});
+					await emit({
+						type: "PROGRESS",
+						stream: "tweets",
+						message: `Read ${itemOrdinal} tweets`,
+					});
 				}
-				latest = advanceCursor(latest, rec.created_at);
-			} else {
-				sentAll = false;
 			}
-			await emitRecord("tweets", record);
-			if (itemOrdinal % 10_000 === 0) {
-				connectorDiagnostic("twitter_archive", "stream_progress", {
-					phase: "emit",
-					pass: "emit",
-					stream: "tweets",
-					item: itemOrdinal,
-				});
-				await emit({
-					type: "PROGRESS",
-					stream: "tweets",
-					message: `Read ${itemOrdinal} tweets`,
-				});
-			}
+		} finally {
+			await iterator.return?.(undefined);
 		}
-	} finally {
-		await iterator.return?.(undefined);
+	}
+	if (malformedFile) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "tweets",
+			reason: "archive_malformed",
+			message:
+				"An archive file is malformed. Readable files were imported; retry with a complete export.",
+		});
+		return;
 	}
 	// Their ids are not in seenIds, so a repaired export can still import them.
 	await reportUnreadableRows(ctx, "tweets", unreadable);
@@ -255,7 +278,7 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 	// A newer archive read only in part leaves other posts at their old counts,
 	// so the earlier date stays and the next sync sends its posts again.
 	const archiveDate =
-		isNewerArchive && (sentAll || isFirst)
+		isNewerArchive && !missing && (sentAll || isFirst)
 			? generatedAt
 			: previousArchive;
 	await emit({
@@ -277,10 +300,10 @@ async function reportMissingFiles(
 	stream: "tweets" | "direct_messages",
 	importDir: string,
 	names: readonly string[],
-): Promise<void> {
+): Promise<boolean> {
 	const missing = await missingArchiveFiles(importDir, names);
 	if (missing.length === 0) {
-		return;
+		return false;
 	}
 	await emit({
 		type: "SKIP_RESULT",
@@ -290,6 +313,7 @@ async function reportMissingFiles(
 		recovery_hint: { action: "manual_action_required", retryable: true },
 		diagnostics: { missing_files: missing.length, retryable: true },
 	});
+	return true;
 }
 
 /**
@@ -467,7 +491,12 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 			}
 			const rawConvo = step.value;
 			conversationOrdinal += 1;
-			await emitDmConversation(rawConvo, cursor, emitRecord, ctx.isRecordSelected);
+			await emitDmConversation(
+				rawConvo,
+				cursor,
+				emitRecord,
+				ctx.isRecordSelected,
+			);
 			if (conversationOrdinal % 1000 === 0) {
 				connectorDiagnostic("twitter_archive", "stream_progress", {
 					phase: "emit",
@@ -514,7 +543,9 @@ if (isMainModule(import.meta.url)) {
 					detailGaps: ctx.detailGaps,
 					emit,
 					emitRecord,
-					...(ctx.isRecordSelected ? { isRecordSelected: ctx.isRecordSelected } : {}),
+					...(ctx.isRecordSelected
+						? { isRecordSelected: ctx.isRecordSelected }
+						: {}),
 					...(ctx.itemNotRead ? { itemNotRead: ctx.itemNotRead } : {}),
 				});
 			}
@@ -527,7 +558,9 @@ if (isMainModule(import.meta.url)) {
 					detailGaps: ctx.detailGaps,
 					emit,
 					emitRecord,
-					...(ctx.isRecordSelected ? { isRecordSelected: ctx.isRecordSelected } : {}),
+					...(ctx.isRecordSelected
+						? { isRecordSelected: ctx.isRecordSelected }
+						: {}),
 					...(ctx.itemNotRead ? { itemNotRead: ctx.itemNotRead } : {}),
 				});
 			}

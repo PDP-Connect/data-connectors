@@ -809,6 +809,7 @@ export async function collectAddressBook(
 			>
 		)?.[bookKey] ?? {};
 	const entityCursor = openFingerprintCursor(fingerprintState, {
+		collectionMode,
 		isRecordSelected: (record) =>
 			ctx.isRecordSelected?.("contacts", record) ?? true,
 	});
@@ -1229,6 +1230,7 @@ if (isMainModule(import.meta.url)) {
 			const bookCursor: FingerprintCursor = openFingerprintCursor(
 				{ fingerprints: priorBookState.fingerprints },
 				{
+					collectionMode,
 					isRecordSelected: (record) =>
 						isRecordSelected?.("address_books", record) ?? true,
 				},

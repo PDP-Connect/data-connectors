@@ -15,6 +15,7 @@ async function sync(
 	state: State,
 	labels: string[],
 	chosen?: string[],
+	collectionMode?: "full_refresh" | "incremental",
 ): Promise<{ deleted: string[]; sent: string[]; state: State }> {
 	const filters = new Map([["labels", chosen ? new Set(chosen) : null]]);
 	const sent: string[] = [];
@@ -42,6 +43,7 @@ async function sync(
 			makeEmitDelete(filters, now, () => undefined, write),
 			state,
 			"someone@example.com",
+			collectionMode,
 		);
 	} finally {
 		stdout.mock.restore();
@@ -70,4 +72,14 @@ test("a label that was never sent and is gone is not deleted", async (t) => {
 	const gone = await sync(t, narrow.state, ["INBOX"]);
 	assert.deepEqual(gone.deleted, []);
 	assert.deepEqual(gone.sent, []);
+});
+
+
+test("full refresh sends the unchanged selected label and retains deletion reconciliation", async t => {
+ const all=await sync(t,{},["INBOX","Garden"]);
+ const normal=await sync(t,all.state,["INBOX"]);
+ assert.deepEqual(normal.sent,[]);assert.deepEqual(normal.deleted,["Garden"]);
+ const refresh=await sync(t,all.state,["INBOX"],undefined,"full_refresh");
+ assert.deepEqual(refresh.sent,["INBOX"]);assert.deepEqual(refresh.deleted,["Garden"]);
+ assert.deepEqual((await sync(t,refresh.state,["INBOX"])).sent,[]);
 });

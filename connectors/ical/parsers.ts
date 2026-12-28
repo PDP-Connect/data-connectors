@@ -381,10 +381,10 @@ function zoneCollector(): {
 	return {
 		zones,
 		line(trimmed) {
-			if (trimmed === "BEGIN:VTIMEZONE") {
+			if (trimmed.toUpperCase() === "BEGIN:VTIMEZONE") {
 				tzid = null;
 				observances = [];
-			} else if (trimmed === "END:VTIMEZONE") {
+			} else if (trimmed.toUpperCase() === "END:VTIMEZONE") {
 				const zone = describedZone(observances);
 				if (tzid && zone) zones.set(tzid, zone);
 			} else if (ICAL_BEGIN_RE.test(trimmed)) {
@@ -429,13 +429,13 @@ export function parseIcsWithStatus(
 			cur = null;
 			continue;
 		}
-		if (trimmed === "BEGIN:VEVENT") {
+		if (trimmed.toUpperCase() === "BEGIN:VEVENT") {
 			if (!calendarOpen || cur) incomplete = true;
 			cur = { calendar_name: calendarName, attendees: [] };
 			nested = 0;
 			continue;
 		}
-		if (trimmed === "END:VEVENT") {
+		if (trimmed.toUpperCase() === "END:VEVENT") {
 			if (cur) {
 				if (nested > 0) incomplete = true;
 				events.push(cur);
@@ -446,9 +446,9 @@ export function parseIcsWithStatus(
 			continue;
 		}
 		if (!cur) {
-			if (trimmed === "BEGIN:VTIMEZONE") inTimezone = true;
+			if (trimmed.toUpperCase() === "BEGIN:VTIMEZONE") inTimezone = true;
 			if (inTimezone) timezones.line(trimmed);
-			if (trimmed === "END:VTIMEZONE") inTimezone = false;
+			if (trimmed.toUpperCase() === "END:VTIMEZONE") inTimezone = false;
 			if (!inTimezone && ICAL_TITLE_RE.test(trimmed)) {
 				title = parseIcsLine(trimmed)?.value || null;
 			}

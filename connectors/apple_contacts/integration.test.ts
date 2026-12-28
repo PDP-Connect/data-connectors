@@ -1537,7 +1537,7 @@ for (const [name, options] of [
 			book.remove("bob");
 			const full = await book.sync("full_refresh");
 			assert.deepEqual(full.deleted, ["contacts/bob.vcf"]);
-			assert.deepEqual(full.sent, []);
+			assert.deepEqual(full.sent, ["contacts/alice.vcf"]);
 			const again = await book.sync("full_refresh");
 			assert.deepEqual(again.deleted, [], "the deletion is not repeated");
 		} finally {
@@ -1745,7 +1745,7 @@ test("a server that answers in pages is read to the end", async () => {
 			all.map((uid) => `contacts/${uid}.vcf`),
 		);
 		assert.equal(first.coverage.contacts, "5 of 5");
-		assert.deepEqual((await book.sync("full_refresh")).sent, []);
+		assert.deepEqual((await book.sync("full_refresh")).sent, all.map(uid=>`contacts/${uid}.vcf`));
 	} finally {
 		await book.close();
 	}
@@ -1826,4 +1826,17 @@ test("a contact deleted under an earlier version returns when it is restored", a
 	} finally {
 		await book.close();
 	}
+});
+
+test("full refresh replays unchanged contacts while ordinary incremental stays quiet", async () => {
+	const book=await startSyncedBook();
+	try {
+		book.put("alice");
+		book.put("bob");
+		const initial=await book.sync();
+		assert.deepEqual(initial.sent,["contacts/alice.vcf","contacts/bob.vcf"]);
+		assert.deepEqual((await book.sync()).sent,[]);
+		assert.deepEqual((await book.sync("full_refresh")).sent,initial.sent);
+		assert.deepEqual((await book.sync()).sent,[]);
+	} finally { await book.close(); }
 });

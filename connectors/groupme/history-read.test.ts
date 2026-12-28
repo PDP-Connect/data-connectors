@@ -5,8 +5,8 @@
  * The read of a group's older messages, over several syncs.
  *
  * `sync()` keeps state the way the server does. A stream's position is saved
- * only when the run reported no SKIP_RESULT for it, and when every required
- * file was saved or noted as a gap. Without that rule these tests would pass
+ * only when the run reported no SKIP_RESULT for it (one that says "more to
+ * come" does not count), and when every required file was saved or noted as a gap. Without that rule these tests would pass
  * while a real account reads everything again at every sync.
  */
 
@@ -18,6 +18,7 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	__resetHttpGovernorForTests,
@@ -166,7 +167,7 @@ function withheldStreams(messages: EmittedMessage[]): Set<string | undefined> {
 	const gaps = new Set<string>();
 	for (const m of messages) {
 		if (m.type === "SKIP_RESULT") {
-			withheld.add(m.stream);
+			if (!m.continuation) withheld.add(m.stream);
 		} else if (m.type === "DETAIL_GAP") {
 			gaps.add(String(m.record_key));
 		}
@@ -190,6 +191,7 @@ async function sync(
 	before: { gaps?: Gap[]; state: State },
 	options: {
 		collectionMode?: "full_refresh" | "incremental";
+		host?: Pick<CollectContext, "dropsPlaceBesideNotice">;
 		since?: number;
 		streams?: string[];
 		upload?: Upload;
@@ -208,6 +210,7 @@ async function sync(
 	}));
 	server.pages = [];
 	const context: Partial<CollectContext> = {
+		...(options.host ?? { dropsPlaceBesideNotice: false }),
 		credentials: { GROUPME_ACCESS_TOKEN: "test-access-token" },
 		detailGaps: before.gaps ?? [],
 		...(options.collectionMode
@@ -231,6 +234,7 @@ async function sync(
 		state: before.state,
 	};
 	await collect(context as CollectContext, {
+		budget: startRunWallClockBudget(Date.now, Date.now()),
 		uploader: (options.upload ?? stored) as never,
 	});
 
@@ -389,25 +393,73 @@ test("a group that answers no request for old messages does not stop the others"
 	assert.equal(countIn(recovered.ids, "g2"), 0);
 });
 
-test("a long read stops in time, is saved, and goes on where it stopped", async () => {
-	server.groups = { g1: messagesOf("g1", 450), g2: messagesOf("g2", 250) };
+/** Every page takes this long on a fake clock. */
+function pagesTake(minutes: number): void {
 	let clock = realNow();
 	Date.now = () => clock;
 	server.fails = () => {
-		clock += 25 * 60 * 1000;
+		clock += minutes * 60 * 1000;
 		return false;
 	};
+}
+
+const moreToRead = (run: { messages: EmittedMessage[] }) =>
+	run.messages.filter((m) => m.type === "SKIP_RESULT" && m.continuation);
+
+for (const collectionMode of ["incremental", "full_refresh"] as const) {
+	test(`a long first read stops after 18 minutes, is saved, and goes on where it stopped (${collectionMode})`, async () => {
+		server.groups = { g1: messagesOf("g1", 450), g2: messagesOf("g2", 250) };
+		pagesTake(7);
+		// The server asks for a full refresh only while nothing is saved.
+		let run = await sync({ state: {} }, { collectionMode });
+		const ids = [...run.ids];
+		assert.equal(run.ids.length, 300, "three pages of 7 minutes");
+		assert.equal(run.coverage, undefined, "no total while messages are missing");
+		assert.equal(moreToRead(run).length, 1, "the server may start the next part");
+		for (let i = 0; i < 6 && moreToRead(run).length > 0; i += 1) {
+			run = await sync(run);
+			ids.push(...run.ids);
+		}
+		assert.equal(ids.length, 700, "every message arrives, and none twice");
+		assert.equal(new Set(ids).size, 700);
+		assert.deepEqual(moreToRead(run), []);
+		assert.deepEqual((await sync(run)).ids, []);
+	});
+}
+
+test("a sync gets one page further even when the new messages took all its time", async () => {
+	server.groups = { g1: messagesOf("g1", 250) };
+	pagesTake(60);
 	let run = await sync({ state: {} });
-	const ids = [...run.ids];
-	assert.equal(run.ids.length, 300, "three pages of 25 minutes, then it stops");
-	assert.equal(run.coverage, undefined, "no total while messages are missing");
-	for (let i = 0; i < 6; i += 1) {
-		run = await sync(run);
-		ids.push(...run.ids);
-	}
-	assert.equal(ids.length, 700, "every message arrives, and none twice");
-	assert.equal(new Set(ids).size, 700);
-	assert.deepEqual((await sync(run)).ids, []);
+	assert.equal(run.ids.length, 100);
+	run = await sync(run);
+	assert.equal(run.ids.length, 100);
+	run = await sync(run);
+	assert.equal(run.ids.length, 50);
+});
+
+for (const [what, host] of [
+	["says nothing, as the phone,", {}],
+	["drops the place beside a notice", { dropsPlaceBesideNotice: true }],
+] as const) {
+	test(`where the app ${what} the read stops after an hour with a line only, and a full refresh does not stop`, async () => {
+		server.groups = { g1: messagesOf("g1", 950) };
+		pagesTake(7);
+		const first = await sync({ state: {} }, { host });
+		assert.deepEqual([first.ids.length, moreToRead(first)], [900, []]);
+		assert.ok(first.said.some((line) => line.includes("still to be read")));
+		const whole = await sync(
+			{ state: {} },
+			{ collectionMode: "full_refresh", host },
+		);
+		assert.equal(whole.ids.length, 950);
+	});
+}
+
+test("a page that fails is not reported as more to come", async () => {
+	server.groups = { g1: messagesOf("g1", 250) };
+	server.fails = (_group, query) => query.has("before_id");
+	assert.deepEqual(moreToRead(await sync({ state: {} })), []);
 });
 
 test("messages an older version held back but remembered as sent arrive after the update", async () => {
@@ -499,20 +551,39 @@ test("saved marks keep only valid values, including an explicit send_again", () 
 	assert.deepEqual(saved, { prior: { a: "blob-a", b: null }, next: {} });
 });
 
-test("full refresh reads all pages even when the fake clock exceeds one hour", async () => {
-	server.groups = { g1: messagesOf("g1", 450) };
-	let clock = realNow();
-	Date.now = () => clock;
-	server.fails = () => {
-		clock += 25 * 60 * 1000;
-		return false;
-	};
-	const run = await sync({ state: {} }, { collectionMode: "full_refresh" });
-	assert.equal(new Set(run.ids).size, 450);
-	assert.deepEqual(
-		run.coverage && [run.coverage.considered, run.coverage.covered],
-		[450, 450],
-	);
+test("a full refresh that is stopped goes on, and still sends old messages that changed", async () => {
+	const all = messagesOf("g1", 450);
+	server.groups = { g1: all };
+	const first = await sync({ state: {} });
+	for (const at of [0, 449]) {
+		all[at] = { ...(all[at] as Message), favorited_by: ["user-9"] };
+	}
+	pagesTake(7);
+	let run = await sync(first, { collectionMode: "full_refresh" });
+	assert.deepEqual(run.ids, ["g1-1449"], "three pages, one changed message");
+	assert.equal(moreToRead(run).length, 1);
+	server.fails = () => false;
+	for (const mode of ["incremental", "full_refresh"] as const) {
+		assert.deepEqual(
+			(await sync(run, { collectionMode: mode })).ids,
+			["g1-1000"],
+			`the next ${mode} sync goes on with the rest`,
+		);
+	}
+	run = await sync(run);
+	assert.deepEqual((await sync(run)).ids, []);
+	const again = await sync(run, { collectionMode: "full_refresh" });
+	assert.equal(again.pages.length, 5, "a finished one begins at the newest again");
+});
+
+test("a message that arrives between two parts of a full refresh is read", async () => {
+	const all = messagesOf("g1", 450);
+	server.groups = { g1: all };
+	pagesTake(7);
+	const first = await sync({ state: {} }, { collectionMode: "full_refresh" });
+	all.push({ ...(all[0] as Message), id: "g1-2000", created_at: T0 + 9000 });
+	const second = await sync(first, { collectionMode: "full_refresh" });
+	assert.ok(second.ids.includes("g1-2000"));
 });
 
 test("failed file retries retain only the intended debt until its exact recovery receipt", async () => {

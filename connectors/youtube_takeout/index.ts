@@ -355,6 +355,10 @@ async function collectPlaylists(
 			continue;
 		}
 		const items = parseCsvTable(itemText);
+		if (!items.columns.has("video id")) {
+			unreadableFiles += 1;
+			continue;
+		}
 		if (itemsFact)
 			itemsFact.enumerated_count =
 				(itemsFact.enumerated_count ?? 0) + items.rows.length;
@@ -379,7 +383,7 @@ async function collectPlaylists(
 		await ctx.emit({
 			type: "SKIP_RESULT",
 			stream: PLAYLIST_ITEMS_STREAM,
-			reason: "source_unreadable",
+			reason: "records_unreadable",
 			message: `Could not read ${unreadableFiles} playlist item file(s). Readable files were imported; retry with a complete readable export.`,
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
@@ -592,7 +596,10 @@ async function collectWatchHistory(
 	});
 }
 
-export async function collectYoutubeTakeout(ctx: CollectContext, importDir: string): Promise<void> {
+export async function collectYoutubeTakeout(
+	ctx: CollectContext,
+	importDir: string,
+): Promise<void> {
 	const { root, sawZipOnly } = resolveExportRoot(importDir);
 	if (!root) {
 		const coverage = makeCoverageFacts(ctx);
@@ -663,7 +670,11 @@ if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "youtube-takeout",
 		validateRecord,
-		collect: (ctx) => collectYoutubeTakeout(ctx,
-			process.env.YOUTUBE_TAKEOUT_DIR || join(homedir(), ".pdpp", "imports", "youtube")),
+		collect: (ctx) =>
+			collectYoutubeTakeout(
+				ctx,
+				process.env.YOUTUBE_TAKEOUT_DIR ||
+					join(homedir(), ".pdpp", "imports", "youtube"),
+			),
 	});
 }

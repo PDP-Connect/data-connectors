@@ -208,15 +208,39 @@ function findInExports(importDir: string, ...path: string[]): string[] {
 	);
 }
 
-/**
- * The entries of every one of these files, or null when there is no file or
- * one is not a list.
- */
-async function readEntries<T>(paths: string[]): Promise<T[] | null> {
-	const lists = await Promise.all(paths.map(readJsonIf));
-	return lists.length > 0 && lists.every(Array.isArray)
-		? (lists.flat() as T[])
-		: null;
+/** Read every discovered file independently, retaining good siblings. */
+async function readEntries<T>(
+	paths: string[],
+): Promise<{ entries: T[] | null; unreadable: number }> {
+	const lists = await Promise.all(
+		paths.map(async (path) => {
+			try {
+				return await readJsonIf(path);
+			} catch (error) {
+				if (!(error instanceof ExportFileError) || paths.length === 1)
+					throw error;
+				return null;
+			}
+		}),
+	);
+	const readable = lists.filter(Array.isArray);
+	return {
+		entries: readable.length > 0 ? (readable.flat() as T[]) : null,
+		unreadable: paths.length - readable.length,
+	};
+}
+
+async function reportUnreadableHistory(
+	emit: CollectContext["emit"],
+	stream: string,
+	unreadable: number,
+): Promise<void> {
+	await emit({
+		type: "SKIP_RESULT",
+		stream,
+		reason: "history_files_unreadable",
+		message: `Google Takeout contained ${unreadable} unreadable history file(s). Retry with a complete export.`,
+	});
 }
 
 /**
@@ -256,9 +280,18 @@ async function collectLocationHistory(
 	const { emit, emitRecord } = ctx;
 	const stream = "location_history";
 	const files = findLocationFiles(importDir);
-	const lists = (await Promise.all(files.map(readJsonIf)))
-		.map((json) => (json as LocationFile | null)?.locations)
-		.filter((list) => list !== undefined);
+	const results = await Promise.all(
+		files.map(async (file) => {
+			try {
+				return ((await readJsonIf(file)) as LocationFile | null)?.locations;
+			} catch (error) {
+				if (files.length === 1) throw error;
+				return undefined;
+			}
+		}),
+	);
+	const lists = results.filter(Array.isArray);
+	const unreadableParts = results.length - lists.length;
 	if (files.length === 0 && findInExports(importDir, "Timeline").length > 0) {
 		// Google moved Timeline to the owner's phone: Maps keeps the data on
 		// the device, with only an optional encrypted backup on Google's
@@ -279,7 +312,7 @@ async function collectLocationHistory(
 		});
 		return;
 	}
-	if (lists.length === 0) {
+	if (files.length === 0) {
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -294,7 +327,7 @@ async function collectLocationHistory(
 		});
 		return;
 	}
-	if (!lists.every((list) => Array.isArray(list))) {
+	if (lists.length === 0) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream,
@@ -326,6 +359,16 @@ async function collectLocationHistory(
 			latest = ts;
 		}
 	}
+	if (unreadableParts > 0) {
+		// Readable files are useful, but one malformed discovered file leaves the source incomplete.
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "history_files_unreadable",
+			message: `Google Takeout contained ${unreadableParts} unreadable location file(s). The readable files were imported; export the others again and retry.`,
+		});
+		return;
+	}
 	await emitCoverageProgress(emit, {
 		items: locations.length - unreadable,
 		reason: "collected",
@@ -350,7 +393,7 @@ async function collectYoutubeWatchHistory(
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
 	const stream = "youtube_watch_history";
-	const json = await readEntries<WatchHistoryEntry>(
+	const { entries: json, unreadable } = await readEntries<WatchHistoryEntry>(
 		findInExports(
 			importDir,
 			"YouTube and YouTube Music",
@@ -359,6 +402,10 @@ async function collectYoutubeWatchHistory(
 		),
 	);
 	if (!json) {
+		if (unreadable > 0) {
+			await reportUnreadableHistory(emit, stream, unreadable);
+			return;
+		}
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -373,12 +420,13 @@ async function collectYoutubeWatchHistory(
 		});
 		return;
 	}
-	await emitCoverageProgress(emit, {
-		items: json.filter((e) => !isAdEntry(e)).length,
-		reason: "collected",
-		status: "collected",
-		stream,
-	});
+	if (unreadable === 0)
+		await emitCoverageProgress(emit, {
+			items: json.filter((e) => !isAdEntry(e)).length,
+			reason: "collected",
+			status: "collected",
+			stream,
+		});
 	const adsLeftOut = adsLeftOutMessage(json);
 	if (adsLeftOut) {
 		await emit({ type: "PROGRESS", stream, message: adsLeftOut });
@@ -400,6 +448,10 @@ async function collectYoutubeWatchHistory(
 			latest = record.watched_at;
 		}
 	}
+	if (unreadable > 0) {
+		await reportUnreadableHistory(emit, stream, unreadable);
+		return;
+	}
 	await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
 }
 
@@ -410,10 +462,14 @@ async function collectSearchHistory(
 ): Promise<void> {
 	const { emit, emitRecord } = ctx;
 	const stream = "search_history";
-	const json = await readEntries<SearchHistoryEntry>(
+	const { entries: json, unreadable } = await readEntries<SearchHistoryEntry>(
 		findInExports(importDir, "My Activity", "Search", "MyActivity.json"),
 	);
 	if (!json) {
+		if (unreadable > 0) {
+			await reportUnreadableHistory(emit, stream, unreadable);
+			return;
+		}
 		await emitCoverageProgress(emit, {
 			reason: "records_not_found",
 			status: "missing",
@@ -436,12 +492,13 @@ async function collectSearchHistory(
 		not_searches: notSearches,
 		searches: searches.length,
 	});
-	await emitCoverageProgress(emit, {
-		items: searches.length,
-		reason: "collected",
-		status: "collected",
-		stream,
-	});
+	if (unreadable === 0)
+		await emitCoverageProgress(emit, {
+			items: searches.length,
+			reason: "collected",
+			status: "collected",
+			stream,
+		});
 	if (notSearches > 0) {
 		await emit({
 			type: "PROGRESS",
@@ -465,6 +522,10 @@ async function collectSearchHistory(
 		if (!latest || record.timestamp > latest) {
 			latest = record.timestamp;
 		}
+	}
+	if (unreadable > 0) {
+		await reportUnreadableHistory(emit, stream, unreadable);
+		return;
 	}
 	await emit({ type: "STATE", stream, cursor: { last_timestamp: latest } });
 }

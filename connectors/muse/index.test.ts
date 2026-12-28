@@ -3516,12 +3516,20 @@ test("a capped library defers until a complete current walk can be verified", as
 	// Every file was readable: the library is only longer than one sync reads.
 	assert.equal(
 		first.of("SKIP_RESULT", "files")[0]?.m.message,
-		`Your Muse file library is longer than one sync reads. This sync read the first ${LIBRARY_LIMIT} files; the others are not copied.`,
+		`Your Muse file library is longer than one sync reads. This sync read ${LIBRARY_LIMIT} files; the next continues from an overlapping place.`,
 	);
-	assert.deepEqual(first.states("files")[0]?.resume, {
-		cursor: LIBRARY_LIMIT,
-		boundary_id: `notes/file-${LIBRARY_LIMIT - 1}.md`,
-	});
+	assert.equal(
+		(first.states("files")[0]?.resume as Json).cursor,
+		LIBRARY_LIMIT,
+	);
+	assert.equal(
+		(first.states("files")[0]?.resume as Json).boundary_id,
+		`notes/file-${LIBRARY_LIMIT - 1}.md`,
+	);
+	assert.equal(
+		((first.states("files")[0]?.resume as Json).anchors as unknown[]).length,
+		4,
+	);
 	all = [
 		{ ...template, name: "file-new.md", path: "notes/file-new.md" },
 		...all,
@@ -3541,6 +3549,97 @@ test("a capped library defers until a complete current walk can be verified", as
 	assert.equal(new Set(paths).size, LIBRARY_LIMIT + 3);
 	assert.ok(paths.includes("notes/file-new.md"));
 	assert.equal(second.states("files")[0]?.resume, undefined);
+});
+
+test("a stable library larger than three short syncs drains without claiming a complete inventory", async () => {
+	const template = (fixture("library-recents").entries as Json[])[0] ?? {};
+	const all = Array.from({ length: 3 * LIBRARY_LIMIT + 2 }, (_, i) => ({
+		...template,
+		name: `file-${i}.md`,
+		path: `notes/file-${i}.md`,
+	}));
+	const { gateway } = fakeGateway({
+		"fs.library": (p) => {
+			const offset = Number(p.offset);
+			const entries = all.slice(offset, offset + Number(p.limit));
+			return {
+				entries,
+				total: all.length,
+				has_more: offset + entries.length < all.length,
+			};
+		},
+	});
+	const paths = new Set<string>();
+	let state: Record<string, unknown> = {};
+	let ended = false;
+	for (let i = 0; i < 10; i++) {
+		const h = harness({ streams: ["files"], state });
+		await collectMuseWith(h.ctx, gateway, { library: 1 });
+		assert.deepEqual(h.failures, []);
+		for (const file of h.records("files")) paths.add(String(file.path));
+		assert.equal(h.of("DETAIL_COVERAGE", "files").length, 0);
+		const current = h.states("files")[0];
+		assert.ok(current);
+		if (!current.resume) {
+			ended = true;
+			break;
+		}
+		state = { files: current };
+	}
+	assert.equal(ended, true);
+	assert.equal(paths.size, all.length);
+});
+
+test("short Muse library passes eventually copy every remaining file after seeded recents mutations", async () => {
+	const template = (fixture("library-recents").entries as Json[])[0] ?? {};
+	for (let seed = 1; seed <= 200; seed++) {
+		let random = seed;
+		const next = () => {
+			random = (Math.imul(random, 1664525) + 1013904223) >>> 0;
+			return random;
+		};
+		let all = Array.from({ length: 3 * LIBRARY_LIMIT + 2 }, (_, i) => ({
+			...template,
+			name: `f-${i}.md`,
+			path: `notes/f-${i}.md`,
+		}));
+		let state: Record<string, unknown> = {},
+			seen = new Set<string>();
+		let pass = 0;
+		const { gateway } = fakeGateway({
+			"fs.library": (p) => {
+				if (pass < 5 && next() % 3 === 0 && all.length > 5)
+					all.splice(next() % all.length, 1);
+				const offset = Number(p.offset),
+					entries = all.slice(offset, offset + Number(p.limit));
+				return {
+					entries,
+					total: all.length,
+					has_more: offset + entries.length < all.length,
+				};
+			},
+		});
+		for (pass = 0; pass < 25; pass++) {
+			if (pass < 5) {
+				const id = 1000 + pass;
+				all.unshift({
+					...template,
+					name: `f-${id}.md`,
+					path: `notes/f-${id}.md`,
+				});
+				const [moved] = all.splice(next() % all.length, 1);
+				if (moved) all.unshift(moved);
+			}
+			const h = harness({ streams: ["files"], state });
+			await collectMuseWith(h.ctx, gateway, { library: 1 });
+			assert.deepEqual(h.failures, [], `seed ${seed} pass ${pass}`);
+			assert.equal(h.of("DETAIL_COVERAGE", "files").length, 0);
+			for (const r of h.records("files")) seen.add(String(r.path));
+			state = { files: h.states("files")[0] };
+		}
+		for (const row of all)
+			assert.ok(seen.has(row.path), `seed ${seed} missed ${row.path}`);
+	}
 });
 
 test("a saved file offset cannot hide a file shifted into the skipped middle", async () => {

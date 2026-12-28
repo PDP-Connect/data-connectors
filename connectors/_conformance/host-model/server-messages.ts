@@ -24,6 +24,9 @@ import {
 	validateStreamEvidenceMessage,
 } from "./data-connect/message-rules.ts";
 
+/** Kinds of data that a person switched off. A modelled sync asks for all. */
+const NOTHING_LEFT_OUT: ReadonlySet<string> = new Set();
+
 interface Declared {
 	name: string;
 	parent_streams?: string[] | null;
@@ -77,7 +80,7 @@ export class ServerMessages {
 					);
 				return;
 			case "STATE":
-				validateStateMessage(message, this.requested);
+				validateStateMessage(message, this.requested, NOTHING_LEFT_OUT);
 				return;
 			case "PROGRESS":
 				validateProgressMessage(message, this.requested);
@@ -98,6 +101,7 @@ export class ServerMessages {
 				validateDetailCoverageMessage(
 					message,
 					this.requested,
+					NOTHING_LEFT_OUT,
 					this.stateStreams,
 					this.parents,
 				);

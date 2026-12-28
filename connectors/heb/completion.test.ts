@@ -1195,3 +1195,20 @@ test("collect: an Incapsula block on a product page ends the run as heb_session_
 		["nutrition:session_repair_required"],
 	);
 });
+
+test("explicit full refresh replays unchanged canonical order rows while ordinary run stays quiet", async () => {
+	const restore=collapseTimers();
+	try {
+		const run=async(state:Record<string,unknown>={},collectionMode?:"incremental"|"full_refresh")=>{
+			const ctx=makeContext(["orders"],makeCollectPage({listHtml:singleItemOrdersList()}),{state,collectionMode:collectionMode??"incremental"});
+			await hebConnector.collect(ctx);
+			return ctx;
+		};
+		const first=await run();
+		assert.ok(first.emitted.length>0);
+		const state=Object.fromEntries(first.protocolMessages.flatMap(m=>m.type==="STATE"?[[m.stream,m.cursor]]:[]));
+		assert.ok(state.orders);
+		assert.deepEqual((await run(state)).emitted,[]);
+		assert.deepEqual((await run(state,"full_refresh")).emitted,first.emitted);
+	}finally{restore();}
+});

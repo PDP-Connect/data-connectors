@@ -442,6 +442,8 @@ interface WalkPlan {
 	fromQuery?: boolean;
 	/** Variables set only when the query declares them (the source's date filters). */
 	ifDeclared?: JsonRecord;
+	/** Date variables belonging to the saved cursor, not the new head. */
+	resumeIfDeclared?: JsonRecord;
 	maxPages: number;
 	/** Variables this stream always sets (for example the activity category). */
 	overrides: JsonRecord;
@@ -728,7 +730,9 @@ async function walkQueryPages(
 				viewerId: plan.viewerId,
 			}),
 			overrides: plan.overrides,
-			ifDeclared: plan.ifDeclared,
+			ifDeclared: state.continued
+				? (plan.resumeIfDeclared ?? plan.ifDeclared)
+				: plan.ifDeclared,
 			provided: operation.provided,
 			template: operation.template,
 		});
@@ -1251,7 +1255,10 @@ function placesIn(state: unknown): {
 }
 
 type PlacedStream = "comments" | "friends" | "groups" | "posts" | "reactions";
-type FoundPlace = Extract<SavedPlace, { next_cursor: string }>;
+type FoundPlace = Extract<SavedPlace, { next_cursor: string }> & {
+	/** An identical scope or an exclusive upper date that moved forward. */
+	resumeDates?: boolean;
+};
 
 interface ListRead {
 	/** The date variables of the query that was walked, if it had any. */
@@ -1277,13 +1284,35 @@ async function readPlacedList(
 	// The server hands over the place also for a full refresh, which reads
 	// everything again. The runs after it finish that reading.
 	const refresh = collectionMode === "full_refresh";
+	const oldUntil = under?.until;
+	const movedEnd =
+		!WITHOUT_DATES.has(stream) &&
+		under !== null &&
+		oldUntil != null &&
+		grant.asked.until !== null &&
+		oldUntil < grant.asked.until &&
+		covers(under, { ...grant.asked, until: oldUntil }) &&
+		covers({ ...grant.asked, until: oldUntil }, under);
 	const usable = grant.limited
-		? under && covers(under, grant.asked)
+		? under && (covers(under, grant.asked) || movedEnd)
 			? limited
 			: null
 		: whole;
 	const saved = refresh ? null : savedPlace(usable, stream, account, emittedAt);
-	const from = saved && "next_cursor" in saved ? saved : null;
+	const from: FoundPlace | null =
+		saved && "next_cursor" in saved ? saved : null;
+	// The padded query may have seen items at or after the old exclusive end
+	// without emitting them. They belong to the new head too.
+	if (from && under && grant.limited) {
+		from.resumeDates =
+			movedEnd || (covers(under, grant.asked) && covers(grant.asked, under));
+	}
+	if (from && movedEnd && oldUntil != null && from.newest_time !== undefined) {
+		from.newest_time = Math.min(
+			from.newest_time,
+			Math.ceil(oldUntil / 1000) - 1,
+		);
+	}
 	const first = await read(from);
 	const refused = first.walked.end === "refused";
 	if (refused) connectorDiagnostic(SOURCE, "saved_place_refused", { stream });
@@ -1451,6 +1480,7 @@ async function collectPosts(run: StreamRun): Promise<void> {
 	const walk = async (
 		dates: JsonRecord | null,
 		place: Place | null,
+		resumeDates?: JsonRecord,
 	): Promise<ListRead> => {
 		const stop = new GrantStop(
 			grant,
@@ -1481,12 +1511,17 @@ async function collectPosts(run: StreamRun): Promise<void> {
 			...(dates
 				? { fromQuery: true, ifDeclared: dates }
 				: { ifDeclared: { afterTime: null, beforeTime: null } }),
+			...(resumeDates ? { resumeIfDeclared: resumeDates } : {}),
 			maxPages: run.maxPages.posts ?? 600,
 			stopAfterPage: () => stop.done(),
 			skipsEdge: (edge) => stop.skips(edge),
 			onEdges: (edges, errored) => reader.read(edges, errored),
 		});
-		return { dates: dates ?? undefined, reader, walked };
+		return {
+			dates: (walked.continued ? (resumeDates ?? dates) : dates) ?? undefined,
+			reader,
+			walked,
+		};
 	};
 	const dates = timelineDateVariables(grant);
 	await readPlacedList(run, "posts", grant, sent, async (saved) => {
@@ -1496,7 +1531,8 @@ async function collectPosts(run: StreamRun): Promise<void> {
 			try {
 				const dated = await walk(
 					dates,
-					sameDates(saved?.dates, dates) ? saved : null,
+					sameDates(saved?.dates, dates) || saved?.resumeDates ? saved : null,
+					saved?.resumeDates ? saved.dates : undefined,
 				);
 				// No item under the source's date filter is not proof of an empty
 				// window: the filter may have been read differently.

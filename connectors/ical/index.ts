@@ -40,12 +40,18 @@ import type { CalendarSketch, IcalState, IcsEventOut, IcsSource } from "./types.
 // A browser saves a second "basic.ics" as "basic (1).ics".
 const COPY_NUMBER_RE = / ?\((\d+)\)$/;
 
+/** RFC 5545 §3.1: folding may split a multi-byte UTF-8 sequence; undo it before decoding. */
+function decodeIcs(bytes: Uint8Array): string {
+	const unfolded = Buffer.from(bytes).toString("latin1").replace(/\r?\n[ \t]/g, "");
+	return new TextDecoder().decode(Buffer.from(unfolded, "latin1"));
+}
+
 async function fetchIcs(url: string): Promise<string> {
 	const res = await fetch(subscriptionAddress(url));
 	if (!res.ok) {
 		throw new Error(`ics_fetch_${res.status}: ${url}`);
 	}
-	return res.text();
+	return decodeIcs(new Uint8Array(await res.arrayBuffer()));
 }
 
 interface SourceRead {
@@ -82,7 +88,7 @@ async function loadLocalSources(
 			sources.push({
 				modified: (await stat(path)).mtimeMs,
 				name: file.replace(ICS_EXT_RE, ""),
-				text: await readFile(path, "utf8"),
+				text: decodeIcs(await readFile(path)),
 			});
 		} catch {
 			incomplete = true;

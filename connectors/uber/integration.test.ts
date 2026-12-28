@@ -1682,12 +1682,13 @@ test("time-limited syncs reach the end of both profiles", async () => {
 	assert.deepEqual(copied, [["home-1"], ["home-2"], ["work-1"], ["work-2"]]);
 	assert.deepEqual(cursors, [
 		{ next_page_token: "1", streams: "trips", fresh_ids: ["home-1"] },
-		{ profile: "BUSINESS", streams: "trips" },
+		{ profile: "BUSINESS", streams: "trips", other_profile_done: true },
 		{
 			profile: "BUSINESS",
 			next_page_token: "1",
 			streams: "trips",
 			fresh_ids: ["work-1"],
+			other_profile_done: true,
 		},
 		// The business list is done; the next sync starts with the personal one.
 		{},
@@ -1973,7 +1974,9 @@ for (const [name, status] of [
 			next_page_token: "page-3",
 			streams: "both",
 			fresh_ids: ["a"],
-			...(status === 503 ? { page_failed: true } : {}),
+			...(status === 503
+				? { page_failed: true, other_profile_done: true }
+				: {}),
 		});
 		account.refuse.clear();
 		assert.deepEqual((await host.sync()).ids, ["trips:c", "receipts:c"]);

@@ -359,6 +359,7 @@ export function buildIndexRows(
  *  `emitEntity` defaults to `true` so legacy callers (and tests that pass no
  *  options) keep emitting the entity record + STATE unchanged. */
 export interface AccountsEmitOptions {
+	collectionMode?: BrowserCollectContext["collectionMode"];
 	emitEntity?: boolean;
 	emitStats?: boolean;
 	observedOn?: string;
@@ -388,6 +389,12 @@ export async function emitAccountsStream(
 	fingerprintCursor?: FingerprintCursor,
 	options: AccountsEmitOptions = {},
 ): Promise<void> {
+	if (fingerprintCursor && options.collectionMode === "full_refresh") {
+		fingerprintCursor = openFingerprintCursor({ fingerprints: fingerprintCursor.toState() }, {
+			excludeFromFingerprint: ["fetched_at"],
+			collectionMode: options.collectionMode,
+		});
+	}
 	const emitEntity = options.emitEntity ?? true;
 	const emitStats = options.emitStats ?? false;
 	const observedOn = options.observedOn ?? emittedAt.slice(0, 10);
@@ -499,6 +506,7 @@ async function maybeRunAccountsStreams(
 	state: Record<string, unknown>,
 	requested: RequestedScopes,
 	emittedAt: string,
+	collectionMode?: BrowserCollectContext["collectionMode"],
 ): Promise<void> {
 	const wantsAccounts = requested.has("accounts");
 	const wantsAccountStats = requested.has("account_stats");
@@ -519,6 +527,7 @@ async function maybeRunAccountsStreams(
 		{
 			emitEntity: wantsAccounts,
 			emitStats: wantsAccountStats,
+			collectionMode,
 		},
 	);
 }
@@ -4781,7 +4790,7 @@ export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 		streamState,
 	);
 
-	await maybeRunAccountsStreams(deps, accounts, state, requested, emittedAt);
+	await maybeRunAccountsStreams(deps, accounts, state, requested, emittedAt, ctx.collectionMode);
 
 	// Per-transaction fingerprint cursor (excludes the run-clock
 	// `fetched_at`). One cursor shared across BOTH transaction emit paths

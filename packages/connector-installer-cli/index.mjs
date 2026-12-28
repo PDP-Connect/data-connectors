@@ -91,6 +91,10 @@ function parseArgs(argv) {
     i += 1;
   }
 
+  if ((command === "install" || command === "verify") && options.lock && options.oci) {
+    throw new Error("Give either --lock or --oci, not both");
+  }
+
   return options;
 }
 

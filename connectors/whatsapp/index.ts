@@ -1117,12 +1117,16 @@ export function neverEmptying(cursor: FingerprintCursor): FingerprintCursor {
 function openWhatsAppCursors(
 	state: Record<string, unknown>,
 	isRecordSelected: CollectContext["isRecordSelected"],
+	collectionMode?: CollectContext["collectionMode"],
 ): WhatsAppCursors {
 	// The runtime withholds a record the grant leaves out. Pass it on without
 	// fingerprinting it, or a later sync that includes it would skip it as
 	// already sent.
 	const openCursor = (stream: keyof WhatsAppCursors): FingerprintCursor => {
-		const cursor = openFingerprintCursor(state[stream]);
+		const cursor = openFingerprintCursor(state[stream], {
+			// Attachments may be a poorer fallback when blob hydration fails.
+			collectionMode: stream === "attachments" ? undefined : collectionMode,
+		});
 		return {
 			...cursor,
 			shouldEmit: (record) =>
@@ -1770,7 +1774,7 @@ function namedOnChats(
 
 export async function collectWhatsApp(
 	importDir: string,
-	{ requested, state, emit, emitRecord, isRecordSelected, progress }: Pick<CollectContext, "requested" | "state" | "emit" | "emitRecord" | "isRecordSelected" | "progress">,
+	{ requested, state, emit, emitRecord, isRecordSelected, progress, collectionMode }: Pick<CollectContext, "requested" | "state" | "emit" | "emitRecord" | "isRecordSelected" | "progress" | "collectionMode">,
 ): Promise<void> {
 
 		// Per-record fingerprint cursors — one per stream — seeded from the prior
@@ -1780,7 +1784,7 @@ export async function collectWhatsApp(
 		// unbounded churn downstream. The cursor skips records whose content has
 		// not changed and carries unchanged fingerprints forward into the next
 		// STATE write so they are not re-emitted on the following run either.
-		const cursors = openWhatsAppCursors(state, isRecordSelected);
+		const cursors = openWhatsAppCursors(state, isRecordSelected, collectionMode);
 		const identityCursor = openChatIdentityCursor(state);
 		const skipStream = firstRequestedStream(requested);
 		// One gap per run, across every chat export, not one per attachment.

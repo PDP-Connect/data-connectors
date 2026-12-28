@@ -555,7 +555,7 @@ test("collectGroupMessages: cold start (no prior cursor) walks backward, clean p
 			considered: 3,
 			failed: false,
 			historyLeft: {},
-			stopHistoryAt: outcome.stopHistoryAt,
+			historyFailed: false,
 			unfinishedGroupCount: 0,
 			nextCursors: { "group-1": "m1", "group-2": "m3" },
 			// The `group()` fixture declares `messages_count: 10` but the stubbed
@@ -721,7 +721,7 @@ test("collectGroupMessages: genuine zero groups reports failed: false, considere
 				failed: false,
 				historyLeft: {},
 				nextCursors: {},
-				stopHistoryAt: outcome.stopHistoryAt,
+				historyFailed: false,
 				unfinishedGroupCount: 0,
 				shortfalls: [],
 				unanchoredGroupIds: [],

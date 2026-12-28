@@ -10,6 +10,7 @@ const position = {
 	next_page_token: "page-2",
 	streams: "trips",
 	fresh_ids: ["newest"],
+	page_ids: ["older"],
 };
 
 function tripIds(messages: EmittedMessage[]): unknown[] {
@@ -88,6 +89,10 @@ test("Uber commits a partial page's starting position and replays that page on t
 
 	const second = await run(false);
 	assert.deepEqual(second.result.priorState, { trips: position });
-	assert.deepEqual(tripIds(second.messages), ["older", "oldest"]);
+	assert.deepEqual(
+		tripIds(second.messages),
+		["oldest"],
+		"already copied rows of the saved page do not consume the next budget",
+	);
 	assert.deepEqual(second.result.flushedState, { trips: {} });
 });

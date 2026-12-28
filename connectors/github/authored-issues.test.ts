@@ -66,8 +66,13 @@ async function sync(
 			const page = Number(url.searchParams.get("page") ?? 1);
 			if (page === 1) asked.push(`${field}:${from}..${to}`);
 			const found = authored.filter((row) => {
-				const day = row[`${field as "created" | "updated"}_at`].slice(0, 10);
-				return day >= from && day <= to;
+				const timestamp = row[`${field as "created" | "updated"}_at`];
+				const first = from.length === 10 ? `${from}T00:00:00Z` : from;
+				const last = to.length === 10 ? `${to}T23:59:59Z` : to;
+				return (
+					Date.parse(timestamp) >= Date.parse(first) &&
+					Date.parse(timestamp) <= Date.parse(last)
+				);
 			});
 			const next = new URL(url);
 			next.searchParams.set("page", String(page + 1));
@@ -175,6 +180,35 @@ test("more than 1,000 issues are read by halves of the time, each one once", asy
 	assert.equal(run.sent.length, 2300);
 	assert.equal(new Set(run.sent.map((row) => row.id)).size, 2300);
 	assert.ok(run.asked.length < 20, `${String(run.asked.length)} questions`);
+});
+
+test("over a thousand issues in one day are all sent once", async (t) => {
+	const many = Array.from({ length: 1500 }, (_, n) =>
+		issue(n + 1, new Date(Date.UTC(2026, 0, 1, 0, 0, n * 55)).toISOString()),
+	);
+	const run = await sync(t, many);
+	assert.equal(run.sent.length, many.length);
+	assert.equal(new Set(run.sent.map((row) => row.id)).size, many.length);
+	assert.deepEqual(run.coverage, [1500, 1500]);
+	assert.ok(run.asked.some((question) => question.includes("T")));
+});
+
+test("a second above the search cap stays incomplete and is asked again", async (t) => {
+	const many = Array.from({ length: 1200 }, (_, n) =>
+		issue(n + 1, "2026-01-01T12:00:00Z"),
+	);
+	const run = await sync(t, many);
+	assert.equal(run.sent.length, 1000);
+	assert.deepEqual(run.coverage, [1200, 1000]);
+	assert.match(run.notes.at(-1) ?? "", /may be missing/);
+	assert.equal(
+		(run.state.issues as Record<string, unknown>).authored_updated_at,
+		undefined,
+	);
+	const next = await sync(t, many, run.state);
+	assert.match(next.asked[0] ?? "", /^created:2008-01-01/);
+	assert.equal(next.sent.length, 1000);
+	assert.deepEqual(next.coverage, [1200, 1000]);
 });
 
 test("an issue in the person's own repository keeps that repository's id", async (t) => {

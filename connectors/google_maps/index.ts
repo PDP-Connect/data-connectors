@@ -616,9 +616,18 @@ async function orderTimelineFiles(
 		}
 	}
 	const rank = new Map([...priorHashes].map((hash, index) => [hash, index]));
-	const allAgesKnown = ordered.every((entry) => entry.age !== undefined);
+	// A file that could not be read has no age. It must not change the order of the others.
+	const allAgesKnown = ordered.every(
+		(entry) => entry.hash === undefined || entry.age !== undefined,
+	);
 	ordered.sort((a, b) => {
-		if (allAgesKnown && a.age !== b.age) return a.age! > b.age! ? -1 : 1;
+		if (
+			allAgesKnown &&
+			a.age !== undefined &&
+			b.age !== undefined &&
+			a.age !== b.age
+		)
+			return a.age > b.age ? -1 : 1;
 		const aRank = a.hash === undefined ? Number.MAX_SAFE_INTEGER : rank.get(a.hash) ?? -1;
 		const bRank = b.hash === undefined ? Number.MAX_SAFE_INTEGER : rank.get(b.hash) ?? -1;
 		return aRank - bRank || (a.hash ?? a.file).localeCompare(b.hash ?? b.file);
