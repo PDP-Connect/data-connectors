@@ -93,6 +93,30 @@ for (const command of ["install", "verify"]) {
     });
   });
 
+  test(`${command} refuses a lock file and an OCI reference together`, async () => {
+    await withTempDir(async (dir) => {
+      const lockPath = writeLock(dir, { lockVersion: "2.0", connectors: [] });
+      const installRoot = join(dir, "install");
+      const result = await runCli([
+        command,
+        "--lock",
+        lockPath,
+        "--oci",
+        "registry.example.invalid/connectors/acme:1.0.0",
+        "--install-root",
+        installRoot,
+        "--layout",
+        "snapshot",
+      ]);
+
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, /--lock/);
+      assert.match(result.stderr, /--oci/);
+      assert.equal(result.stdout, "");
+      assert.equal(existsSync(installRoot), false);
+    });
+  });
+
   test(`${command} refuses an option it does not define`, async () => {
     await withTempDir(async (dir) => {
       const lockPath = writeLock(dir, { lockVersion: "2.0", connectors: [] });

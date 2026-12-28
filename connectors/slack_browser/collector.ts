@@ -64,6 +64,12 @@ import {
 	type FingerprintCursor,
 	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import {
+	keepsPlaceOfStoppedRun,
+	NO_RUN_LIMIT,
+} from "../../packages/polyfill-connectors/src/place-of-stopped-run.ts";
+import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import {
 	buildChannel,
 	buildMessageFamily,
@@ -185,6 +191,8 @@ export interface SlackBrowserCollectContext {
 	collectionMode?: "full_refresh" | "incremental";
 	/** Detail gaps the runtime had pending when the run started (its first page). */
 	detailGaps?: readonly DetailGapStartEntry[];
+	/** See `BaseCollectContext`: this host keeps no place beside a notice. */
+	dropsPlaceBesideNotice?: boolean;
 	emit: (msg: EmittedMessage) => Promise<void>;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	emittedAt: string;
@@ -200,6 +208,8 @@ export interface SlackBrowserCollectContext {
 
 export interface SlackBrowserServices {
 	api: SlackApiClient;
+	/** How long this run may start new reads; defaults to the shared 18 minutes. */
+	budget?: Pick<RunBudget, "shouldStop">;
 	/** Conversations read at once; defaults to DEFAULT_CONCURRENCY. */
 	concurrency?: number;
 	now: () => Date;
@@ -207,8 +217,21 @@ export interface SlackBrowserServices {
 	pageCaps?: { history?: number; thread?: number };
 }
 
+/**
+ * How long one run reads. A person starts the syncs of Slack in the browser. If
+ * they set no schedule, nothing starts the next part, so a run goes on much
+ * longer than the shared 18 minutes. The server ends a run after four hours and then saves
+ * no place; an hour is left for the sign-in and the work at the end.
+ */
+export const startSlackRunBudget = (now?: () => number): RunBudget =>
+	new RunBudget({ maxWallClockMs: 3 * 3_600_000, ...(now ? { now } : {}) });
+
 interface Run {
 	api: SlackApiClient;
+	/** Once it says stop, a read under way ends after its page and notes its place. */
+	budget: Pick<RunBudget, "shouldStop">;
+	/** One conversation is read however late it is, so every run gets further. */
+	conversationStarted: boolean;
 	concurrency: number;
 	ctx: SlackBrowserCollectContext;
 	cursors: Map<FingerprintedStream, FingerprintCursor>;
@@ -325,7 +348,7 @@ interface MessagesPlan {
 	 * after it was read; one this run does not read keeps the time it had.
 	 */
 	repliesCheckedByTeam: Record<string, number>;
-	/** The one time versions up to 0.1.30 stored for every workspace; null when the cursor has none. */
+	/** The one time versions up to 0.1.32 stored for every workspace; null when the cursor has none. */
 	repliesCheckedForAllSec: number | null;
 	/** The conversation cursors as stored, before any workspace of this run moved them. */
 	storedLastTs: Readonly<Record<string, string>>;
@@ -334,10 +357,38 @@ interface MessagesPlan {
 	 * and the owner's max backfill. 0 when neither limits it.
 	 */
 	resumeClampSec: number;
-	/** This run's start: the time each workspace it reads gets in the next cursor. */
+	/**
+	 * This run's start: the time each workspace it reads in full gets in the next
+	 * cursor. A run that goes on with an earlier one leaves the times as they are.
+	 */
 	runSec: number;
+	/**
+	 * This run goes on with one that had no time left: it reads only the
+	 * `unfinished` conversations, so the parts end once each was read. The next
+	 * run reads them all again.
+	 */
+	goesOn: boolean;
+	/** Whether this run is a full refresh, or goes on with one that ran out of time. */
+	fullRead: boolean;
+	/**
+	 * Conversations a run had no time for, wholly or in part, by
+	 * `<team>/<conversation>`.
+	 */
+	unfinished: Record<string, UnfinishedConversation>;
 	/** A stored cursor exists but does not cover this run's floor. */
 	widened: boolean;
+}
+
+interface UnfinishedConversation {
+	/** How many runs in a row did not open it; 0 when the last one read a part. */
+	missed: number;
+	/** The oldest reply time (Unix seconds) it owes a look for. */
+	replies_since: number;
+	/**
+	 * Threads search named that this pass has read to their end. Search names
+	 * them all again in the next part, which goes on with the others.
+	 */
+	threads_read?: string[] | undefined;
 }
 
 /** Where one conversation's read starts this run, and which replies it owes a look for. */
@@ -362,6 +413,10 @@ interface PendingGap {
 interface MessagesCoverage {
 	gaps: Set<string>;
 	hydrated: Set<string>;
+	/** How many conversations this run had no time to open. */
+	notStarted: number;
+	/** Conversations this run read in part when its time was up. */
+	paused: Set<string>;
 	required: Set<string>;
 }
 
@@ -390,6 +445,10 @@ const CONVERSATION_REFUSALS: ReadonlySet<string> = new Set([
 interface MessagesOutcome {
 	gaps: string[];
 	hydrated: string[];
+	/** Not opened: the run's time was up. */
+	notStarted: string[];
+	/** Read in part when the run's time was up, with the place noted. */
+	paused: string[];
 	/** Slack answered `ok: false` for the conversation: not part of what this session can read. */
 	refused: string[];
 }
@@ -409,6 +468,15 @@ function compareSlackTs(a: string, b: string): number {
 
 function continuationKey(team: SignedInTeam, conversationId: string): string {
 	return `${team.id}/${conversationId}`;
+}
+
+/** The keys of the conversations of this workspace that a run had no time for. */
+function unfinishedIn(
+	unfinished: Record<string, UnfinishedConversation>,
+	team: SignedInTeam,
+): string[] {
+	const ofTeam = continuationKey(team, "");
+	return Object.keys(unfinished).filter((key) => key.startsWith(ofTeam));
 }
 
 function parseAnswer<T>(schema: ZodType<T>, method: string, json: unknown): T {
@@ -666,7 +734,7 @@ function readMessagesCursor(raw: unknown): MessagesCursor | null {
  * that asks for more history than the cursor covers walks every
  * conversation down to the new floor.
  */
-function planMessages(run: Run): MessagesPlan {
+function planMessages(run: Run, teams: readonly SignedInTeam[]): MessagesPlan {
 	const nowSec = Math.floor(run.now().getTime() / 1000);
 	const lookbackFloor =
 		run.options.lookbackDays > 0
@@ -687,15 +755,18 @@ function planMessages(run: Run): MessagesPlan {
 		run.options.maxBackfillDays > 0
 			? nowSec - run.options.maxBackfillDays * 86_400
 			: 0;
-	const stored = run.fullRefresh
-		? null
-		: readMessagesCursor(run.ctx.state.messages);
+	const cursor = readMessagesCursor(run.ctx.state.messages);
+	// A full refresh that ran out of time goes on, whatever the mode of the next
+	// run. Beginning again each time would never finish a long history.
+	const fullRead = run.fullRefresh || cursor?.full_read === true;
+	const stored = run.fullRefresh && cursor?.full_read !== true ? null : cursor;
 	// A cursor whose floor already reaches past the owner's max-backfill
 	// window covers this run even when the floor asks for more: the owner
 	// window, not the stored floor, bounds how far back the catch-up goes.
 	const covers =
 		stored !== null && stored.floor_ts <= Math.max(floorSec, backfillFloor);
 	const widened = stored !== null && !covers;
+	const unfinished = covers ? { ...stored.unfinished } : {};
 	return {
 		grant: { sinceSec, untilSec },
 		backfillFloorSec: backfillFloor,
@@ -743,6 +814,9 @@ function planMessages(run: Run): MessagesPlan {
 		resumeClampSec: Math.max(sinceSec, backfillFloor),
 		// Replies are only proven looked for up to the grant's until.
 		runSec: untilSec === null ? nowSec : Math.min(nowSec, Math.floor(untilSec)),
+		fullRead,
+		goesOn: teams.some((team) => unfinishedIn(unfinished, team).length > 0),
+		unfinished,
 		widened,
 	};
 }
@@ -758,7 +832,7 @@ const isSharedConversation = (conversation: SlackConversationObject): boolean =>
  * when nothing of it was read before.
  *
  * A cursor without a time of its own for the workspace was written by a
- * version up to 0.1.30, or while the workspace was signed out. The time such a
+ * version up to 0.1.32, or while the workspace was signed out. The time such a
  * cursor may hold for all workspaces can come from a run that did not read
  * this one. What does prove a read is the newest message stored for the
  * workspace: the run that stored it was not over before that message. When the
@@ -1121,6 +1195,7 @@ async function emitThread(
 	const seenPages = new Set<string>();
 	const seenCursors = new Set<string>();
 	for (let pageNo = 0; pageNo < run.pageCaps.thread; pageNo += 1) {
+		if (pageNo > 0 && lastReplyTs !== null && run.budget.shouldStop()) break;
 		const params: Record<string, string> = {
 			channel: channelId,
 			ts: parentTs,
@@ -1200,9 +1275,9 @@ async function emitThread(
 			seenCursors,
 		);
 	}
-	// The page cap ran out with `has_more` still true: the thread was not read
-	// to its end. The caller records where, so a later run resumes after the
-	// last reply read, and reports the conversation as not fully read.
+	// The page cap or the time ran out with `has_more` still true: the thread was
+	// not read to its end. The caller records where, so a later run resumes after
+	// the last reply read, and reports the conversation as not fully read.
 	if (lastReplyTs === null) {
 		throw new SlackApiError(
 			"conversations.replies",
@@ -1249,19 +1324,20 @@ function historyParams(
 	return params;
 }
 
-/** What one history walk read and, when it stopped at the page cap, where. */
+/** What one history walk read and, when the page cap or the time stopped it, where. */
 interface HistoryWalk {
 	/** The newest ts read outside a threads-only pass. */
 	newestTs: string | null;
-	/** The oldest ts reached when the page cap ran out with history left; null when the window was read to its end. */
+	/** The oldest ts reached when the walk was stopped with history left; null when the window was read to its end. */
 	stoppedAt: string | null;
 }
 
 /**
  * One window of a conversation, newest page first. A walk of the conversation
- * itself that runs out of pages reports where it stopped (`stoppedAt`) so a
+ * itself that runs out of pages or time reports where it stopped (`stoppedAt`) so a
  * later run resumes there; a threads-only scan has no such memory and throws.
- * `threadCaps` collects threads read only as far as the thread page cap.
+ * The scan is at most a month long, so only its pages are counted, not the time.
+ * `threadCaps` collects threads that were not read to their end.
  */
 async function walkHistory(
 	run: Run,
@@ -1286,7 +1362,16 @@ async function walkHistory(
 	) {
 		return { newestTs: null, stoppedAt: null };
 	}
-	for (let pageNo = 0; pageNo < maxPages; pageNo += 1) {
+	let pageNo = 0;
+	for (; pageNo < maxPages; pageNo += 1) {
+		// Not before the first page: every walk that starts gets further.
+		if (
+			oldestReached !== null &&
+			!window.threadsOnly &&
+			run.budget.shouldStop()
+		) {
+			break;
+		}
 		const answer = parseAnswer(
 			historySchema,
 			"conversations.history",
@@ -1310,13 +1395,11 @@ async function walkHistory(
 			await emitMessage(run, team, conversation.id, message);
 			if (active && !fetchedThreads.has(message.ts)) {
 				fetchedThreads.add(message.ts);
-				const capped = await emitThread(
-					run,
-					team,
-					conversation.id,
-					message.ts,
-					false,
-				);
+				// One page can name hundreds of threads. Without time left, all of
+				// this one's replies are noted as owed.
+				const capped = run.budget.shouldStop()
+					? message.ts
+					: await emitThread(run, team, conversation.id, message.ts, false);
 				if (capped !== null) {
 					threadCaps.set(message.ts, [{ after: capped }]);
 				}
@@ -1347,10 +1430,10 @@ async function walkHistory(
 	}
 	if (refreshPages !== undefined) return { newestTs, stoppedAt: oldestReached };
 	await run.ctx.progress(
-		`${conversationLabel(conversation)}: stopped after ${run.pageCaps.history} pages with more history left; the next run continues from there`,
+		`${conversationLabel(conversation)}: stopped after ${pageNo} pages with more history left; the next run continues from there`,
 		{ stream: "messages" },
 	);
-	// The page cap ran out with `has_more` still true: the messages between
+	// The walk stopped with `has_more` still true: the messages between
 	// the last page read and the window floor were not read. A walk of the
 	// conversation hands back where it stopped, so the cursor stays put and
 	// the next run resumes below that message. A threads-only scan cannot
@@ -1431,6 +1514,26 @@ async function walkConversation(
 	// this conversation partial. Completing the covered suffix alone never
 	// settles the parts outside it.
 	const preservedThreadDebts: Record<string, ThreadContinuation[]> = {};
+	const searchThreads = threadsByChannel?.get(conversation.id);
+	const searchRead = new Set(plan.unfinished[key]?.threads_read ?? []);
+	const noteSearchRead = (): void => {
+		for (const parentTs of searchThreads ?? []) {
+			if (
+				fetchedThreads.has(parentTs) &&
+				!threadCaps.has(parentTs) &&
+				preservedThreadDebts[parentTs] === undefined
+			) {
+				searchRead.add(parentTs);
+			}
+		}
+		if (searchRead.size > 0) {
+			plan.unfinished[key] = {
+				missed: plan.unfinished[key]?.missed ?? 0,
+				replies_since: window.repliesSince,
+				threads_read: [...searchRead],
+			};
+		}
+	};
 	const untilSec = plan.grant.untilSec;
 	for (const [parentTs, debts] of Object.entries(owedThreads)) {
 		fetchedThreads.add(parentTs);
@@ -1476,15 +1579,17 @@ async function walkConversation(
 					: untilSec === null
 						? undefined
 						: String(untilSec);
-			const capped = await emitThread(
-				run,
-				team,
-				conversation.id,
-				parentTs,
-				false,
-				afterTs,
-				fetchLatest,
-			);
+			const capped = run.budget.shouldStop()
+				? afterTs
+				: await emitThread(
+						run,
+						team,
+						conversation.id,
+						parentTs,
+						false,
+						afterTs,
+						fetchLatest,
+					);
 			if (capped !== null) {
 				threadCaps.set(parentTs, [
 					...(threadCaps.get(parentTs) ?? []),
@@ -1547,6 +1652,7 @@ async function walkConversation(
 			...saved,
 		]);
 		saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
+		noteSearchRead();
 		throw new SlackApiError(
 			"conversations.history",
 			PAGE_CAP_REASON,
@@ -1645,6 +1751,7 @@ async function walkConversation(
 		);
 		saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
 		await refreshOverlap();
+		noteSearchRead();
 		throw new SlackApiError(
 			"conversations.history",
 			PAGE_CAP_REASON,
@@ -1668,12 +1775,22 @@ async function walkConversation(
 		}
 	}
 	let boundHit = false;
+	// Threads search named and there was no time for: the next run asks search
+	// again from the reply time noted for this conversation.
+	let threadsLeft = false;
 	if (threadsByChannel !== null) {
 		// Threads search saw a reply in: their parents may be far below the floor.
-		for (const parentTs of threadsByChannel.get(conversation.id) ?? []) {
-			if (fetchedThreads.has(parentTs)) {
+		// One of them is read however late it is, so every part gets further.
+		let started = false;
+		for (const parentTs of searchThreads ?? []) {
+			if (searchRead.has(parentTs) || fetchedThreads.has(parentTs)) {
 				continue;
 			}
+			if (started && run.budget.shouldStop()) {
+				threadsLeft = true;
+				break;
+			}
+			started = true;
 			fetchedThreads.add(parentTs);
 			const capped = await emitThread(
 				run,
@@ -1718,7 +1835,8 @@ async function walkConversation(
 	}
 	saveThreadCaps(plan, key, threadCaps, preservedThreadDebts);
 	await refreshOverlap();
-	if (threadCaps.size > 0) {
+	noteSearchRead();
+	if (threadCaps.size > 0 || threadsLeft) {
 		// The messages are read and the cursor moved; the long threads finish
 		// next run from where they stopped. Until then the conversation is partial.
 		throw new SlackApiError(
@@ -1877,6 +1995,56 @@ async function emitConversationGap(
 	});
 }
 
+/** Note a conversation this run had no time for, with the replies it owes a look for. */
+function leaveForNextRun(
+	plan: MessagesPlan,
+	team: SignedInTeam,
+	conversation: SlackConversationObject,
+	window: ConversationWindow,
+	opened: boolean,
+): void {
+	const key = continuationKey(team, conversation.id);
+	const read = plan.unfinished[key]?.threads_read;
+	plan.unfinished[key] = {
+		missed: opened ? 0 : (plan.unfinished[key]?.missed ?? 0) + 1,
+		replies_since: window.repliesSince,
+		...(read === undefined ? {} : { threads_read: read }),
+	};
+}
+
+/**
+ * The conversations this run reads, in order. A run that goes on with an earlier
+ * one reads only what that one left: those that waited longest first, then those
+ * it left in the middle. So a history longer than one run never keeps the same
+ * conversations waiting, and comes to an end.
+ */
+function toReadNow(
+	conversations: readonly SlackConversationObject[],
+	plan: MessagesPlan,
+	team: SignedInTeam,
+): SlackConversationObject[] {
+	const missed = ({ id }: SlackConversationObject): number =>
+		plan.unfinished[continuationKey(team, id)]?.missed ?? -1;
+	return conversations
+		.filter(({ id }) => !plan.goesOn || missed({ id }) >= 0)
+		.sort((a, b) => missed(b) - missed(a));
+}
+
+/** The workspaces, the one with the conversation that waited longest first. */
+function teamsInReadingOrder(
+	teams: readonly SignedInTeam[],
+	{ unfinished }: MessagesPlan,
+): SignedInTeam[] {
+	const missed = (team: SignedInTeam): number =>
+		Math.max(
+			-1,
+			...unfinishedIn(unfinished, team).map(
+				(key) => unfinished[key]?.missed ?? -1,
+			),
+		);
+	return [...teams].sort((a, b) => missed(b) - missed(a));
+}
+
 /** Read one conversation, filing the outcome; only faults that end the run escape. */
 async function readConversation(
 	run: Run,
@@ -1900,6 +2068,7 @@ async function readConversation(
 			window,
 			threadsByChannel,
 		);
+		delete plan.unfinished[continuationKey(team, conversation.id)];
 		if (!boundHit) {
 			outcome.hydrated.push(conversation.id);
 			return;
@@ -1919,6 +2088,13 @@ async function readConversation(
 		if (!(error instanceof SlackApiError) || isHostFault(error)) {
 			throw error;
 		}
+		if (error.reason === PAGE_CAP_REASON && run.budget.shouldStop()) {
+			// Not a fault: everything read is stored and its place is noted.
+			leaveForNextRun(plan, team, conversation, window, true);
+			outcome.paused.push(conversation.id);
+			return;
+		}
+		delete plan.unfinished[continuationKey(team, conversation.id)];
 		if (!error.retryable) {
 			// Slack will keep answering the same way; a gap would never close.
 			if (error.refusedBySlack && CONVERSATION_REFUSALS.has(error.reason)) {
@@ -2070,6 +2246,10 @@ async function settlePendingGaps(
 	}
 }
 
+function oldestOf(a?: number, b?: number): number | undefined {
+	return a === undefined || b === undefined ? (a ?? b) : Math.min(a, b);
+}
+
 /** The oldest reply time a conversation's pending gaps for this workspace still owe. */
 function pendingRepliesSince(
 	run: Run,
@@ -2098,9 +2278,17 @@ async function collectMessages(
 	// messages, already in the run's list, stay out.
 	const readFrom = run.messagesRead.length;
 	run.pendingGaps ??= await pendingDetailGaps(run.ctx);
+	// A conversation that is no longer listed would be waited for in vain.
+	const listed = new Set(conversations.map(({ id }) => id));
+	for (const key of unfinishedIn(plan.unfinished, team)) {
+		if (!listed.has(key.slice(continuationKey(team, "").length))) {
+			delete plan.unfinished[key];
+		}
+	}
+	const toRead = toReadNow(conversations, plan, team);
 	const windows = new Map<string, ConversationWindow>();
 	const repliesCheckedSec = repliesCheckedFor(plan, team, conversations);
-	for (const conversation of conversations) {
+	for (const conversation of toRead) {
 		windows.set(
 			conversation.id,
 			conversationWindow(
@@ -2108,7 +2296,10 @@ async function collectMessages(
 				team,
 				conversation.id,
 				repliesCheckedSec,
-				pendingRepliesSince(run, team, conversation.id),
+				oldestOf(
+					pendingRepliesSince(run, team, conversation.id),
+					plan.unfinished[continuationKey(team, conversation.id)]?.replies_since,
+				),
 			),
 		);
 	}
@@ -2132,15 +2323,17 @@ async function collectMessages(
 	const outcome: MessagesOutcome = {
 		gaps: [],
 		hydrated: [],
+		notStarted: [],
+		paused: [],
 		refused: [],
 	};
-	// Every conversation is read, from its own starting line: the floor for a
-	// first read, a week before its stored cursor for a later one. There is no
+	// While there is time, each of them is read from its own starting line:
+	// the floor for a first read, a week before its stored cursor for a later one.
+	// There is no
 	// quiet skip: the web client's counts move only when a message lands, so
 	// they cannot vouch for a reaction or an edit landing on the newest
 	// message they already report, and skipping on them would drop exactly
 	// those changes for good.
-	const toRead: SlackConversationObject[] = [...conversations];
 	await run.ctx.progress(
 		`Reading ${toRead.length} of ${conversations.length} conversations`,
 		{ stream: "messages" },
@@ -2150,6 +2343,12 @@ async function collectMessages(
 		if (window === undefined) {
 			return Promise.resolve();
 		}
+		if (run.conversationStarted && run.budget.shouldStop()) {
+			leaveForNextRun(plan, team, conversation, window, false);
+			outcome.notStarted.push(conversation.id);
+			return Promise.resolve();
+		}
+		run.conversationStarted = true;
 		return readConversation(
 			run,
 			team,
@@ -2160,9 +2359,11 @@ async function collectMessages(
 			outcome,
 		);
 	});
-	// Only now, with every conversation read or filed as a gap that carries the
-	// replies it still owes, does the workspace's time move.
-	plan.repliesCheckedByTeam[team.id] = plan.runSec;
+	// Only now, with every conversation read, or noted with the replies it still
+	// owes, does the workspace's time move. A run that goes on with an earlier one
+	// read only what that one left, so it keeps the time the first part gave.
+	const checkedSec = plan.goesOn ? repliesCheckedSec : plan.runSec;
+	if (checkedSec !== null) plan.repliesCheckedByTeam[team.id] = checkedSec;
 	// A conversation read to its end closes the gaps prior runs filed for it,
 	// and so does one that is refused or no longer listed: each pending gap
 	// resolves with its own id, so the runtime's ledger does not keep owing a
@@ -2170,11 +2371,11 @@ async function collectMessages(
 	await settlePendingGaps(
 		run,
 		team,
-		new Set(conversations.map((conversation) => conversation.id)),
+		listed,
 		outcome,
 	);
 	await run.ctx.progress(
-		`Messages: ${run.messagesEmitted} read from ${outcome.hydrated.length} conversations; ${outcome.refused.length} not readable, ${outcome.gaps.length} to retry next run`,
+		`Messages: ${run.messagesEmitted} read from ${outcome.hydrated.length} conversations; ${outcome.refused.length} not readable, ${outcome.gaps.length} to retry next run${outcome.paused.length + outcome.notStarted.length > 0 ? `; no time left for ${outcome.notStarted.length}, ${outcome.paused.length} read in part` : ""}`,
 		{ count: run.messagesEmitted, stream: "messages" },
 	);
 	// A conversation Slack refuses to this session (not_in_channel and the
@@ -2188,10 +2389,18 @@ async function collectMessages(
 	// shape every run), so it ends the run closed with source_unreadable instead
 	// of filing an eternally retried gap. The boundary is reported once for the
 	// whole run when it finishes, every workspace's keys together.
-	const refused = new Set(outcome.refused);
+	// A conversation there was no time for is not a required key either: the run
+	// says that more is to come, and the next one goes on with it.
+	const notRequired = new Set([
+		...outcome.refused,
+		...outcome.paused,
+		...outcome.notStarted,
+	]);
 	const coverage = run.messagesCoverage;
+	for (const id of outcome.paused) coverage.paused.add(id);
+	coverage.notStarted += outcome.notStarted.length;
 	for (const conversation of toRead) {
-		if (!refused.has(conversation.id)) {
+		if (!notRequired.has(conversation.id)) {
 			coverage.required.add(conversation.id);
 		}
 	}
@@ -2212,13 +2421,20 @@ async function collectMessages(
 	const idlessFiles = teamMessages.filter((id) => run.fileGaps.has(id)).length;
 	// Accumulated across teams: a later team that reads clean must not clear
 	// an earlier team's conversations left to retry.
-	run.filesIncomplete ||= outcome.gaps.length > 0;
+	run.filesIncomplete ||=
+		outcome.gaps.length + outcome.paused.length + outcome.notStarted.length > 0;
 	if (wants(run, "files") && (outcome.gaps.length > 0 || idlessFiles > 0)) {
 		await run.ctx.progress(
 			`Files: ${outcome.gaps.length} conversations to retry${run.filesIncomplete ? " (not checkpointed this run)" : ""}; ${idlessFiles} messages named a file Slack served with no id`,
 			{ stream: "files" },
 		);
 	}
+}
+
+/** Whether conversations are left only because this run's time was up. */
+function ranOutOfTime(run: Run): boolean {
+	const { notStarted, paused } = run.messagesCoverage;
+	return notStarted + paused.size > 0;
 }
 
 /**
@@ -2242,11 +2458,28 @@ async function emitRunCoverage(
 	}
 	// A conversation shared between two workspaces (Slack Connect) is one key:
 	// left to retry if either read left it, hydrated only if none did.
-	const { gaps, hydrated, required } = run.messagesCoverage;
+	const { gaps, hydrated, notStarted, required } = run.messagesCoverage;
 	const hydratedKeys = [...hydrated].filter((id) => !gaps.has(id));
+	const paused = [...run.messagesCoverage.paused].filter(
+		(id) => !required.has(id),
+	).length;
+	const considered = required.size + paused;
+	const stream = MESSAGE_FAMILY.find((name) => wants(run, name));
+	if ((stream === "messages" || stream === "files") && ranOutOfTime(run)) {
+		await run.ctx.emit(
+			moreToCome({
+				stream,
+				boundary: "conversations",
+				reason: "conversations_deferred",
+				message: `This sync had no time left for ${notStarted} of your conversations, and ${paused} are read in part; the next one goes on with them`,
+				positionSaved: true,
+				read: considered,
+			}),
+		);
+	}
 	await emitDetailCoverage(run.ctx, {
-		considered: required.size,
-		covered: hydratedKeys.length,
+		considered,
+		covered: hydratedKeys.length + paused,
 		gapKeys: [...gaps],
 		hydratedKeys,
 		requiredKeys: [...required],
@@ -2261,11 +2494,26 @@ async function emitRunCoverage(
 		if (!wants(run, stream)) {
 			continue;
 		}
+		const considered = run.messagesRead.length;
+		const covered =
+			considered - (stream === "reactions" ? run.reactionsShort.size : 0);
+		// Without its own notice a stream looks complete while messages are
+		// still to come. Only what was read in full counts as read.
+		if (ranOutOfTime(run)) {
+			await run.ctx.emit(
+				moreToCome({
+					stream,
+					boundary: "messages",
+					reason: "messages_deferred",
+					message: `The messages still to come bring their ${stream === "reactions" ? "reactions" : "attachments"} with them`,
+					positionSaved: true,
+					read: covered,
+				}),
+			);
+		}
 		await emitDetailCoverage(run.ctx, {
-			considered: run.messagesRead.length,
-			covered:
-				run.messagesRead.length -
-				(stream === "reactions" ? run.reactionsShort.size : 0),
+			considered,
+			covered,
 			hydratedKeys: run.messagesRead,
 			requiredKeys: run.messagesRead,
 			stateStream: "messages",
@@ -2505,6 +2753,10 @@ async function finish(
 				floor_ts: plan.nextFloorSec,
 				format: 1,
 				replies_checked_by_team: plan.repliesCheckedByTeam,
+				...(plan.fullRead && ranOutOfTime(run) ? { full_read: true } : {}),
+				...(Object.keys(plan.unfinished).length > 0
+					? { unfinished: plan.unfinished }
+					: {}),
 				...(Object.keys(plan.historyContinuations).length > 0
 					? {
 							history_continuations: Object.fromEntries(
@@ -2563,6 +2815,10 @@ export async function collectSlackBrowser(
 	const run: Run = {
 		grant: { sinceSec: 0, untilSec: null },
 		api: services.api,
+		budget: keepsPlaceOfStoppedRun(ctx)
+			? (services.budget ?? startSlackRunBudget())
+			: NO_RUN_LIMIT,
+		conversationStarted: false,
 		concurrency: services.concurrency ?? DEFAULT_CONCURRENCY,
 		ctx,
 		cursors: new Map(),
@@ -2571,6 +2827,8 @@ export async function collectSlackBrowser(
 		messagesCoverage: {
 			gaps: new Set(),
 			hydrated: new Set(),
+			notStarted: 0,
+			paused: new Set(),
 			required: new Set(),
 		},
 		pendingGaps: null,
@@ -2599,12 +2857,12 @@ export async function collectSlackBrowser(
 		}
 	}
 	const plan = MESSAGE_FAMILY.some((stream) => wants(run, stream))
-		? planMessages(run)
+		? planMessages(run, teams)
 		: null;
 	if (plan !== null) run.grant = plan.grant;
 	let abort: Abort | null = null;
 	try {
-		for (const team of teams) {
+		for (const team of plan === null ? teams : teamsInReadingOrder(teams, plan)) {
 			await collectTeam(run, team, plan);
 		}
 	} catch (error) {

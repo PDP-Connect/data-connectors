@@ -105,6 +105,7 @@ import {
 	type LocalCollectionCoverage,
 } from "../../packages/polyfill-connectors/src/local-collection-coverage.ts";
 import { LocalJsonlMalformedLineError } from "../../packages/polyfill-connectors/src/local-jsonl-cursor.ts";
+import { LocalJsonlFramer } from "../../packages/polyfill-connectors/src/local-jsonl-framing.ts";
 import {
 	buildLocalSourceInventory,
 	type KnownLocalStore,
@@ -425,22 +426,18 @@ export async function* iterJsonlLinesFromOffset(
 	},
 ): AsyncGenerator<RolloutLineYield> {
 	const stream = readRolloutChunks(path, startOffset);
-	let pending: Buffer = Buffer.alloc(0);
+	const framer = new LocalJsonlFramer();
 	// Byte offset (from file start) just past the last `\n` we have emitted.
 	let committed = startOffset;
 	for await (const chunk of stream) {
-		const buf = chunk as Buffer;
-		pending = pending.length === 0 ? buf : Buffer.concat([pending, buf]);
-		let nl = pending.indexOf(0x0a);
-		while (nl !== -1) {
-			const lineBuf = pending.subarray(0, nl);
+		for (const lineBuf of framer.push(chunk as Buffer)) {
 			const lineStart = committed;
-			committed += nl + 1; // bytes consumed up to and including the `\n`
+			committed += lineBuf.length; // the line with its `\n`
 			if (options) {
 				options.progress.lineNumber += 1;
 				options.progress.committedOffset = committed;
 			}
-			const line = lineBuf.toString("utf8");
+			const line = lineBuf.toString("utf8", 0, lineBuf.length - 1);
 			const trimmed = line.trim();
 			if (trimmed) {
 				let parsed: unknown;
@@ -475,13 +472,11 @@ export async function* iterJsonlLinesFromOffset(
 					};
 				}
 			}
-			pending = pending.subarray(nl + 1);
-			nl = pending.indexOf(0x0a);
 		}
 	}
 	// Retain the entire unterminated tail for the next append, with explicit
 	// coverage evidence. Even valid JSON is not committed until its newline.
-	if (pending.toString("utf8").trim() && options) {
+	if (options && framer.incomplete()?.toString("utf8").trim()) {
 		await options.onGap({
 			path,
 			line_number: options.progress.lineNumber + 1,
@@ -3882,7 +3877,7 @@ async function emitGatedInventoryStream(input: {
 			if (previous !== undefined) retained.set(id, previous);
 			continue;
 		}
-		if (cursor.shouldEmit(record)) {
+		if (cursor.shouldEmit(record) || input.collectionMode === "full_refresh") {
 			input.emitRecord(input.stream, record);
 			await waitForEmitDrain();
 		} else {
