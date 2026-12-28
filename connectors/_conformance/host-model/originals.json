@@ -1,6 +1,6 @@
 {
 	"repository": "https://github.com/PDP-Connect/data-connect",
-	"commit": "a48f4cd511508633b2b4c77584080eaa23371156",
+	"commit": "1976a7c28717a42d8bc972b09785efca82c230d3",
 	"originals": [
 		{
 			"host": "server",
@@ -76,54 +76,6 @@
 			"first": "      // A stream-scoped failure reported by SKIP_RESULT ends the run as a failed",
 			"last": "      }",
 			"sha256": "8875f4d996cd2bb65423f437a3e18b76b781a5a1aec7ca767b6dc96d562e55e9"
-		},
-		{
-			"host": "desktop",
-			"rule": "nothing of a failed sync is stored",
-			"file": "src-tauri/src/commands/pdpp_installed_connector.rs",
-			"first": "    let export = if result.status == PdppRunStatus::Succeeded {",
-			"last": "        .ok_or(\"PDPP collection state was not committed after a successful run\")?;",
-			"sha256": "1f3f117e2b2172b86fbd8293ecaf9f756764570dadf181a68659c9b87b808cd1"
-		},
-		{
-			"host": "desktop",
-			"rule": "a full refresh starts without a position",
-			"file": "src-tauri/src/commands/pdpp_installed_connector.rs",
-			"first": "fn persisted_start_state(",
-			"last": "}",
-			"sha256": "c5178165b6c5ef1542628eb12275eaf2285462d75b2ffcd136bd274c911d97a4"
-		},
-		{
-			"host": "desktop",
-			"rule": "which streams a full refresh replaces",
-			"file": "src-tauri/src/commands/pdpp_installed_connector.rs",
-			"first": "fn snapshot_reset_streams(",
-			"last": "}",
-			"sha256": "d9ebf9a80bdd9029963302d2611533c7319b88a0240c6559bba0d84c846170d7"
-		},
-		{
-			"host": "desktop",
-			"rule": "which positions are saved",
-			"file": "src-tauri/src/commands/pdpp_installed_connector.rs",
-			"first": "fn checkpoints_for_commit(",
-			"last": "}",
-			"sha256": "1b308704a9054588cdfa657b2f165da60f4b95f7ef5c5858bcd9e11dc0bc64a7"
-		},
-		{
-			"host": "desktop",
-			"rule": "how records, deletions and replacements are applied",
-			"file": "src-tauri/src/commands/pdpp_collection_state.rs",
-			"first": "pub fn stage_succeeded_run(",
-			"last": "}",
-			"sha256": "cd742680cfe98e640767a4c3269d9739ced124f357ca1f6919fb36d79068ffb2"
-		},
-		{
-			"host": "desktop",
-			"rule": "what a sync is started with",
-			"file": "src-tauri/src/commands/pdpp_connector.rs",
-			"first": "pub struct PdppStart {",
-			"last": "}",
-			"sha256": "b923d1aae67910fd24497f742a8760d44a903c3fd7f0ceb45ca41f633bf17863"
 		},
 		{
 			"host": "server",
@@ -241,7 +193,7 @@
 				}
 			],
 			"copy": "data-connect/message-rules.ts",
-			"sha256": "b60305a3d0293800c2a927d438c414b55a44d167e7c6fc47c965448a52a7c3ce"
+			"sha256": "9f5a5f98243c76de1140f0c94405ae6676512d6dca7a705a3cc7d599fa5406be"
 		},
 		{
 			"host": "server",

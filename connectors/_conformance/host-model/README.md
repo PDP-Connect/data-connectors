@@ -55,11 +55,13 @@ On the server, an entry that is missing without a `DETAIL_GAP` holds back the po
 
 ## When a host changes
 
-The phone's rule is this repository's own code and is imported. The other two live in [data-connect](https://github.com/PDP-Connect/data-connect): the server's commit decision, and the file it takes a name from, are copied unchanged into `data-connect/`, the rest is rewritten here from the lines named in `originals.json`. The Host rules workflow compares both with data-connect's `main` every day. When it fails, read the change, edit that host's function, then run:
+The phone's rule is this repository's own code and is imported. The server's lives in [data-connect](https://github.com/PDP-Connect/data-connect): its commit decision, and the file it takes a name from, are copied unchanged into `data-connect/`, the rest is rewritten here from the lines named in `originals.json`. The Host rules workflow compares it with data-connect's `main` every day. When it fails, read the change, edit that host's function, then run:
 
 ```sh
 node connectors/_conformance/host-model/check-originals.mjs <data-connect checkout> --accept
 ```
+
+Since 0.20.0 the desktop app syncs through the server only. Its former rules stay in `hosts.ts` for copies that were not updated, and are no longer compared: their code is gone from `main`. It was last read at `a48f4cd511`, in `src-tauri/src/commands/pdpp_installed_connector.rs`, `pdpp_collection_state.rs` and `pdpp_connector.rs`.
 
 `runtime-parity.test.ts` compares the runner with the real connector runtime.
 
@@ -70,7 +72,7 @@ node connectors/_conformance/host-model/check-originals.mjs <data-connect checko
 - A host refusing a record or a message, other than a `DETAIL_GAP`: scope, field and time-range checks are not modelled.
 - The server's full judgment of "complete". The model asks for the least the server needs.
 - The server waiting with a remembered gap, or giving up on it. The model hands every open gap to every sync.
-- Vana's desktop app, a fourth host with rules of its own. "Desktop app" here is DataConnect's.
+- Vana's desktop app, a fourth host with rules of its own. "Desktop app" here is DataConnect's before 0.20.0.
 - The local collector, which has a rule of its own (Codex, Claude Code, iMessage and others).
 - `ctx.itemNotRead`, until the connector runtime has it. The model passes on the runtime's own function.
 - Sign-in, real pages, timeouts, two syncs at once, and gaps a connector asks for page by page.
