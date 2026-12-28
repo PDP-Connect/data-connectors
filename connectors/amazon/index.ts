@@ -1821,6 +1821,20 @@ export function detailPageCutShort(
 	return [...proven].some((asin) => !shown.has(asin));
 }
 
+/**
+ * What `emitOrderAndItems` did with one order. `accepted` is the old
+ * answer: every requested record was taken (or already stored
+ * unchanged). `refused` is its own signal: a requested order or item
+ * record failed validation, so the run reports it
+ * (`shape_check_failed`) and the year must count the order like a row
+ * that could not be read. An order the person left out and a detail
+ * page cut short are not refused: neither sets it.
+ */
+export interface EmitOrderOutcome {
+	accepted: boolean;
+	refused: boolean;
+}
+
 /** Emit the order record + per-item records for a single list-page order.
  *
  * The invariants this enforces:
@@ -1838,7 +1852,8 @@ export async function emitOrderAndItems(
 	listOrder: ListPageOrder,
 	detail: OrderDetail | null,
 	orderDate: string,
-): Promise<boolean> {
+): Promise<EmitOrderOutcome> {
+	let refused = false;
 	let itemsAccepted =
 		typeof listOrder.orderId === "string" && listOrder.orderId.length > 0;
 	let itemsSettled = false;
@@ -1854,6 +1869,9 @@ export async function emitOrderAndItems(
 		);
 		if (deps.wantsOrders) {
 			const excluded = isLegitimatelyExcluded(deps, "orders", orderRecord);
+			if (!excluded && isRefusedRecord(deps, "orders", orderRecord)) {
+				refused = true;
+			}
 			if (!excluded) deps.ordersCoverage?.considered.push(listOrder.orderId);
 			const unchanged =
 				!excluded &&
@@ -1893,6 +1911,7 @@ export async function emitOrderAndItems(
 					allEmitted = false; // Do not cache a partial-scope bundle globally.
 					continue;
 				}
+				if (isRefusedRecord(deps, "order_items", record)) refused = true;
 				let emitted = false;
 				await deps.emitRecord("order_items", record, {
 					beforeEmit: async () => {
@@ -1958,7 +1977,7 @@ export async function emitOrderAndItems(
 				deps.enrichedOrders?.set(listOrder.orderId, listFingerprint);
 			}
 		}
-		return allEmitted;
+		return { accepted: allEmitted, refused };
 	} finally {
 		if (detail && deps.wantsItems && deps.orderItemsCoverage && itemsRequired) {
 			recordDetailOutcome(
@@ -1981,6 +2000,23 @@ function isLegitimatelyExcluded(
 		record.id.length > 0 &&
 		validateRecord(stream, record).ok &&
 		deps.isRecordSelected?.(stream, record) === false
+	);
+}
+
+/**
+ * Whether validation refuses this record. A record the person left out
+ * is not refused, even when it would also fail validation: the runtime
+ * sets it aside by selection before it ever validates, and reports no
+ * `shape_check_failed` for it.
+ */
+function isRefusedRecord(
+	deps: EmitDeps,
+	stream: string,
+	record: Parameters<BrowserCollectContext["emitRecord"]>[1],
+): boolean {
+	return (
+		!validateRecord(stream, record).ok &&
+		deps.isRecordSelected?.(stream, record) !== false
 	);
 }
 
@@ -2621,7 +2657,9 @@ export async function scrapeListPage(
  */
 /**
  * Returns `false` when the order row was dropped because its order date could
- * not be parsed (caller counts these for a per-year summary). Returns `true`
+ * not be parsed, or when validation refused its order or an item record
+ * (caller counts both for a per-year summary, so the year is tried again
+ * and never frozen). Returns `true`
  * when the order was processed. We never emit the raw order id here — only the
  * count crosses into operator-visible evidence.
  */
@@ -2883,8 +2921,8 @@ export async function processResolvedListOrder(
 		);
 	}
 	try {
-		await emitOrderAndItems(deps, listOrder, detail, orderDate);
-		return true;
+		const emitted = await emitOrderAndItems(deps, listOrder, detail, orderDate);
+		return !emitted.refused;
 	} finally {
 		if (!detail && deps.orderItemsCoverage) {
 			recordDetailOutcome(deps.orderItemsCoverage, listOrder.orderId, outcome);
@@ -3334,7 +3372,13 @@ async function runYearShortPages(
 	let undatedRows = 0;
 	for (const keptPage of kept) {
 		statedOrders = Math.max(statedOrders ?? 0, keptPage.stated_orders);
-		if (keptPage.short_syncs >= SHORT_LIST_PAGE_LIMIT) continue;
+		if (keptPage.short_syncs >= SHORT_LIST_PAGE_LIMIT) {
+			// Given up on for the orders it never showed. What it did show
+			// and could not be read (a refused record among it) still keeps
+			// the year open, as it does on a whole-page reading.
+			undatedRows += keptPage.undated_rows;
+			continue;
+		}
 		flags.walkPosition = {
 			year,
 			resume: {
@@ -3406,9 +3450,15 @@ async function runYearShortPages(
 				keptPage.start_index / START_INDEX_STEP + 1,
 				pace,
 			));
-		// Only what this page could not read before counts again: the rest
-		// was counted when the page was first kept.
-		undatedRows += Math.max(0, pageUndated - keptPage.undated_rows);
+		// While the page stays short, only what it could not read before
+		// counts again: the rest was counted when the page was first kept,
+		// and the missing orders keep the year open either way. A page
+		// that now answers in full decides the year here, so everything
+		// on it that could not be read counts in full — a record refused
+		// again must not freeze with the year.
+		undatedRows += listed.cutShort
+			? Math.max(0, pageUndated - keptPage.undated_rows)
+			: pageUndated;
 		if (
 			noteShortListPage(
 				deps,
