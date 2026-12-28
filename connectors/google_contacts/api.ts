@@ -447,6 +447,12 @@ export class GooglePeopleClient {
 				throw new PeopleSyncTokenExpiredError();
 			throw new PeopleApiError(response.status, text.slice(0, 500));
 		}
-		return text ? JSON.parse(text) : {};
+		if (!text) return {};
+		try {
+			return JSON.parse(text);
+		} catch {
+			// Typed, so the sync tries again. The answer may hold private text.
+			throw new PeopleApiError(response.status, "invalid JSON");
+		}
 	}
 }
