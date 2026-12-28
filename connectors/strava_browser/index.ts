@@ -202,6 +202,8 @@ interface ActivitiesState {
 	/** A read of the whole list still owed: every page before `page` was read
 	 * since `started_at`, when Strava counted `total` activities. */
 	list_walk?: { page: number; started_at: string; total: number };
+	/** By how many a read from page 1 last ended short of Strava's total. */
+	list_gap?: number;
 	/** The list row of each known activity, as last saved: a changed one is saved again. */
 	fingerprints?: Record<string, string>;
 	/** Earliest requested full-date represented by known_ids, when range-limited. */
@@ -996,6 +998,11 @@ export async function collectStravaBrowser(
 				: outcome,
 		);
 	};
+	/** The list ended before the pages read account for it: a page was missed. */
+	let endedShort = false;
+	let shortBy: number | undefined;
+	/** The same gap as the last read from the top: the total is the odd one. */
+	let gapKnown = false;
 	/** Reads on until `enough`, the end of the list or a page it cannot read. */
 	const readList = async (enough: () => boolean): Promise<void> => {
 		while (true) {
@@ -1022,6 +1029,15 @@ export async function collectStravaBrowser(
 			if (parsed.models.length === 0) {
 				reachedEnd = listPosition(0) >= advertisedTotal;
 				if (!reachedEnd) {
+					// Accepted, not complete: nothing unlisted counts as deleted. An
+					// app that replaces its list keeps the notice, so it only adds.
+					const gap = advertisedTotal - listPosition(0);
+					if (!(resumed || ctx.replacesLists) && gap === stored.list_gap) {
+						gapKnown = true;
+						return;
+					}
+					endedShort = true;
+					if (!resumed) shortBy = gap;
 					stopList({
 						reason: "collection_interrupted",
 						message:
@@ -1143,7 +1159,7 @@ export async function collectStravaBrowser(
 	const totalFits = (): boolean =>
 		advertisedTotal === (stored.list_total ?? 0) + newlyListed.length;
 	let walkOwed =
-		!(reachedEnd || listFailed) &&
+		!(reachedEnd || gapKnown || listFailed) &&
 		(interrupted !== null || walkDue || !totalFits());
 	// New activities push the others to later pages, so the saved page still
 	// follows the ones read. After any other change the walk starts again.
@@ -1325,10 +1341,13 @@ export async function collectStravaBrowser(
 	const listComplete = positionKnown && !walkOwed;
 	const knownIds = new Set(priorKnownIds);
 	for (const { record } of listed) knownIds.add(record.id);
-	const walkPage = Math.max(
-		interrupted ? pageNumber : pageNumber + 1,
-		resume?.page ?? 0,
-	);
+	// Which page was missed is not known, so the next walk starts from the top.
+	const walkPage = endedShort
+		? 1
+		: Math.max(
+				interrupted ? pageNumber : pageNumber + 1,
+				resume?.page ?? 0,
+			);
 	// Deleted in Strava since: its details will never come. A wrong answer can
 	// repeat within one sync, so owed details, also those that wait for a later
 	// retry, are dropped only when the sync before ended with this total too. A
@@ -1554,11 +1573,14 @@ export async function collectStravaBrowser(
 				: stored.list_total === undefined
 					? {}
 					: { list_total: stored.list_total + newlyListed.length }),
+		...(!reachedEnd && (shortBy ?? stored.list_gap) !== undefined
+			? { list_gap: shortBy ?? stored.list_gap }
+			: {}),
 		// While something is held, the next sync reads the whole list again: a
 		// read of page 1 alone cannot confirm that it is gone.
 		...(held.size > 0
 			? {}
-			: reachedEnd
+			: reachedEnd || gapKnown
 				? { list_walked_at: resumed && resume ? resume.started_at : startedAt }
 				: stored.list_walked_at
 					? { list_walked_at: stored.list_walked_at }

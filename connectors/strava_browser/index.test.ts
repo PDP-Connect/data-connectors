@@ -825,6 +825,66 @@ test("a walk of the whole list finds an edit far back, and starts again when an 
 	assert.deepEqual(await run(139), [1, 2, 3, 4, 5, 6, 7, 1]);
 });
 
+test("a page missed in a walk of the whole list is read by the next run", async () => {
+	const state = await settle(syntheticActivityPages(140));
+	const run = async (cursor: unknown, pages: Record<string, string>) => {
+		const log: number[] = [];
+		const h = harness(BOTH, { activities: cursor });
+		await withStrava(
+			(url, init) => {
+				log.push(Number(url.searchParams.get("page")));
+				return listFetcher(pages)(url, init);
+			},
+			() => collectStravaBrowser(h.ctx, FAST),
+		);
+		return { log, h };
+	};
+	const good = syntheticActivityPages(140);
+	const repeated = await run(daysLater(state, 31), {
+		...good,
+		"3": good["2"] as string,
+	});
+	assert.equal(repeated.h.skips().length > 0, true);
+	const next = await run(repeated.h.cursor(), good);
+	assert.ok(next.log.includes(3), `pages read: ${next.log.join(",")}`);
+});
+
+test("a total that is always one too high is accepted after a second read from the top", async () => {
+	const settled = (await settle(syntheticActivityPages(140))) as Record<
+		string,
+		unknown
+	>;
+	// One too many on every page, as when Strava counts an activity it never lists.
+	const pages = Object.fromEntries(
+		Object.entries(syntheticActivityPages(140)).map(([n, body]) => [
+			n,
+			JSON.stringify({ ...JSON.parse(body), total: 141 }),
+		]),
+	);
+	pages["8"] = '{"models":[],"page":8,"perPage":20,"total":141}';
+	const run = async (cursor: unknown) => {
+		const log: number[] = [];
+		const h = harness(BOTH, { activities: cursor });
+		await withStrava(
+			(url, init) => {
+				log.push(Number(url.searchParams.get("page")));
+				return listFetcher(pages)(url, init);
+			},
+			() => collectStravaBrowser(h.ctx, FAST),
+		);
+		return { log, h, cursor: h.cursor() as Record<string, unknown> };
+	};
+	const first = await run(daysLater(settled, 31));
+	assert.equal(first.h.skips().length, 1);
+	const second = await run(first.cursor);
+	assert.deepEqual(second.h.skips(), []);
+	assert.equal(second.cursor.list_walk, undefined);
+	const third = await run(second.cursor);
+	assert.deepEqual(third.log, [1]);
+	assert.deepEqual(third.h.skips(), []);
+	assert.equal((third.cursor.known_ids as string[]).length, 140);
+});
+
 test("an edit whose details fail three times is not lost, and never saved without its details or gear", async () => {
 	const state = await settle(syntheticActivityPages(60));
 	const pages = editedPages(60, (models) => {
