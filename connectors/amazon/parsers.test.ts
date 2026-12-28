@@ -1547,6 +1547,19 @@ function ufpoWithCells(quantity: string, weightCellText: string): string {
 		);
 }
 
+test("detail and UFPO counted quantities outside the supported range use the absent-quantity fallback", () => {
+	for (const shown of ["0", "1000", "999", "2"]) {
+		const expected = shown === "0" || shown === "1000" ? 1 : Number(shown);
+		assert.equal(
+			firstItem(regularDetailWithPrice("$3.00", shown)).quantity,
+			expected, `detail quantity ${shown}`,
+		);
+		assert.equal(
+			firstItem(ufpoWithCells(shown, "$3.00")).quantity,
+			expected, `UFPO quantity ${shown}`,
+		);
+	}
+});
 test("ufpo: the rate is the amount joined to its per-weight unit, not another amount in the cell", () => {
 	const item = firstItem(ufpoWithCells("1.5 kg", "Savings $1.00; $4.00/kg"));
 	assert.equal(item.weight_unit, "kg");

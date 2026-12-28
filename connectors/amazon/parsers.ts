@@ -817,8 +817,9 @@ function parseDetailItem(
 	);
 	const qtyOverlayText = textOf(qtyOverlayEl).trim();
 	const weighed = shownWeightUnit !== null;
-	const quantity =
+	const count =
 		!weighed && INT_RE.test(qtyOverlayText) ? Number(qtyOverlayText) : 1;
+	const quantity = count >= 1 && count <= 999 ? count : 1;
 	const prices = weighed
 		? pricesFromWeight(
 				null,
@@ -1060,8 +1061,9 @@ function parseUfpoDetailItem(
 		null;
 	const weighed =
 		weightUnit !== null || (shownQty !== null && !Number.isInteger(shownQty));
-	const quantity =
+	const count =
 		!weighed && INT_RE.test(quantityText) ? Number(quantityText) : 1;
+	const quantity = count >= 1 && count <= 999 ? count : 1;
 	const totalText = normText(cells.at(-1));
 	const line_total = totalText.match(ITEM_MONEY_RE)?.[1]?.trim() ?? null;
 	// An amount beside the weight is a rate only with a per-weight suffix.
