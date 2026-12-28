@@ -46,6 +46,17 @@ test("parseCSVFile preserves UTF-8 text split across file reads", async () => {
 	}
 });
 
+test("parseCSVFile labels a failed read as unreadable, not too large", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "netflix-unreadable-"));
+	try {
+		const parsed = await parseCSVFile(dir);
+		assert.match(parsed.error ?? "", /could not be read/);
+		assert.equal(parsed.rows.length, 0);
+	} finally {
+		await rm(dir, { recursive: true, force: true });
+	}
+});
+
 test("parseCSVLine handles basic comma-separated fields", () => {
 	const headers = [
 		"title",
