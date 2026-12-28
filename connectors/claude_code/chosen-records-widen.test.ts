@@ -29,7 +29,9 @@ const says = (n: number, m: number) =>
 
 async function withClaude(
 	run: (claude: {
-		add: (n: number, m: number) => Promise<void>;
+		/** The session a message is stored under. */
+		ownerOf: (id: string) => string | undefined;
+		add: (n: number, m: number, line?: string) => Promise<void>;
 		sync: (
 			chosen?: Record<string, string[]>,
 			streams?: string[],
@@ -40,13 +42,15 @@ async function withClaude(
 	const home = await mkdtemp(join(tmpdir(), "claude-chosen-"));
 	const folder = join(home, "projects", "-repo");
 	const state: Record<string, unknown> = {};
+	const owner = new Map<string, string>();
 	try {
 		await mkdir(folder, { recursive: true });
 		await writeFile(join(folder, `${session(1)}.jsonl`), says(1, 1));
 		await writeFile(join(folder, `${session(2)}.jsonl`), says(2, 1));
 		await run({
-			add: (n, m) =>
-				appendFile(join(folder, `${session(n)}.jsonl`), says(n, m)),
+			ownerOf: (id) => owner.get(id),
+			add: (n, m, line = says(n, m)) =>
+				appendFile(join(folder, `${session(n)}.jsonl`), line),
 			sync: async (chosen = {}, streams = ["sessions", "messages"], env) => {
 				const out = await runConnectorProtocolSubprocess({
 					cwd: join(import.meta.dirname, "../.."),
@@ -71,6 +75,8 @@ async function withClaude(
 				const sent: string[] = [];
 				for (const m of out.messages) {
 					if (m.type === "STATE") state[m.stream] = m.cursor;
+					if (m.type === "RECORD" && m.stream === "messages")
+						owner.set(String(m.data.id), String(m.data.session_id));
 					if (m.type === "RECORD")
 						sent.push(`${m.stream} ${String(m.data.id).slice(-2)}`);
 				}
@@ -105,10 +111,8 @@ test("a few chosen records between two syncs of everything hide nothing", async 
 		);
 		await add(1, 3);
 		assert.deepEqual(await sync(), [
-			"messages 11",
 			"messages 12",
 			"messages 13",
-			"messages 21",
 			"messages 22",
 			"sessions 01",
 			"sessions 02",
@@ -148,5 +152,19 @@ test("chosen sessions leave the others for the next sync of all", async () => {
 			"sessions 01",
 		]);
 		assert.deepEqual(await sync(), ["sessions 01", "sessions 02"]);
+	});
+});
+
+test("a message that two sessions hold stays where it was after chosen records", async () => {
+	await withClaude(async ({ add, ownerOf, sync }) => {
+		// Session 2 went on from session 1 and holds its first message too.
+		await add(2, 1, says(1, 1).replaceAll(session(1), session(2)));
+		await sync();
+		const before = ownerOf(message(1, 1));
+		assert.equal(before, session(2));
+		await add(1, 2);
+		await sync({ messages: ["none"] });
+		assert.deepEqual(await sync(), ["messages 12"]);
+		assert.equal(ownerOf(message(1, 1)), before);
 	});
 });

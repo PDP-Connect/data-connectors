@@ -113,6 +113,10 @@ export interface ClaudeChildFileCursorV1 extends LocalJsonlPhysicalCursorV1 {
 	 * attachments, and only attachments, from here. Absent: nothing is owed.
 	 */
 	attachments_owed_from_bytes?: number;
+	/** With `messages` in `unemitted_streams`: only the lines from here on are
+	 *  owed. The lines before were sent, and to send one again could move a
+	 *  message that stands in two files to the other conversation. */
+	messages_owed_from_bytes?: number;
 	jsonl_gaps?: ClaudeJsonlGap[];
 	current_session_id: string | null;
 	/**

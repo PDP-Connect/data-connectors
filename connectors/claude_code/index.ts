@@ -2012,6 +2012,7 @@ function readChildFileCursors(
 			const {
 				answer_cards: savedCards,
 				attachments_owed_from_bytes: owedFrom,
+				messages_owed_from_bytes: messagesFrom,
 				typed_messages_owed: typedOwed,
 				unemitted_streams: unemitted,
 				...physical
@@ -2038,6 +2039,10 @@ function readChildFileCursors(
 				current_session_id: cursor.current_session_id as string | null,
 				...(isOwedOffset(owedFrom, cursor.committed_offset_bytes)
 					? { attachments_owed_from_bytes: owedFrom }
+					: {}),
+				...(messagesDebt === "all" &&
+				isOwedOffset(messagesFrom, cursor.committed_offset_bytes)
+					? { messages_owed_from_bytes: messagesFrom }
 					: {}),
 				...(messagesDebt === "typed" ? { typed_messages_owed: true } : {}),
 				unemitted_streams: owed.filter(
@@ -3108,12 +3113,14 @@ async function replayCommittedPrefix(input: {
 	deps: LineEmitDeps;
 	/**
 	 * `typed` sends only the messages typed while Claude works; `cards`, only
-	 * the question cards with these ids before this byte.
+	 * the question cards with these ids before this byte; `fromByte`, only the
+	 * messages from there on.
 	 */
 	messages:
 		| "all"
 		| "typed"
 		| "none"
+		| { fromByte: number }
 		| { beforeByte: number; cards: ReadonlySet<string> };
 	source: ClaudeJsonlSource;
 	subagentSessionId: string | null;
@@ -3157,6 +3164,10 @@ async function replayCommittedPrefix(input: {
 			input.messages === "all" ||
 			(input.messages === "typed" && queuedUserMessage(obj) !== null) ||
 			(typeof input.messages === "object" &&
+				"fromByte" in input.messages &&
+				byteOffset >= input.messages.fromByte) ||
+			(typeof input.messages === "object" &&
+				"cards" in input.messages &&
 				byteOffset < input.messages.beforeByte &&
 				input.messages.cards.has(answerCardId(obj) ?? ""));
 		const deps = messages
@@ -3277,8 +3288,11 @@ export async function scanChildSource(input: {
 			? priorOwedFrom
 			: undefined;
 	const typedMessagesOwed = input.cursor?.typed_messages_owed === true;
+	const messagesOwedFrom = input.cursor?.messages_owed_from_bytes;
 	const replayMessages = lateStreams.includes("messages")
-		? "all"
+		? messagesOwedFrom === undefined
+			? "all"
+			: { fromByte: messagesOwedFrom }
 		: typedMessagesOwed && isWhole("messages")
 			? "typed"
 			: "none";
@@ -3365,9 +3379,19 @@ export async function scanChildSource(input: {
 		replayMessages === "all" || unemittedStreams.includes("messages")
 			? 0
 			: (priorCards?.owed_to_bytes ?? 0);
+	// The lines up to this run's start were sent, unless they owe something.
+	const messagesNowOwedFrom =
+		!unemittedStreams.includes("messages") || !input.cursor || rebuilt
+			? undefined
+			: input.cursor.unemitted_streams?.includes("messages")
+				? messagesOwedFrom
+				: typedMessagesOwed || (priorCards?.owed_to_bytes ?? 0) > 0
+					? undefined
+					: input.cursor.committed_offset_bytes;
 	const {
 		answer_cards: _cards,
 		attachments_owed_from_bytes: _settled,
+		messages_owed_from_bytes: _from,
 		typed_messages_owed: _typed,
 		unemitted_streams: _covered,
 		...physical
@@ -3387,6 +3411,9 @@ export async function scanChildSource(input: {
 			...(owedFrom === undefined
 				? {}
 				: { attachments_owed_from_bytes: owedFrom }),
+			...(messagesNowOwedFrom === undefined
+				? {}
+				: { messages_owed_from_bytes: messagesNowOwedFrom }),
 			...(typedStillOwed ? { typed_messages_owed: true } : {}),
 			unemitted_streams: unemittedStreams,
 		},
