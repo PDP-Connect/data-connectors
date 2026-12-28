@@ -441,3 +441,73 @@ test("Steam full refresh replays unchanged selected owned and recently played ga
 	await steamCollect({...full.ctx, state, collectionMode: "full_refresh"});
 	assert.deepEqual(full.emittedRecords, first.emittedRecords);
 });
+
+test("steam: one list that cannot be read does not stop the lists after it", async () => {
+	const originalFetch = globalThis.fetch;
+	const { ctx, messages } = makeContext(["owned_games", "steam_level"]);
+	globalThis.fetch = async (input) =>
+		jsonResponse(
+			String(input).includes("GetOwnedGames")
+				? { response: {} }
+				: { response: { player_level: 3, steamid: "76561198000000000" } },
+		);
+	try {
+		await steamCollect(ctx);
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+	assert.deepEqual(
+		messages.flatMap((message) =>
+			message.type === "SKIP_RESULT" ? [message.stream] : [],
+		),
+		["owned_games"],
+	);
+	assert.ok(
+		messages.some(
+			(message) => message.type === "STATE" && message.stream === "steam_level",
+		),
+	);
+});
+
+test("steam: a private list keeps its own reason and says what to do", async () => {
+	const originalFetch = globalThis.fetch;
+	const { ctx, messages } = makeContext(["owned_games", "steam_level"]);
+	globalThis.fetch = async (input) =>
+		String(input).includes("GetOwnedGames")
+			? new Response("", { status: 403 })
+			: jsonResponse({ response: { player_level: 3, steamid: "76561198000000000" } });
+	try {
+		await steamCollect(ctx);
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+	assert.deepEqual(
+		messages.flatMap((message) =>
+			message.type === "SKIP_RESULT"
+				? [[message.stream, message.reason, message.recovery_hint]]
+				: [],
+		),
+		[["owned_games", "steam_forbidden_auth_or_visibility", { action: "manual_action_required", retryable: false }]],
+	);
+});
+
+test("steam: an answer about another person ends the run", async () => {
+	const originalFetch = globalThis.fetch;
+	const { ctx, messages } = makeContext(["profile", "steam_level"]);
+	const asked: string[] = [];
+	globalThis.fetch = async (input) => {
+		asked.push(String(input));
+		return jsonResponse(
+			String(input).includes("GetPlayerSummaries")
+				? { response: { players: [{ steamid: "76561198000000009", personaname: "Invented" }] } }
+				: { response: { player_level: 3 } },
+		);
+	};
+	try {
+		await assert.rejects(steamCollect(ctx), /steam_profile_identity_not_found/);
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+	assert.equal(asked.length, 1, "nothing else is read");
+	assert.deepEqual(messages.filter((message) => message.type === "STATE"), []);
+});

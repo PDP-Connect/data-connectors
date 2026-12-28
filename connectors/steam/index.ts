@@ -1089,20 +1089,50 @@ export async function steamCollect({
 
 	await progress("Fetching Steam profile", { stream: "profile" });
 
-	if (requested.has("profile")) {
-		await collectProfile(deps, apiKey, steamid, newState);
+	// One list that fails does not cost the lists after it. A refused key fails
+	// them all, an answer about another person must not be mixed with more, and
+	// a run that read nothing fails with its first error.
+	let read = 0;
+	let failure: unknown;
+	const failed: Array<[stream: string, reason: string]> = [];
+	for (const [stream, collectStream] of [
+		["profile", collectProfile],
+		["owned_games", collectOwnedGames],
+		["recently_played_games", collectRecentlyPlayed],
+		["friends", collectFriends],
+		["steam_level", collectSteamLevel],
+	] as const) {
+		if (!requested.has(stream)) continue;
+		try {
+			await collectStream(deps, apiKey, steamid, newState);
+			read += 1;
+		} catch (error) {
+			if (/steam_auth_failed|steam_profile_identity_not_found/.test(String(error)))
+				throw error;
+			failure ??= error;
+			failed.push([
+				stream,
+				/steam_forbidden_auth_or_visibility|steam_response_malformed/.exec(
+					String(error),
+				)?.[0] ?? "steam_optional_resource_unavailable",
+			]);
+		}
 	}
-	if (requested.has("owned_games")) {
-		await collectOwnedGames(deps, apiKey, steamid, newState);
-	}
-	if (requested.has("recently_played_games")) {
-		await collectRecentlyPlayed(deps, apiKey, steamid, newState);
-	}
-	if (requested.has("friends")) {
-		await collectFriends(deps, apiKey, steamid, newState);
-	}
-	if (requested.has("steam_level")) {
-		await collectSteamLevel(deps, apiKey, steamid, newState);
+	if (read === 0 && failed.length > 0) throw failure;
+	for (const [stream, reason] of failed) {
+		// A refusal stays until the person changes something.
+		const refused = reason === "steam_forbidden_auth_or_visibility";
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason,
+			message: refused
+				? "Steam refused this request, so check the API key and that your game details are public."
+				: "Steam did not give this data, so it was not read. The next sync tries again.",
+			recovery_hint: refused
+				? { action: "manual_action_required", retryable: false }
+				: { action: "retry_by_runtime", retryable: true },
+		});
 	}
 }
 
