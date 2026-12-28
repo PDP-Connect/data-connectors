@@ -949,6 +949,8 @@ interface ViewOutcome {
 	replayCursor: string | null;
 	/** Pages read by replaying the saved bottom cursor. */
 	replayPages: number;
+	/** Pages in a row that held only posts this run had already seen. */
+	repeatedPages: number;
 	/** Replay was unavailable or rejected; the anchor walk took over. */
 	replayFallback: boolean;
 	/** X rejected the saved cursor itself, so it must not be saved again. */
@@ -1777,15 +1779,19 @@ async function takeTimelinePage(
 		count: plan.emitted.size,
 		message: `Reading your X ${view.label}: ${plan.emitted.size} saved so far`,
 	});
+	const repeated =
+		parsed.items.length > 0 && fresh === 0 && entry.replay !== true;
+	outcome.repeatedPages = repeated ? outcome.repeatedPages + 1 : 0;
 	if (outcome.end !== null) {
 		return;
 	}
 	if (
 		parsed.postResults === 0 ||
 		parsed.bottomCursor === null ||
-		(parsed.items.length > 0 && fresh === 0 && entry.replay !== true)
+		outcome.repeatedPages > 1
 	) {
-		// A page of cursors only, or of posts already seen: the list has ended.
+		// A page of cursors only, or two pages in a row of posts already seen:
+		// the list has ended. X can answer one page twice.
 		// A page of posts X withholds has nothing to read, but the list goes on.
 		// A replay page of already-seen posts still carries a deeper bottom
 		// cursor, so it is progress, not the end.
@@ -2162,6 +2168,7 @@ function emptyOutcome(view: ViewName | null = null): ViewOutcome {
 		sawKnown: false,
 		replayCursor: null,
 		replayPages: 0,
+		repeatedPages: 0,
 		replayFallback: false,
 		replayCursorRejected: false,
 		replayDisabled: false,

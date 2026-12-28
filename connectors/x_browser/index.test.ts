@@ -3663,3 +3663,21 @@ test("posts older than a requested range are read when the range is removed", as
 	);
 	assert.deepEqual([...new Set(collected)].sort(), [NEWEST, NEWER, OLD_POST].sort());
 });
+
+test("one page that repeats posts already read does not end the list", async () => {
+	const older = "1970000000000000001";
+	const { collected, runs } = await syncUntilComplete("posts", () => ({
+		...fixturePages(),
+		UserOriginalsTimeline: {
+			"": ownerRepliesPage([NEWEST, NEWER], { bottom: "synthetic-b1" }),
+			"synthetic-b1": ownerRepliesPage([NEWEST, NEWER], {
+				bottom: "synthetic-b2",
+			}),
+			"synthetic-b2": ownerRepliesPage([older], { bottom: "synthetic-b3" }),
+			"synthetic-b3": cursorsOnly(false),
+		},
+		UserRepliesTimeline: noReplies,
+	}));
+	assert.equal(runs, 1);
+	assert.ok(collected.includes(older), "the page below the repeat is read");
+});
