@@ -2999,6 +2999,12 @@ function isYearClosed(year: number, emittedAt: string): boolean {
 	return year < calendarYearOf(emittedAt) - 1;
 }
 
+/** Whether a year was last read to the end after its returns were in: the
+ *  orders of December are delivered, returned or refunded in January. */
+function readAfterReturns(year: number, saved: YearState): boolean {
+	return saved.last_scraped >= `${year + 1}-02-01`;
+}
+
 export async function applyYearCompletionState({
 	collectionMode,
 	emit,
@@ -3408,13 +3414,7 @@ async function runYearShortPages(
 	let undatedRows = 0;
 	for (const keptPage of kept) {
 		statedOrders = Math.max(statedOrders ?? 0, keptPage.stated_orders);
-		if (keptPage.short_syncs >= SHORT_LIST_PAGE_LIMIT) {
-			// Given up on for the orders it never showed. What it did show
-			// and could not be read (a refused record among it) still keeps
-			// the year open, as it does on a whole-page reading.
-			undatedRows += keptPage.undated_rows;
-			continue;
-		}
+		if (keptPage.short_syncs >= SHORT_LIST_PAGE_LIMIT) continue;
 		flags.walkPosition = {
 			year,
 			resume: {
@@ -3875,9 +3875,16 @@ export async function walkOrderYears(
 	// which `years.length === 0` does not cover.
 	let ordersSeen = 0;
 
-	// An earlier version also froze last year: such a mark counts for nothing.
-	const isFrozen = (year: number): boolean =>
-		isYearClosed(year, emittedAt) && yearsState[String(year)]?.frozen === true;
+	// An earlier version also froze last year: such a mark counts for nothing,
+	// also later, when it was set before the year's returns were in.
+	const isFrozen = (year: number): boolean => {
+		const saved = yearsState[String(year)];
+		return (
+			isYearClosed(year, emittedAt) &&
+			saved?.frozen === true &&
+			readAfterReturns(year, saved)
+		);
+	};
 	for (const year of years) {
 		if (isFrozen(year)) {
 			connectorDiagnostic("amazon", "year_skipped_frozen", { year });
@@ -4206,7 +4213,7 @@ export function planIncrementalYears(
 		const prior = yearsState[String(year)];
 		if (
 			prior?.last_scraped &&
-			prior.last_scraped >= `${year + 1}-02-01` &&
+			readAfterReturns(year, prior) &&
 			!mayHaveEndedEarly(prior)
 		) {
 			// Historical year with prior state: skip to prevent unbounded re-scrape.

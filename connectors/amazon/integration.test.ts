@@ -997,6 +997,42 @@ for (const frozen of [false, true]) {
 	});
 }
 
+test("a year an earlier version froze before its returns were in is read once more", async () => {
+	const { page, fetched } = makeOrderHistoryPage({
+		2026: 1,
+		2025: 1,
+		2024: 1,
+		2023: 1,
+	});
+	const read = {
+		frozen: false,
+		last_scraped: "2026-06-01T12:00:00.000Z",
+		order_count: 2,
+	};
+	const first = await runOrdersWalk(
+		page,
+		{
+			years: {
+				"2026": read,
+				"2025": read,
+				"2024": {
+					...read,
+					frozen: true,
+					last_scraped: "2025-01-10T12:00:00.000Z",
+				},
+				"2023": { ...read, frozen: true },
+			},
+		},
+		20,
+	);
+	assert.ok(first.orderIds.includes(orderIdFor(2024, 0, 1)));
+	assert.ok(!fetched.includes("2023@0"));
+	fetched.length = 0;
+	await runOrdersWalk(page, first.state ?? {}, 20);
+	assert.ok(fetched.includes("2025@0"));
+	assert.ok(!fetched.includes("2024@0"));
+});
+
 test("a walk cut short by the page budget resumes next run and reaches every older year", async () => {
 	// 2026 and 2025 together need more list pages than one run may open. Every
 	// run re-reads the current and previous year, so without saved progress
