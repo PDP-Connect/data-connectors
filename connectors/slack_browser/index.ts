@@ -209,7 +209,7 @@ export async function ensureSlackSession(
 			completeAssistance,
 			isProbeSuccessful: (ok) => ok === true,
 			message:
-				"Sign in to Slack in the secure browser, then continue. PDPP will verify the session before collecting.",
+				"Sign in to Slack in the secure browser, then continue. The sign-in is checked before anything is copied.",
 			page,
 			probe: () => probeSlackSession(page),
 			readinessProbe: probeSlackSession,

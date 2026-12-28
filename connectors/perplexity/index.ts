@@ -325,9 +325,9 @@ const SESSION_CHECK_RETRIES = 2;
 const SESSION_RETRY_DELAY_MS = 1500;
 const SIGN_IN_TIMEOUT_SECONDS = 30 * 60;
 const SIGN_IN_MESSAGE =
-	"Sign in to Perplexity in the secure browser, then continue. PDPP will verify the session before collecting.";
+	"Sign in to Perplexity in the secure browser, then continue. The sign-in is checked before anything is copied.";
 const CHALLENGE_MESSAGE =
-	"Perplexity is showing a human check. Complete it in the secure browser, then continue. PDPP will verify the session before collecting.";
+	"Perplexity is showing a human check. Complete it in the secure browser, then continue. The sign-in is checked before anything is copied.";
 
 const realDelay = (ms: number): Promise<void> =>
 	new Promise((resolve) => setTimeout(resolve, ms));

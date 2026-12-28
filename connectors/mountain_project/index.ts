@@ -145,13 +145,28 @@ type SessionState =
 	| { kind: "off_origin" }
 	| { kind: "unknown" };
 
+/**
+ * Run a page function where the site's own variables exist. Patchright runs
+ * `evaluate` in an isolated world by default: it shares the document, but
+ * `window.ap` is undefined there. Playwright ignores the extra arguments.
+ */
+function evaluateInMainWorld<R, A>(
+	page: Pick<Page, "evaluate">,
+	fn: (arg: A) => R | Promise<R>,
+	arg: A,
+): Promise<R> {
+	// Patchright's fourth `evaluate` argument is `isolatedContext`.
+	return Reflect.apply(page.evaluate, page, [fn, arg, undefined, false]);
+}
+
 /** Read `window.ap.config` from the current page without navigating. */
 export async function readSessionState(
 	page: PageHandle,
 ): Promise<SessionState> {
 	let shell: { origin: string; config: unknown } | null;
 	try {
-		shell = await page.evaluate(
+		shell = await evaluateInMainWorld(
+			page,
 			(args: { op: "session" }) => {
 				void args;
 				const ap = (globalThis as { ap?: { config?: unknown } }).ap;

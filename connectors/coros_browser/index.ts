@@ -126,6 +126,21 @@ export type PageFetch =
 	  };
 
 /**
+ * Run a page function where the app's own variables exist. Patchright runs
+ * `evaluate` in an isolated world by default: it shares the document and the
+ * cookies, but `window.__INITIAL_STATE__` is undefined there. Playwright
+ * ignores the extra arguments.
+ */
+function evaluateInMainWorld<R, A>(
+	page: Pick<Page, "evaluate">,
+	fn: (arg: A) => R | Promise<R>,
+	arg: A,
+): Promise<R> {
+	// Patchright's fourth `evaluate` argument is `isolatedContext`.
+	return Reflect.apply(page.evaluate, page, [fn, arg, undefined, false]);
+}
+
+/**
  * Reads an API path on the account's regional host, with the token from the app's cookie, read
  * and sent here and never returned. The function runs from its own source in the page, so it
  * declares no named function: tsx would wrap one in a `__name` helper that only exists here. The region comes from the app's region cookie, else from the
@@ -136,7 +151,8 @@ export async function pageFetch(
 	path: string,
 ): Promise<PageFetch> {
 	try {
-		const result = await page.evaluate(
+		const result = await evaluateInMainWorld(
+			page,
 			async ({ origin, path, tokenCookie, regionCookie, hosts }) => {
 				if (location.origin !== origin) {
 					return { kind: "wrong_origin", origin: location.origin };

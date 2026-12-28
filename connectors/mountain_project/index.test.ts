@@ -69,6 +69,8 @@ interface FakePage {
 	evaluate: (
 		fn: unknown,
 		args: { op: string; path?: string },
+		options?: unknown,
+		isolatedContext?: boolean,
 	) => Promise<unknown>;
 	goto: (url: string) => Promise<null>;
 	url: () => string;
@@ -92,13 +94,14 @@ function fakePage(options: {
 			origin = new URL(url).origin;
 			return null;
 		},
-		evaluate: async (_fn, args) => {
+		evaluate: async (_fn, args, _options, isolatedContext = true) => {
 			if (args.op === "origin") return origin;
 			if (args.op === "session") {
 				return {
 					origin,
+					// As in Patchright: the site's variables are only in the page's own world.
 					config:
-						origin === ORIGIN
+						origin === ORIGIN && !isolatedContext
 							? (options.config ?? { isLoggedIn: 1, userId: Number(USER_ID) })
 							: null,
 				};

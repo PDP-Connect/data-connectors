@@ -176,8 +176,17 @@ async function inPage<T>(globals: Globals, run: () => Promise<T>): Promise<T> {
  * does: outside this module, so a helper tsx adds here (`__name`) is not in scope.
  */
 const evaluatingPage = {
-	evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) =>
-		new Function("arg", `return (${String(fn)})(arg);`)(arg) as unknown,
+	evaluate: async (
+		fn: (arg: unknown) => unknown,
+		arg: unknown,
+		_options?: unknown,
+		isolatedContext = true,
+	) =>
+		// As in Patchright: the app's variables are only in the page's own world.
+		new Function(
+			"arg",
+			`${isolatedContext ? "const window = {};" : ""} return (${String(fn)})(arg);`,
+		)(arg) as unknown,
 } as unknown as CorosCollectContext["page"];
 
 test("pageFetch: the in-page function is self-contained, with no tsx __name helper", async () => {

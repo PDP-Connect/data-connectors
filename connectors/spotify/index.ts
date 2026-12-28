@@ -759,7 +759,7 @@ export async function ensureSpotifySession(
 		// asking the owner to sign in again.
 		if (session === "inconclusive") {
 			await progress(
-				"Spotify could not be checked just now. PDPP will try again.",
+				"Spotify could not be checked just now. The next sync tries again.",
 			);
 			throw new Error("spotify_session_check_inconclusive");
 		}
