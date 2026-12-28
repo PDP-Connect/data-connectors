@@ -4119,9 +4119,14 @@ const mayHaveEndedEarly = (year: YearState): boolean =>
  *   - Current year is always included (orders are ongoing).
  *   - Previous year is always included (returns / late-arriving shipments
  *     can post after year-end).
- *   - Any year ≥2 years ago that already has a `last_scraped` timestamp in
- *     prior state is skipped — it was captured on a previous run and
- *     re-scraping it on every incremental run is unbounded behaviour.
+ *   - Any year ≥2 years ago whose `last_scraped` is on or after
+ *     1 February of the year after it is skipped — a reading that late
+ *     saw the year's returns and refunds settle, and re-scraping it on
+ *     every incremental run is unbounded behaviour. A year last read
+ *     before that (its new reading may have stopped half way, keeping
+ *     the old `last_scraped`) is planned once more; a full reading
+ *     moves `last_scraped`, and a reading cut again leaves it where it
+ *     was, so the year is planned again.
  *   - Any year ≥2 years ago with NO prior `last_scraped` (newly discovered)
  *     is included so first-time discovery still works.
  *   - If there is no prior scraped state at all (first run), all years are
@@ -4155,15 +4160,20 @@ export function planIncrementalYears(
 			continue;
 		}
 		const prior = yearsState[String(year)];
-		if (prior?.last_scraped && !mayHaveEndedEarly(prior)) {
+		if (
+			prior?.last_scraped &&
+			prior.last_scraped >= `${year + 1}-02-01` &&
+			!mayHaveEndedEarly(prior)
+		) {
 			// Historical year with prior state: skip to prevent unbounded re-scrape.
 			skipped.push({
 				year,
 				reason: `prior state last_scraped=${prior.last_scraped}`,
 			});
 		} else {
-			// Newly discovered historical year (no prior state), or one that may
-			// have ended early: include once.
+			// Newly discovered historical year (no prior state), one that may
+			// have ended early, or one last read before 1 February of the
+			// year after it: include once.
 			planned.push(year);
 		}
 	}
