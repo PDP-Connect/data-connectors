@@ -104,7 +104,11 @@ async function runRealNotionConnector(
 		| "malformed_success"
 		| "verified_empty"
 		| "terminal_page_with_cursor"
-		| "first_visible",
+		| "first_visible"
+		| "cut_body"
+		| "web_page_body"
+		| "unauthorized_unreadable"
+		| "break_after_pages",
 	state: Record<string, unknown> = {},
 ) {
 	const harnessDir = await mkdtemp(join(tmpdir(), "pdpp-notion-protocol-"));
@@ -114,7 +118,17 @@ async function runRealNotionConnector(
 		wrapperPath,
 		`
 const mode = ${JSON.stringify(mode)};
+const unreadable = (status) => ({
+  status,
+  headers: new Headers(),
+  text: async () => { throw new Error("invented cut"); },
+});
 globalThis.fetch = async (input, init) => {
+  if (mode === "cut_body") return unreadable(200);
+  if (mode === "unauthorized_unreadable") return unreadable(401);
+  if (mode === "web_page_body") {
+    return new Response("<html>invented-proxy-marker</html>", { status: 200, headers: { "content-type": "text/html" } });
+  }
   if (String(input).includes("/blocks/")) {
     return new Response(JSON.stringify({ results: [], has_more: false, next_cursor: null }), { status: 200, headers: { "content-type": "application/json" } });
   }
@@ -136,6 +150,9 @@ globalThis.fetch = async (input, init) => {
   const body = JSON.parse(init?.body ?? "{}");
   const object = body.filter?.value;
   const isPage = object === "page";
+  if (mode === "break_after_pages" && object === "data_source") {
+    return unreadable(200);
+  }
   if (body.filter?.in_trash) {
     return new Response(JSON.stringify({ results: [], has_more: false, next_cursor: null }), { status: 200, headers: { "content-type": "application/json" } });
   }
@@ -356,6 +373,71 @@ test("real Notion connector protocol emits no coverage proof or STATE when provi
 	assert.equal(
 		done.error?.message,
 		"Notion did not respond, and the next sync will try again.",
+	);
+});
+
+test("real Notion connector: a cut-off or web-page answer is tried again", async () => {
+	for (const mode of ["cut_body", "web_page_body"] as const) {
+		const result = await runRealNotionConnector(mode);
+		assert.equal(result.code, 1, mode);
+		const done = lastDone(result.messages);
+		assert.equal(done.status, "failed", mode);
+		assert.equal(done.error?.retryable, true, mode);
+		assert.equal(done.error?.recovery_hint, "retry_by_runtime", mode);
+		assert.equal(
+			done.error?.message,
+			"Notion did not respond, and the next sync will try again.",
+			mode,
+		);
+		assert.equal(protocolMessagesFor(result.messages, "STATE").length, 0, mode);
+	}
+});
+
+test("real Notion connector: a break after the pages keeps their records and does not move the next position", async () => {
+	const result = await runRealNotionConnector("break_after_pages", {
+		databases: {
+			last_edited_time: "2026-01-01T00:00:00.000Z",
+			delivered_edits: {},
+		},
+	});
+	assert.equal(result.code, 1);
+	const emitted = result.messages.flatMap((m) =>
+		m.type === "RECORD" && m.stream === "pages" ? [m.data.id] : [],
+	);
+	assert.deepEqual(emitted, [
+		PAGE_ID,
+		"44444444-4444-4444-8444-444444444444",
+	]);
+	const stateStreams = protocolMessagesFor(result.messages, "STATE").flatMap(
+		(m) => (m.type === "STATE" ? [m.stream] : []),
+	);
+	assert.deepEqual(stateStreams, ["pages"]);
+	const done = lastDone(result.messages);
+	assert.equal(done.error?.retryable, true);
+	assert.equal(
+		done.error?.message,
+		"Notion did not respond, and the next sync will try again.",
+	);
+});
+
+test("real Notion connector: a refused token with an unreadable body still asks for a new token", async () => {
+	const result = await runRealNotionConnector("unauthorized_unreadable");
+	assert.equal(result.code, 1);
+	const done = lastDone(result.messages);
+	assert.equal(done.error?.retryable, false);
+	assert.equal(done.error?.recovery_hint, "refresh_credentials");
+	assert.equal(
+		done.error?.message,
+		"Notion did not accept the integration token, so add a new one.",
+	);
+});
+
+test("real Notion connector: a web-page answer is quoted nowhere", async () => {
+	const result = await runRealNotionConnector("web_page_body");
+	assert.equal(result.code, 1);
+	assert.ok(
+		!JSON.stringify(result.messages).includes("invented-proxy-marker"),
+		"no part of the web page reaches the run messages",
 	);
 });
 
