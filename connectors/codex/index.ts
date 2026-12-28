@@ -3797,7 +3797,15 @@ function emitStateCursors({
 			},
 		});
 	}
-	if (requested.has("messages") || requested.has("function_calls")) {
+	const transcripts = ["messages", "function_calls"].filter((s) =>
+		requested.has(s),
+	);
+	// A place says that everything before it was sent. A run of a few chosen
+	// records sent only those, so the place of the last whole run stays.
+	if (
+		transcripts.length > 0 &&
+		transcripts.every((s) => isWholeStreamRequested(requested, s))
+	) {
 		const cursorStream = requested.has("messages")
 			? "messages"
 			: "function_calls";

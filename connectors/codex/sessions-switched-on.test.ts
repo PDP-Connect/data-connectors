@@ -81,7 +81,7 @@ function codex() {
 	};
 	/** What the server keeps: the place of a stream that was asked for. */
 	const state: Record<string, unknown> = {};
-	const sync = async (streams: string[], mode?: string) => {
+	const sync = async (streams: string[], mode?: string, chosen?: string[]) => {
 		const child = spawn(
 			process.execPath,
 			[
@@ -109,7 +109,9 @@ function codex() {
 				run_id: "invented",
 				state,
 				collection_mode: mode,
-				scope: { streams: streams.map((name) => ({ name })) },
+				scope: {
+					streams: streams.map((name) => ({ name, resources: chosen })),
+				},
 			}) + "\n",
 		);
 		await new Promise((resolve) => child.on("close", resolve));
@@ -135,6 +137,7 @@ function codex() {
 		assert.equal(status, "succeeded");
 		const of = (stream: string) => rows.filter((r) => r.stream === stream);
 		return {
+			ids: rows.map((r) => String(r.data.id)),
 			messages: of("messages").length,
 			calls: of("function_calls").length,
 			/** Session id to its message and call counts. */
@@ -354,3 +357,28 @@ test("listed sessions: sent once, and all of them again on a full refresh", asyn
 		remove();
 	}
 });
+
+for (const streams of [
+	["messages"],
+	["function_calls"],
+	["sessions", "messages", "function_calls"],
+])
+	test(`a sync of a few chosen records in between hides nothing: ${streams.join(", ")}`, async () => {
+		const c = codex();
+		c.start(1);
+		const whole = codex();
+		whole.start(1);
+		const first = await c.sync(streams);
+		c.more(1, "two");
+		whole.more(1, "two");
+		const chosen = await c.sync(streams, undefined, first.ids.slice(-1));
+		c.more(1, "three");
+		whole.more(1, "three");
+		const last = await c.sync(streams);
+		const all = await whole.sync(streams);
+		assert.deepEqual(
+			[...new Set([...first.ids, ...chosen.ids, ...last.ids])].sort(),
+			all.ids.sort(),
+		);
+		assert.deepEqual(last.sessions, all.sessions);
+	});

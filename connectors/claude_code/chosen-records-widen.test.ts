@@ -1,0 +1,126 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * A sync of a few chosen records sends only those. Whatever it left out must
+ * still come with the next sync of everything.
+ */
+
+import assert from "node:assert/strict";
+import { appendFile, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+
+const session = (n: number) => `00000000-0000-4000-8000-00000000000${n}`;
+const message = (n: number, m: number) => `${session(n).slice(0, 34)}${n}${m}`;
+const says = (n: number, m: number) =>
+	`${JSON.stringify({
+		type: "user",
+		uuid: message(n, m),
+		parentUuid: null,
+		sessionId: session(n),
+		isSidechain: false,
+		cwd: "/repo",
+		timestamp: `2026-12-0${m}T10:00:00.000Z`,
+		message: { role: "user", content: `invented ${n}.${m}` },
+	})}\n`;
+
+async function withClaude(
+	run: (claude: {
+		add: (n: number, m: number) => Promise<void>;
+		sync: (
+			chosen?: Record<string, string[]>,
+			streams?: string[],
+			env?: Record<string, string>,
+		) => Promise<string[]>;
+	}) => Promise<void>,
+): Promise<void> {
+	const home = await mkdtemp(join(tmpdir(), "claude-chosen-"));
+	const folder = join(home, "projects", "-repo");
+	const state: Record<string, unknown> = {};
+	try {
+		await mkdir(folder, { recursive: true });
+		await writeFile(join(folder, `${session(1)}.jsonl`), says(1, 1));
+		await writeFile(join(folder, `${session(2)}.jsonl`), says(2, 1));
+		await run({
+			add: (n, m) =>
+				appendFile(join(folder, `${session(n)}.jsonl`), says(n, m)),
+			sync: async (chosen = {}, streams = ["sessions", "messages"], env) => {
+				const out = await runConnectorProtocolSubprocess({
+					cwd: join(import.meta.dirname, "../.."),
+					entrypoint: "connectors/claude_code/index.ts",
+					env: {
+						CLAUDE_CODE_HOME: home,
+						CLAUDE_CODE_PROJECTS_DIR: join(home, "projects"),
+						...env,
+					},
+					start: {
+						type: "START",
+						scope: {
+							streams: streams.map((name) => ({
+								name,
+								...(chosen[name] ? { resources: chosen[name] } : {}),
+							})),
+						},
+						state: { ...state },
+					},
+				});
+				assert.equal(out.code, 0);
+				const sent: string[] = [];
+				for (const m of out.messages) {
+					if (m.type === "STATE") state[m.stream] = m.cursor;
+					if (m.type === "RECORD")
+						sent.push(`${m.stream} ${String(m.data.id).slice(-2)}`);
+				}
+				return sent.sort();
+			},
+		});
+	} finally {
+		await rm(home, { recursive: true, force: true });
+	}
+}
+
+test("a few chosen messages first, then everything", async () => {
+	await withClaude(async ({ sync }) => {
+		assert.deepEqual(await sync({ messages: [message(1, 1)] }), [
+			"messages 11",
+			"sessions 01",
+			"sessions 02",
+		]);
+		assert.deepEqual(await sync(), ["messages 11", "messages 21"]);
+		assert.deepEqual(await sync(), []);
+	});
+});
+
+test("a few chosen records between two syncs of everything hide nothing", async () => {
+	await withClaude(async ({ add, sync }) => {
+		await sync();
+		await add(1, 2);
+		await add(2, 2);
+		assert.deepEqual(
+			await sync({ sessions: [session(1)], messages: [message(1, 2)] }),
+			["messages 12", "sessions 01"],
+		);
+		await add(1, 3);
+		assert.deepEqual(await sync(), [
+			"messages 12",
+			"messages 13",
+			"messages 22",
+			"sessions 01",
+			"sessions 02",
+		]);
+	});
+});
+
+test("a chosen message is found however much is read before it", async () => {
+	await withClaude(async ({ sync }) => {
+		assert.deepEqual(
+			await sync({ messages: [message(2, 1)] }, ["messages"], {
+				PDPP_CLAUDE_CODE_RUN_LIMIT_BYTES: "1",
+			}),
+			["messages 21"],
+		);
+	});
+});

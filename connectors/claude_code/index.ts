@@ -4383,6 +4383,17 @@ if (isMainModule(import.meta.url)) {
 						sources,
 						(path) => priorSessionCursors[path] ?? priorChildCursors[path],
 					);
+					// A place says that everything before it was sent. A sync of a few
+					// chosen records sends only those, so it saves no place, and
+					// has none to lose by reading on.
+					const isChosen = (streams: string[]) =>
+						streams.some((name) => requested.get(name)?.resources?.length);
+					const chosenSessions = isChosen(["sessions"]);
+					const chosenMessages = isChosen(["messages", "attachments"]);
+					const limitBytes =
+						chosenSessions || chosenMessages
+							? Number.POSITIVE_INFINITY
+							: RUN_LIMIT_BYTES;
 					let sessionsDeferred = false;
 					// New files whose session is not summarised in this run: their
 					// records wait too, so that a session comes before its messages.
@@ -4426,7 +4437,7 @@ if (isMainModule(import.meta.url)) {
 							limitBytes:
 								sessionLegacyJsonlMtimes.size > 0
 									? Number.POSITIVE_INFINITY
-									: RUN_LIMIT_BYTES,
+									: limitBytes,
 							sizes: fileSizes,
 							sourceGaps: sessionSourceGaps,
 							sources,
@@ -4570,7 +4581,7 @@ if (isMainModule(import.meta.url)) {
 								}
 							}
 						}
-						if (stagedSessionCursor) {
+						if (stagedSessionCursor && !chosenSessions) {
 							// Files of tool results are sent with the messages, and only
 							// that position says which of them are done.
 							stagedSessionCursor.file_mtimes = timesWithoutPosition(
@@ -4617,7 +4628,7 @@ if (isMainModule(import.meta.url)) {
 							const atLimit =
 								messageLegacyJsonlMtimes.size === 0 &&
 								unread > 0 &&
-								(gained >= RUN_LIMIT_BYTES ||
+								(gained >= limitBytes ||
 									(gained > 0 && recordsSent >= RUN_LIMIT_RECORDS));
 							if (
 								childrenDeferred ||
@@ -4748,7 +4759,10 @@ if (isMainModule(import.meta.url)) {
 						sources,
 						telemetry,
 					});
-					if (requested.has("messages") || requested.has("attachments")) {
+					if (
+						(requested.has("messages") || requested.has("attachments")) &&
+						!chosenMessages
+					) {
 						const cursor = {
 							file_cursors: nextChildCursors,
 							read_since: childReadSince,
