@@ -13,7 +13,11 @@
 import { existsSync, statSync } from "node:fs";
 import path from "node:path";
 import { type BackupMark, messageKey } from "./backup-mark.ts";
-import { backupFingerprint, openBackup } from "./backup-open.ts";
+import {
+	backupFingerprint,
+	openBackup,
+	removeLeftovers,
+} from "./backup-open.ts";
 import {
 	type BackupChat,
 	type BackupMessage,
@@ -30,6 +34,8 @@ export interface LeftOut {
 	doubtful: number;
 }
 
+/** The chat in which WhatsApp itself writes to everybody. */
+const WHATSAPP_ITSELF = "0@c.us";
 const FILE_NAME = "msgstore.db.crypt15";
 
 /** The backup in the folder a person gave: beside its Media folder, or in Databases. */
@@ -50,7 +56,6 @@ export class BackupImport {
 	private readonly found: readonly BackupChat[];
 	private readonly remove: () => Promise<void>;
 	private entries: BackupChat[] = [];
-	private sharesChat = false;
 	private inBrowser: ReadonlyMap<string, ReadonlySet<string>> = new Map();
 	private readonly keysOfPeople = new Set<string>();
 
@@ -75,6 +80,7 @@ export class BackupImport {
 		done: BackupMark | null,
 		groups = true,
 	): Promise<BackupImport | null> {
+		await removeLeftovers();
 		const fingerprint = await backupFingerprint(file);
 		if (fingerprint === done?.fingerprint && (done.groups || !groups))
 			return null;
@@ -110,47 +116,51 @@ export class BackupImport {
 					}
 				: chat,
 		);
-		this.sharesChat = this.entries.some(({ chat }) => inBrowser.has(chat.id));
 		this.measure();
 	}
 
 	/**
 	 * After the browser was read, with the message keys of each of its chats. A
 	 * person whose two ids the backup cannot connect is found by a message both
-	 * sides hold. False when nothing at all is shared: another account's backup.
+	 * sides hold. False when the backup is not proven to be this account's: no
+	 * message the owner sent, or got in a chat with one person, is in both. A
+	 * common group proves nothing, for its messages are the same for everybody.
 	 */
 	joinBrowser(inBrowser: ReadonlyMap<string, ReadonlySet<string>>): boolean {
 		this.inBrowser = inBrowser;
-		const chatOf = new Map<string, string>();
+		const receivedIn = new Map<string, string>();
+		const proof = new Set<string>();
 		for (const [id, keys] of inBrowser) {
-			if (chatKind(id) !== "user") continue;
+			// WhatsApp's own chat may bring everybody the same messages.
+			const isPerson = chatKind(id) === "user" && id !== WHATSAPP_ITSELF;
 			for (const key of keys) {
-				this.keysOfPeople.add(key);
-				if (key.startsWith("false_")) chatOf.set(key, id);
+				const isOwn = key.startsWith("true_");
+				if (isPerson) this.keysOfPeople.add(key);
+				if (isPerson && !isOwn) receivedIn.set(key, id);
+				if (isPerson || isOwn) proof.add(key);
 			}
 		}
-		let shared =
-			this.sharesChat || inBrowser.size === 0 || this.entries.length === 0;
+		let proven = false;
 		this.entries = this.entries.map((entry) => {
-			if (inBrowser.has(entry.chat.id)) {
-				shared = true;
-				return entry;
-			}
-			if (chatKind(entry.chat.id) !== "user") return entry;
-			for (const key of this.reader.receivedKeys(entry)) {
-				const id = chatOf.get(`false_${key}`);
-				if (id === undefined) continue;
-				shared = true;
-				return {
-					...entry,
-					chat: { ...entry.chat, id },
-					otherId: entry.chat.id,
-				};
+			const { id } = entry.chat;
+			const unpaired =
+				chatKind(id) === "user" && id !== WHATSAPP_ITSELF && !inBrowser.has(id);
+			if (proven && !unpaired) return entry;
+			for (const key of this.reader.keys(entry)) {
+				proven ||= id !== WHATSAPP_ITSELF && proof.has(key);
+				const known = unpaired ? receivedIn.get(key) : undefined;
+				if (known !== undefined)
+					return {
+						...entry,
+						chat: { ...entry.chat, id: known },
+						otherId: id,
+					};
+				if (proven && !unpaired) break;
 			}
 			return entry;
 		});
 		this.measure();
-		return shared;
+		return proven;
 	}
 
 	private measure(): void {

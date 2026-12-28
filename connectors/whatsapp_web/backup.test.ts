@@ -646,17 +646,56 @@ test("an own message also found with another person is left out and counted", as
 	assert.match(r.progress.at(-1) ?? "", /; 2 could not be added$/u);
 });
 
-test("a backup of another account is left alone", async () => {
-	const file = await givenBackup("foreign");
+/** What another account's backup may have in common with this one. */
+const FOREIGN: Array<[string, string, Parameters<typeof browserOf>[0]]> = [
+	["nothing", "", { "555@lid": { keys: [["ZZZ", false]] } }],
+	["a chat, but no message", "", { [LID_CHAT]: { keys: [["ZZZ", false]] } }],
+	[
+		"what WhatsApp writes to everybody",
+		"UPDATE jid SET raw_string = '0@s.whatsapp.net' WHERE _id = 2;",
+		{ "0@c.us": { keys: [["AAA", false]] } },
+	],
+	[
+		"a group's messages",
+		"",
+		{
+			"120@g.us": {
+				keys: [
+					["DDD", false],
+					["HHH", false],
+				],
+			},
+		},
+	],
+];
+for (const [index, [common, sql, chats]] of FOREIGN.entries())
+	test(`a backup that shares only ${common} is left alone`, async () => {
+		const file = await givenBackup(`foreign${index}`, sql);
+		const r = await sync(
+			browserOf(chats),
+			await BackupImport.open(file, KEY, null, false),
+			{},
+			["chats", "messages"],
+		);
+		assert.equal(r.records("chats").length, 1);
+		assert.equal(
+			r.records("messages").length,
+			Object.values(chats)[0]?.keys.length,
+		);
+		assert.equal(r.cursor.backup, undefined);
+		assert.match(r.progress.join("\n"), /may belong to another account/u);
+	});
+
+test("an own message in a group proves whose backup it is", async () => {
+	const file = await givenBackup("own-in-group");
 	const r = await sync(
-		browserOf({ "555@lid": { keys: [["ZZZ", false]] } }),
-		await BackupImport.open(file, KEY, null),
+		browserOf({ "120@g.us": { keys: [["EEE", true]] } }),
+		await BackupImport.open(file, KEY, null, false),
+		{},
+		["chats", "messages"],
 	);
-	assert.equal(r.records("messages").length, 1);
-	assert.equal(r.records("chats").length, 1);
-	assert.equal(r.records("groups").length, 0);
-	assert.equal(r.cursor.backup, undefined);
-	assert.match(r.progress.join("\n"), /shares no chat with this account/u);
+	assert.ok(r.cursor.backup);
+	assert.ok(r.records("messages").length > 1);
 });
 
 test("the backup is not marked as taken while the browser withheld a chat it holds", async () => {
@@ -718,6 +757,10 @@ test("an opened backup leaves no readable copy for a killed run to leave behind"
 	assert.ok(opened);
 	try {
 		assert.equal(existsSync(old), false, "an old leftover is deleted");
+		const again = await mkdtemp(path.join(tmpdir(), "pdpp-whatsapp-"));
+		await utimes(again, 1_600_000_000, 1_600_000_000);
+		assert.equal(await BackupImport.open(file, KEY, opened.mark, true), null);
+		assert.equal(existsSync(again), false, "also when nothing is opened");
 		if (process.platform !== "win32") assert.deepEqual(await copies(), before);
 		opened.matchChats(new Set());
 		assert.ok(opened.chats().length > 0);

@@ -193,15 +193,15 @@ export class BackupReader {
 		return number(row?.n) ?? 0;
 	}
 
-	/** WhatsApp's own ids of the messages other people wrote in the chat. */
-	*receivedKeys(chat: BackupChat): Generator<string> {
+	/** The chat's messages as `messageKey` writes them. */
+	*keys(chat: BackupChat): Generator<string> {
 		if (!this.has("message").has("from_me")) return;
 		for (const row of this.db
 			.prepare(
-				"SELECT key_id FROM message WHERE chat_row_id = ? AND from_me = 0 AND key_id IS NOT NULL",
+				"SELECT from_me, key_id FROM message WHERE chat_row_id = ? AND key_id IS NOT NULL",
 			)
 			.iterate(chat.rowId) as Iterable<Row>)
-			yield String(row.key_id);
+			yield `${String(row.from_me === 1)}_${String(row.key_id)}`;
 	}
 
 	/**

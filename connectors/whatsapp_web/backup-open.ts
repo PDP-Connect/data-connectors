@@ -159,7 +159,7 @@ const FOLDER_PREFIX = "pdpp-whatsapp-";
 const DAY_MS = 86_400_000;
 
 /** Deletes what a run that was killed while it opened a backup left behind. */
-async function removeLeftovers(): Promise<void> {
+export async function removeLeftovers(): Promise<void> {
 	const names = await readdir(tmpdir()).catch(() => []);
 	await Promise.all(
 		names
@@ -183,7 +183,6 @@ export async function openBackup(
 ): Promise<OpenedBackup> {
 	const root = parseBackupKey(key);
 	const layout = await readLayout(file);
-	await removeLeftovers();
 	const dir = await mkdtemp(path.join(tmpdir(), FOLDER_PREFIX));
 	const close = () => rm(dir, { recursive: true, force: true, maxRetries: 3 });
 	try {

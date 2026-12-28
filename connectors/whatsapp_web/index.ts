@@ -1731,7 +1731,7 @@ export async function collectWith(
 	if (ctx.freshLink === true) {
 		await waitForInitialSync(stores, timings, ctx.progress);
 	}
-	const firstHistoryEnded =
+	const firstHistoryArrived =
 		!want.has(MESSAGES) ||
 		(await waitForFirstHistory(
 			stores,
@@ -1739,11 +1739,11 @@ export async function collectWith(
 			ctx.freshLink === true,
 			ctx.progress,
 		));
-	if (!firstHistoryEnded)
+	if (!firstHistoryArrived)
 		connectorDiagnostic("whatsapp_web", "first_history_incomplete");
-	// A browser that was linked earlier may keep an unfinished note for good:
-	// its phone is asked for older messages as always.
-	const firstHistoryArrived = firstHistoryEnded || ctx.freshLink !== true;
+	// A browser that was linked earlier may keep an unfinished note for good: its
+	// phone is asked for older messages as always, but no chat is called whole.
+	const mayAskPhone = firstHistoryArrived || ctx.freshLink !== true;
 	const chats = await settleChatList(stores, timings);
 	if (chats.length === 0) {
 		throw createConnectorFailure(
@@ -1859,7 +1859,7 @@ export async function collectWith(
 		const inWindow = !olderThanWindow(item.lastActivityMs);
 		// Nor while the phone still sends its first history: WhatsApp offers
 		// older messages only after that.
-		const askPhone = options.askPhone && inWindow && firstHistoryArrived;
+		const askPhone = options.askPhone && inWindow && mayAskPhone;
 		let history: HistoryOutcome = {
 			state: item.history_state,
 			requested: false,
@@ -1933,7 +1933,8 @@ export async function collectWith(
 			walk.gap === null &&
 			!firstHistoryArrived &&
 			inWindow &&
-			!historyIsWhole(history.state)
+			!historyIsWhole(history.state) &&
+			!(askPhone && historyRemainsOnPhone(history.state))
 		) {
 			walk.gap = {
 				reason: "temporary_unavailable",
@@ -2032,7 +2033,7 @@ export async function collectWith(
 	if (backup !== null && !backup.joinBrowser(readInBrowser)) {
 		savedMark = priorMark;
 		await ctx.progress?.(
-			"The WhatsApp backup was not used: it shares no chat with this account, so it seems to belong to another one",
+			"The WhatsApp backup was not used: WhatsApp holds none of its messages here, so it may belong to another account. Make a new backup on your phone and sync again",
 		);
 	} else if (backup !== null) {
 		// A chat the browser could not store is not stored from the backup

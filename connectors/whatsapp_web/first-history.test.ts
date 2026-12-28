@@ -62,7 +62,12 @@ function syncScript(note: {
 }
 
 /** A phone that sends one part per read until `sends`, of `parts` in all. */
-function world(options: { parts: number; sends: number; started?: boolean }) {
+function world(options: {
+	parts: number;
+	sends: number;
+	started?: boolean;
+	state?: string | null;
+}) {
 	let reads = 0;
 	let asked = 0;
 	const arrived = () => Math.min(reads, options.sends);
@@ -87,7 +92,7 @@ function world(options: { parts: number; sends: number; started?: boolean }) {
 				mute_expiration: 0,
 				unread_count: 0,
 				read_only: false,
-				history_state: REMAINS,
+				history_state: options.state === undefined ? REMAINS : options.state,
 				msgs_in_memory: 1,
 			},
 		],
@@ -182,6 +187,16 @@ test("a browser linked earlier whose note never says done still asks the phone",
 	assert.equal(r.gaps[0]?.last_error?.class, "history_not_offered");
 	assert.ok(w.reads() < 20);
 });
+
+for (const state of [null, "NOT_INCLUDED_IN_HIST_SYNC"])
+	test(`a chat in state ${String(state)} is not called whole after a history that stopped`, async () => {
+		const w = world({ parts: 30, sends: 6, state });
+		const r = await run(w.stores, false);
+		assert.deepEqual(
+			r.gaps.map((g) => g.last_error?.class),
+			["first_history_incomplete"],
+		);
+	});
 
 test("a browser linked long ago without a note about its first history is not held up", async () => {
 	const w = world({ parts: 1, sends: 0, started: false });
