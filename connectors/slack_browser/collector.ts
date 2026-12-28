@@ -66,8 +66,7 @@ import {
 	keepsPlaceOfStoppedRun,
 	NO_RUN_LIMIT,
 } from "../../packages/polyfill-connectors/src/place-of-stopped-run.ts";
-import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
+import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import {
 	buildChannel,
 	buildMessageFamily,
@@ -214,6 +213,15 @@ export interface SlackBrowserServices {
 	/** Page caps per history walk and per thread, for tests; default to the module caps. */
 	pageCaps?: { history?: number; thread?: number };
 }
+
+/**
+ * How long one run reads. A person starts the syncs of Slack in the browser. If
+ * they set no schedule, nothing starts the next part, so a run goes on much
+ * longer than the shared 18 minutes. The server ends a run after four hours and then saves
+ * no place; an hour is left for the sign-in and the work at the end.
+ */
+export const startSlackRunBudget = (now?: () => number): RunBudget =>
+	new RunBudget({ maxWallClockMs: 3 * 3_600_000, ...(now ? { now } : {}) });
 
 interface Run {
 	api: SlackApiClient;
@@ -2732,7 +2740,7 @@ export async function collectSlackBrowser(
 		grant: { sinceSec: 0, untilSec: null },
 		api: services.api,
 		budget: keepsPlaceOfStoppedRun(ctx)
-			? (services.budget ?? startRunWallClockBudget())
+			? (services.budget ?? startSlackRunBudget())
 			: NO_RUN_LIMIT,
 		conversationStarted: false,
 		concurrency: services.concurrency ?? DEFAULT_CONCURRENCY,

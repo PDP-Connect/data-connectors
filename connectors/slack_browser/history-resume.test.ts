@@ -9,7 +9,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
-import { collectSlackBrowser } from "./collector.ts";
+import { collectSlackBrowser, startSlackRunBudget } from "./collector.ts";
 import {
 	type ApiCall,
 	DEFAULT_OPTIONS,
@@ -1205,3 +1205,13 @@ for (const [what, host] of [
 		assert.deepEqual([run.ids.length, run.more], [60, []]);
 	});
 }
+
+test("a run reads for three hours, because a person must start the next one", () => {
+	let now = 0;
+	const budget = startSlackRunBudget(() => now);
+	assert.equal(budget.shouldStop(), false);
+	now = 3 * 3_600_000 - 1;
+	assert.equal(budget.shouldStop(), false);
+	now += 1;
+	assert.equal(budget.shouldStop(), true);
+});
