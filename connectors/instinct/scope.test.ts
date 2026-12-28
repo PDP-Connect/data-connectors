@@ -174,6 +174,7 @@ interface Run {
 }
 
 interface RunOptions {
+	readonly collectionMode?: "incremental";
 	readonly detailGaps?: CollectInstinctArgs["detailGaps"];
 	/** A chat whose every history read answers with a GraphQL error. */
 	readonly failHistoryFor?: string;
@@ -271,6 +272,9 @@ async function run(options: RunOptions): Promise<Run> {
 			: harness.emit(message);
 	const failures: Run["failures"] = [];
 	await collectInstinct({
+		...(options.collectionMode
+			? { collectionMode: options.collectionMode }
+			: {}),
 		detailGaps: options.detailGaps ?? [],
 		emit,
 		emitRecord:
@@ -1091,4 +1095,47 @@ test("each kind of data left out, and turned on again", async () => {
 		// The connector says it: chat events need their chats.
 		skip: (leftOut) => leftOut.includes("chats") && !leftOut.includes("chat_events"),
 	});
+});
+
+test("a chat that stays unreadable keeps only its own place, the others are saved", async () => {
+	const histories = defaultHistories();
+	const since = { time_range: { since: iso(T0 + 9000) } };
+	const scopes = CHATS_AND_EVENTS(since, since);
+	let state = (await run({ scopes: CHATS_AND_EVENTS() })).nextState;
+	const placeOfA = chatMarks(state)[CHAT_A];
+	for (const at of [9100, 9200, 9300]) {
+		histories[CHAT_B]?.push(event(`b-${at}`, T0 + at));
+		const result = await run({
+			collectionMode: "incremental",
+			failHistoryFor: CHAT_A,
+			histories,
+			scopes,
+			state,
+		});
+		assert.deepEqual(result.failures, []);
+		assert.deepEqual(ids(result, "chats"), [CHAT_B]);
+		assert.ok(ids(result, "chat_events").includes(`b-${at}`));
+		const named = result.messages.flatMap((message) =>
+			message.type === "DETAIL_GAP" ? [String(message.record_key)] : [],
+		);
+		assert.deepEqual(named, [CHAT_A]);
+		const short = result.messages.find(
+			(message) =>
+				message.type === "DETAIL_COVERAGE" && message.stream === "chats",
+		);
+		assert.deepEqual([short?.considered, short?.covered], [2, 1]);
+		state = result.nextState;
+		assert.deepEqual(chatMarks(state)[CHAT_A], placeOfA);
+		assert.equal(chatMarks(state)[CHAT_B]?.newest_created_at, T0 + at);
+	}
+	// A host that is told no collection mode gets the notice that keeps a place.
+	const told = await run({ failHistoryFor: CHAT_A, histories, scopes, state });
+	assert.ok(
+		told.messages.some(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				message.stream === "chats" &&
+				message.reason === "instinct_history_deferred",
+		),
+	);
 });

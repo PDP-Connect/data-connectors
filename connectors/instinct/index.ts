@@ -109,6 +109,7 @@ import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/brows
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
@@ -822,6 +823,7 @@ export interface CollectInstinctArgs
 			| "detailGaps"
 			| "isRecordSelected"
 			| "recoveryOnly"
+			| "replacesLists"
 			| "reportStreamFailure"
 			| "requestDetailGapPage"
 		>
@@ -2333,6 +2335,7 @@ type LatestActivity =
 function latestActivity(
 	window: HistoryWindow | undefined,
 	mark: ChatCheckpoint | undefined,
+	range: { since?: string; until?: string } | undefined,
 ): LatestActivity {
 	if (window?.kind === "window") {
 		if (window.events.length === 0) {
@@ -2349,9 +2352,18 @@ function latestActivity(
 			: { at, kind: "known" };
 	}
 	// The newest window did not answer: the newest event an earlier run
-	// delivered is the best known value, a lower bound of the real one.
+	// delivered is the best known value, a lower bound of the real one. Under a
+	// time range that only decides a chat already past `since` with no `until`.
 	if (mark !== undefined && mark.newest_created_at !== null) {
-		return { at: toIso(mark.newest_created_at), kind: "known" };
+		const at = toIso(mark.newest_created_at);
+		const decides =
+			range === undefined ||
+			(range.until === undefined &&
+				at !== null &&
+				Date.parse(at) >= Date.parse(range.since ?? ""));
+		if (decides) {
+			return { at, kind: "known" };
+		}
 	}
 	return {
 		kind: "unknown",
@@ -2447,28 +2459,48 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 				[
 					chat.id,
 					windows.has(chat.id)
-						? latestActivity(windows.get(chat.id), prior[chat.id])
+						? latestActivity(
+								windows.get(chat.id),
+								prior[chat.id],
+								args.scopes?.get("chats")?.time_range,
+							)
 						: undefined,
 				] as const,
 		),
 	);
-	const records = chats.map((chat) => {
-		const known = latest.get(chat.id);
-		return chatRecord(chat, known?.kind === "known" ? known.at : null);
-	});
-	const unknown = chats
-		.filter((chat) => resourceWanted(args, "chats", chat.id))
+	// Under a time range a chat's latest activity decides whether it is in
+	// scope, and an unknown one would be dropped without a word.
+	const bounded = args.scopes?.get("chats")?.time_range !== undefined;
+	const unsure = chats.filter(
+		(chat) =>
+			bounded &&
+			resourceWanted(args, "chats", chat.id) &&
+			latest.get(chat.id)?.kind === "unknown",
+	);
+	// A chat collected before, whose history did not answer, keeps its own
+	// place: it alone is left out of this sync, and the others are saved.
+	const held = new Set(
+		unsure
+			.filter(
+				({ id }) =>
+					windows.get(id)?.kind !== "window" &&
+					(prior[id]?.newest_created_at ?? null) !== null,
+			)
+			.map(({ id }) => id),
+	);
+	const records = chats
+		.filter((chat) => !held.has(chat.id))
+		.map((chat) => {
+			const known = latest.get(chat.id);
+			return chatRecord(chat, known?.kind === "known" ? known.at : null);
+		});
+	const unknown = unsure
 		.map((chat) => latest.get(chat.id))
 		.filter(
 			(value): value is LatestActivity & { kind: "unknown" } =>
 				value?.kind === "unknown",
 		);
-	if (
-		unknown.length > 0 &&
-		args.scopes?.get("chats")?.time_range !== undefined
-	) {
-		// Under a time range a chat's latest activity decides whether it is
-		// in scope, and an unknown one would be dropped without a word.
+	if (unknown.length > held.size) {
 		const retryable = unknown.every((value) => value.retryable);
 		await failStreams(
 			args,
@@ -2484,7 +2516,20 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 	for (const record of records) {
 		await args.emitRecord("chats", record);
 	}
-	await args.emit(buildFullScanCoverageMessage("chats", records.length));
+	const short = notedMissing({
+		ctx: args,
+		considered: records.length + held.size,
+		covered: records.length,
+		message: `Instinct did not answer with the messages of ${String(held.size)} chat(s), so it is unknown whether they fall in the time range. The other chats are saved, and the next sync asks again.`,
+		reason: "instinct_history_deferred",
+		stream: "chats",
+		notedInState: true,
+	});
+	for (const said of held.size > 0
+		? short
+		: [buildFullScanCoverageMessage("chats", records.length)]) {
+		await args.emit(said);
+	}
 	// The per-chat event checkpoints live in the chats STATE, written after
 	// the events and their coverage. A chats-only run carries them forward.
 	let marks: Record<string, ChatCheckpoint> = {};
@@ -2602,6 +2647,7 @@ export type InstinctPageCollectContext = Pick<
 			| "isRecordSelected"
 			| "emittedAt"
 			| "recoveryOnly"
+			| "replacesLists"
 			| "reportStreamFailure"
 			| "requestDetailGapPage"
 		>
@@ -2618,6 +2664,7 @@ export async function collectInstinctOnPage(
 		...(ctx.collectionMode ? { collectionMode: ctx.collectionMode } : {}),
 		...(ctx.detailGaps ? { detailGaps: ctx.detailGaps } : {}),
 		...(ctx.isRecordSelected ? { isRecordSelected: ctx.isRecordSelected } : {}),
+		...(ctx.replacesLists ? { replacesLists: true } : {}),
 		emit: ctx.emit,
 		emitRecord: ctx.emitRecord,
 		graphql: makeInstinctGraphql(ctx.page),
