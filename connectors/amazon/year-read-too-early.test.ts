@@ -26,12 +26,21 @@ test("a closed year last read before 1 February of the next year is planned once
 		).planned.includes(2024),
 		"a year read before February was skipped",
 	);
+	for (const lastScraped of ["not a time", "2025-02-01T00:30:00+02:00"]) {
+		assert.ok(
+			planIncrementalYears([2024], state(lastScraped), 2026).planned.includes(
+				2024,
+			),
+		);
+	}
 	// On or after 1 February 2025: skipped, as before. A full reading
 	// moves `last_scraped` past the line, so it is then skipped too.
 	for (const lastScraped of [
 		"2025-02-01T00:00:00.000Z",
 		"2025-06-01T12:00:00.000Z",
 		"2026-06-01T12:00:00.000Z",
+		"Fri, 02 May 2025 12:00:00 GMT",
+		"2025-01-31T23:30:00-02:00",
 	]) {
 		assert.ok(
 			!planIncrementalYears(

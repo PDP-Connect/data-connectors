@@ -6,6 +6,7 @@ import test from "node:test";
 import type { Page } from "playwright";
 import {
 	type EmitDeps,
+	lookAgainAtUnreadRows,
 	type OrdersStateShape,
 	planIncrementalYears,
 	processListOrder,
@@ -724,6 +725,7 @@ interface YearPages {
 	refuse?: number[];
 	/** Order numbers shown per startIndex; an absent page shows none. */
 	pages: Record<number, number[]>;
+	withoutId?: number[];
 	stated: number;
 }
 
@@ -747,7 +749,16 @@ function listPages(
 			}
 			const shown = spec.pages[index] ?? [];
 			empty = shown.length === 0;
-			html = `<html><body><span class="num-orders">${spec.stated} orders</span> placed in ${year}<div id="ordersContainer">${shown.map((n) => card(n, year)).join("")}</div></body></html>`;
+			html = `<html><body><span class="num-orders">${spec.stated} orders</span> placed in ${year}<div id="ordersContainer">${shown
+				.map((n) =>
+					spec.withoutId?.includes(n)
+						? card(n, year).replace(
+								/<li><div class="yohtmlc-order-id">.*?<\/div><\/li>/,
+								"",
+							)
+						: card(n, year),
+				)
+				.join("")}</div></body></html>`;
 			return null;
 		},
 		content: async () => html,
@@ -839,6 +850,40 @@ test("short in every sync: later pages stored at once, only the short page asked
 			`sync ${sync} skipped the year without saying orders are missing: ${lines.join(" | ")}`,
 		);
 	}
+});
+
+test("giving up a previously kept short page counts its still-unread rows", async () => {
+	const h = syncHarness();
+	h.state = {
+		years: {
+			"2024": {
+				frozen: false,
+				last_scraped: "",
+				order_count: 18,
+				short_pages: 7,
+			},
+		},
+		shortListPages: {
+			"2024:0": {
+				year: 2024,
+				start_index: 0,
+				stated_orders: 25,
+				missing: 7,
+				order_ids: [id(1), id(2)],
+				short_syncs: 2,
+				undated_rows: 1,
+			},
+		},
+	};
+	await h.sync(
+		listPages({ 2024: { ...short2024, withoutId: [3] } }, []),
+		[2024],
+	);
+	const notice = [
+		...h.progressLines,
+		...h.messages.map((m) => m.message ?? ""),
+	].find((line) => line.includes("could be saved"));
+	assert.match(notice ?? "", /only 17 could be saved/);
 });
 
 test("short twice, then whole: nothing is lost and no count is left", async () => {
@@ -1047,6 +1092,66 @@ test("the current year: a count does not stick to a place whose content has chan
 		[2026],
 	);
 	assert.deepEqual(h.state.shortListPages ?? {}, {});
+});
+
+test("a persistently unreadable card leaves an old year after three complete walks; refresh can recover it", async () => {
+	const h = syncHarness();
+	const visits: Array<{ index: number; year: number }> = [];
+	const broken = { ...full2024, withoutId: [3] };
+	for (let sync = 1; sync <= 3; sync += 1) {
+		await h.sync(listPages({ 2024: broken }, visits), [2024]);
+		assert.equal(h.state.years?.["2024"]?.frozen, sync === 3);
+	}
+	assert.equal(h.state.years?.["2024"]?.undated_given_up, 1);
+	visits.length = 0;
+	await h.sync(listPages({ 2024: broken }, visits), [2024]);
+	assert.deepEqual(visits, []);
+	assert.match(
+		h.progressLines.at(-1) ?? "",
+		/1 shown orders could not be read/,
+	);
+	await h.sync(listPages({ 2024: full2024 }, visits), [2024], {
+		fullRefresh: true,
+	});
+	assert.ok(h.stored.has(id(3)));
+	assert.equal(h.state.years?.["2024"]?.undated_given_up, undefined);
+});
+
+test("a year left with an unreadable card is read again after a month, once while it stays unreadable", async () => {
+	const h = syncHarness();
+	const visits: Array<{ index: number; year: number }> = [];
+	const broken = { ...full2024, withoutId: [3] };
+	for (let sync = 1; sync <= 3; sync += 1) {
+		await h.sync(listPages({ 2024: broken }, visits), [2024]);
+	}
+	const after = (days: number) =>
+		new Date(Date.parse(RUN_AT) + days * 86_400_000).toISOString();
+	assert.deepEqual(
+		lookAgainAtUnreadRows(h.state.years ?? {}, after(29)),
+		h.state.years,
+	);
+	const lookAgain = () => {
+		h.state = {
+			...h.state,
+			years: lookAgainAtUnreadRows(h.state.years ?? {}, after(31)),
+		};
+		assert.ok(
+			planIncrementalYears([2024], h.state.years ?? {}, 2026).planned.includes(
+				2024,
+			),
+		);
+		visits.length = 0;
+	};
+	lookAgain();
+	await h.sync(listPages({ 2024: broken }, visits), [2024]);
+	assert.ok(visits.length > 0);
+	assert.equal(h.state.years?.["2024"]?.undated_given_up, 1);
+	assert.equal(h.state.years?.["2024"]?.frozen, true);
+
+	lookAgain();
+	await h.sync(listPages({ 2024: full2024 }, visits), [2024]);
+	assert.ok(h.stored.has(id(3)));
+	assert.equal(h.state.years?.["2024"]?.undated_given_up, undefined);
 });
 
 test("a full refresh looks again at a year given up on", async () => {

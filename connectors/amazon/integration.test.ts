@@ -490,12 +490,27 @@ test("processListOrder: parseable order date returns true and emits the order", 
 	);
 });
 
-test("collect path does not advance a year cursor after unparseable order-date drops", () => {
-	const src = readFileSync(AMAZON_INDEX_PATH, "utf8");
-	assert.match(
-		src,
-		/if \(unparseableDateCount === 0 && pendingMissing === 0\) \{[\s\S]*?last_scraped:\s*emittedAt,[\s\S]*?\} else \{[\s\S]*?year_cursor_not_advanced/,
-		"last_scraped must only advance on a year with zero required-row drops and no short page still asked again",
+test("an old year retries unchanged unread rows three completed readings, remembers the gap, and leaves it alone", async () => {
+	const newYearsState: YearsCursor = {};
+	const progress = (() =>
+		Promise.resolve()) as unknown as BrowserCollectContext["progress"];
+	for (let sync = 1; sync <= 3; sync += 1) {
+		await applyYearCompletionState({
+			emittedAt: "2026-06-01T12:00:00.000Z",
+			newYearsState,
+			prior: newYearsState["2024"],
+			progress,
+			truncated: false,
+			unparseableDateCount: 1,
+			year: 2024,
+			yearOrderCount: 12,
+		});
+		assert.equal(newYearsState["2024"]?.frozen, sync === 3);
+	}
+	assert.equal(newYearsState["2024"]?.undated_given_up, 1);
+	assert.equal(newYearsState["2024"]?.undated_rows, undefined);
+	assert.ok(
+		!planIncrementalYears([2024], newYearsState, 2026).planned.includes(2024),
 	);
 });
 
@@ -1217,8 +1232,8 @@ test("orders that move between two syncs of a long year are all read", {
 					withoutId ? [withoutId] : [],
 				);
 				if (withoutId) {
-					// The person is told, and the year is read again.
-					assert.equal(state.years?.["2023"]?.last_scraped, "");
+					// The person is told, and the year is read again in a month.
+					assert.equal(state.years?.["2023"]?.undated_given_up, 1);
 				} else {
 					assert.deepEqual(state.resume ?? {}, {});
 					assert.ok(state.years?.["2023"]?.last_scraped);
@@ -1325,7 +1340,9 @@ test("one order that cannot be read does not stop the older years", {
 					`list pages opened: ${fetched.join(" ")}`,
 				);
 				// The year is not complete, so a later parser can read the order.
-				assert.deepEqual(state.years?.[year], {
+				const { undated_syncs: tries, ...saved } = state.years?.[year] ?? {};
+				assert.equal(tries, year === "2024" ? 1 : undefined);
+				assert.deepEqual(saved, {
 					order_count:
 						2 * (Object.entries(pages).find(([y]) => y === year)?.[1] ?? 0),
 					frozen: false,
@@ -1521,7 +1538,8 @@ test("walks over orders and pages that cannot be read", {
 						`list pages opened: ${fetched.join(" ")}`,
 					);
 					assert.ok(sync.state().years?.["2023"]?.last_scraped);
-					assert.equal(sync.state().years?.["2024"]?.undated_rows, 1);
+					const old = sync.state().years?.["2024"];
+					assert.equal(old?.undated_given_up ?? old?.undated_rows, 1);
 				},
 			),
 		);

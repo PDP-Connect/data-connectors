@@ -83,10 +83,13 @@ export interface YearState {
 	/** Set while the year holds an order that could not be read: when a run
 	 *  last read the year to the end. The year tried longest ago is next. */
 	tried_at?: string;
-	/** Orders that could not be read (no usable date or order number), in a
-	 *  year read to the end but not yet complete. Later runs read the year
-	 *  again until none are left. */
+	/** Rows still unread in a year read to the end. */
 	undated_rows?: number;
+	/** Consecutive completed old-year walks with the same unread and total counts. */
+	undated_syncs?: number;
+	/** Unread rows left after the retry limit. The year is read again a month
+	 *  later (see `lookAgainAtUnreadRows`), or by a full refresh. */
+	undated_given_up?: number;
 	/** Orders Amazon counts in this year but a list page did not show, in a
 	 *  year read to the end whose short pages are still asked again (see
 	 *  `OrdersStateShape.shortListPages`). */
@@ -236,6 +239,42 @@ export function isGroceryOrderCard(listOrder: ListPageOrder): boolean {
 		...listOrder.items.map((item) => item.url),
 	];
 	return texts.some((text) => text != null && GROCERY_CARD_RE.test(text));
+}
+
+/** Completed readings of an old year that find the same unread rows before the
+ *  year is left alone. */
+const UNDATED_ROW_SYNC_LIMIT = 3;
+const LOOK_AGAIN_AFTER_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * A year left with rows no run could read is read once more when a month has
+ * passed, because a later version may be able to read them. It becomes a year
+ * with unread rows again; the same count then leaves it alone for another
+ * month.
+ */
+export function lookAgainAtUnreadRows(
+	years: YearsCursor,
+	emittedAt: string,
+): YearsCursor {
+	const next: YearsCursor = { ...years };
+	for (const [year, state] of Object.entries(years)) {
+		if (
+			!state?.undated_given_up ||
+			Date.parse(emittedAt) - Date.parse(state.last_scraped) <
+				LOOK_AGAIN_AFTER_MS
+		) {
+			continue;
+		}
+		const { undated_given_up: unread, ...rest } = state;
+		next[year] = {
+			...rest,
+			frozen: false,
+			last_scraped: "",
+			undated_rows: unread,
+			undated_syncs: UNDATED_ROW_SYNC_LIMIT - 1,
+		};
+	}
+	return next;
 }
 
 /**
@@ -2999,10 +3038,36 @@ function isYearClosed(year: number, emittedAt: string): boolean {
 	return year < calendarYearOf(emittedAt) - 1;
 }
 
+function hasScrapeTime(saved: YearState | undefined): boolean {
+	return (
+		typeof saved?.last_scraped === "string" &&
+		Number.isFinite(Date.parse(saved.last_scraped))
+	);
+}
+
 /** Whether a year was last read to the end after its returns were in: the
  *  orders of December are delivered, returned or refunded in January. */
 function readAfterReturns(year: number, saved: YearState): boolean {
-	return saved.last_scraped >= `${year + 1}-02-01`;
+	return (
+		hasScrapeTime(saved) &&
+		Date.parse(saved.last_scraped) >= Date.parse(`${year + 1}-02-01`)
+	);
+}
+
+function skippedYearNotice(
+	year: number,
+	saved: YearState | undefined,
+	otherwise: string,
+): string {
+	const missing = [
+		saved?.short_given_up
+			? `Amazon did not show ${saved.short_given_up} of its orders`
+			: "",
+		saved?.undated_given_up
+			? `${saved.undated_given_up} shown orders could not be read`
+			: "",
+	].filter(Boolean);
+	return `Skipping year ${year} (${missing.join("; ") || otherwise})`;
 }
 
 export async function applyYearCompletionState({
@@ -3093,22 +3158,35 @@ export async function applyYearCompletionState({
 			}
 		}
 	}
-	// Year completion state with freeze-once-stable policy. If required
-	// list rows were dropped, do not advance `last_scraped`: the next run
-	// must be allowed to retry the year after a parser fix instead of
-	// treating the year as complete forever. A short page still asked
-	// again holds the year open the same way, and only that page is
-	// opened next time.
-	if (unparseableDateCount === 0 && pendingMissing === 0) {
+	// Count only completed old-year walks, not truncated/partial attempts.
+	// Changed counts restart the retry budget. Recent years still get their
+	// ordinary re-reads, and pending short pages still hold any year open.
+	const closed = isYearClosed(year, emittedAt);
+	const undatedSyncs =
+		closed && unparseableDateCount > 0
+			? prior !== undefined &&
+				prior.order_count === yearOrderCount &&
+				prior.undated_rows === unparseableDateCount
+				? Math.min(UNDATED_ROW_SYNC_LIMIT, (prior.undated_syncs ?? 0) + 1)
+				: 1
+			: 0;
+	const undatedGivenUp = undatedSyncs >= UNDATED_ROW_SYNC_LIMIT;
+	if ((unparseableDateCount === 0 || undatedGivenUp) && pendingMissing === 0) {
 		const stableCount =
 			prior !== undefined && prior.order_count === yearOrderCount;
-		const closed = isYearClosed(year, emittedAt);
+		if (undatedGivenUp) {
+			await progress(
+				`Amazon year ${year}: ${unparseableDateCount} shown orders could not be read after ${UNDATED_ROW_SYNC_LIMIT} completed readings; the year is read again in a month.`,
+				{ stream: "orders" },
+			);
+		}
 		newYearsState[String(year)] = {
 			order_count: yearOrderCount,
 			// A year given up on is left alone once closed: its page was
 			// asked the last time, and the missing orders were said.
-			frozen: closed && (stableCount || givenUpTotal > 0),
+			frozen: closed && (stableCount || givenUpTotal > 0 || undatedGivenUp),
 			last_scraped: emittedAt,
+			...(undatedGivenUp ? { undated_given_up: unparseableDateCount } : {}),
 			...(givenUpTotal > 0 ? { short_given_up: givenUpTotal } : {}),
 		};
 		if (closed && givenUpTotal > 0) {
@@ -3140,6 +3218,7 @@ export async function applyYearCompletionState({
 			...(unparseableDateCount > 0
 				? { undated_rows: unparseableDateCount }
 				: {}),
+			...(undatedSyncs > 0 ? { undated_syncs: undatedSyncs } : {}),
 			...(pendingMissing > 0 ? { short_pages: pendingMissing } : {}),
 			...(givenUpTotal > 0 ? { short_given_up: givenUpTotal } : {}),
 		};
@@ -3414,7 +3493,11 @@ async function runYearShortPages(
 	let undatedRows = 0;
 	for (const keptPage of kept) {
 		statedOrders = Math.max(statedOrders ?? 0, keptPage.stated_orders);
-		if (keptPage.short_syncs >= SHORT_LIST_PAGE_LIMIT) continue;
+		if (keptPage.short_syncs >= SHORT_LIST_PAGE_LIMIT) {
+			// This page was not opened again, but its unread rows are still missing.
+			undatedRows += keptPage.undated_rows;
+			continue;
+		}
 		flags.walkPosition = {
 			year,
 			resume: {
@@ -3448,10 +3531,7 @@ async function runYearShortPages(
 			// another page. The year is read to its end again rather than
 			// recorded from the kept page alone. The page stays kept until
 			// that read reaches it; one past the end of the year is gone.
-			if (
-				empty ||
-				(listed.statedOrders ?? Infinity) <= keptPage.start_index
-			) {
+			if (empty || (listed.statedOrders ?? Infinity) <= keptPage.start_index) {
 				deps.shortListPages?.delete(
 					shortListPageKey(year, keptPage.start_index),
 				);
@@ -3486,15 +3566,10 @@ async function runYearShortPages(
 				keptPage.start_index / START_INDEX_STEP + 1,
 				pace,
 			));
-		// While the page stays short, only what it could not read before
-		// counts again: the rest was counted when the page was first kept,
-		// and the missing orders keep the year open either way. A page
-		// that now answers in full decides the year here, so everything
-		// on it that could not be read counts in full — a record refused
-		// again must not freeze with the year.
-		undatedRows += listed.cutShort
-			? Math.max(0, pageUndated - keptPage.undated_rows)
-			: pageUndated;
+		// The year's result counts all still-unread rows, not merely the
+		// increase since the last sync. Kept pages partition the year, so
+		// each contributes its current count once.
+		undatedRows += pageUndated;
 		if (
 			noteShortListPage(
 				deps,
@@ -3888,11 +3963,8 @@ export async function walkOrderYears(
 	for (const year of years) {
 		if (isFrozen(year)) {
 			connectorDiagnostic("amazon", "year_skipped_frozen", { year });
-			const givenUp = yearsState[String(year)]?.short_given_up;
 			await progress(
-				givenUp
-					? `Skipping year ${year} (Amazon did not show ${givenUp} of its orders)`
-					: `Skipping year ${year} (already complete)`,
+				skippedYearNotice(year, yearsState[String(year)], "already complete"),
 			);
 		}
 	}
@@ -3917,7 +3989,7 @@ export async function walkOrderYears(
 	const walkable = years.filter((year) => !isFrozen(year));
 	const readToTheEnd = (year: number): boolean =>
 		Boolean(
-			yearsState[String(year)]?.last_scraped ||
+			hasScrapeTime(yearsState[String(year)]) ||
 				yearsState[String(year)]?.undated_rows ||
 				yearsState[String(year)]?.short_pages,
 		);
@@ -4193,9 +4265,7 @@ export function planIncrementalYears(
 ): { planned: number[]; skipped: Array<{ year: number; reason: string }> } {
 	// If there is no prior scraped state at all, treat this as a first run —
 	// return all discovered years so the initial backfill completes normally.
-	const hasAnyScrapeHistory = Object.values(yearsState).some(
-		(s) => s?.last_scraped,
-	);
+	const hasAnyScrapeHistory = Object.values(yearsState).some(hasScrapeTime);
 	if (!hasAnyScrapeHistory) {
 		return { planned: [...years], skipped: [] };
 	}
@@ -4567,7 +4637,9 @@ if (isMainModule(import.meta.url)) {
 			// A full refresh looks again at every year, also one given up
 			// on: no year mark carries into its planning or its walk.
 			const yearsState: YearsCursor =
-				ctx.collectionMode === "full_refresh" ? {} : priceReplay.years;
+				ctx.collectionMode === "full_refresh"
+					? {}
+					: lookAgainAtUnreadRows(priceReplay.years, emittedAt);
 			if (priceReplay.reopened.length > 0) {
 				connectorDiagnostic("amazon", "item_price_replay_years_reopened", {
 					years: priceReplay.reopened.length,
@@ -4599,11 +4671,12 @@ if (isMainModule(import.meta.url)) {
 						year,
 						reason,
 					});
-					const givenUp = yearsState[String(year)]?.short_given_up;
 					await progress(
-						givenUp
-							? `Skipping year ${year} (Amazon did not show ${givenUp} of its orders)`
-							: `Skipping year ${year} (already collected)`,
+						skippedYearNotice(
+							year,
+							yearsState[String(year)],
+							"already collected",
+						),
 					);
 				}
 				years = planned;
