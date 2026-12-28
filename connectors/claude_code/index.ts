@@ -555,6 +555,8 @@ export interface LineEmitDeps {
 	/** Records which inline bodies remain owed. Null/omitted: none tracked. */
 	captureLedger?: ArtifactCaptureLedger | null;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	/** True for a record that belongs to another transcript than this one. */
+	isElsewhere?: ((uuid: string) => Promise<boolean>) | undefined;
 	requested: Map<string, StreamScope>;
 }
 
@@ -607,6 +609,11 @@ export async function processJsonlLine({
 	const { uuid, type } = obj;
 	const isMessage = isMessageType(type);
 	const message = isMessage ? obj : queuedUserMessage(obj);
+	// A sub-agent's file can begin with messages of the main transcript. They
+	// belong there, so the sub-agent lacks the part it inherited.
+	if (uuid && deps.isElsewhere && (message || isAttachmentType(type))) {
+		if (await deps.isElsewhere(uuid)) return false;
+	}
 	if (message) {
 		obs.messageCount += 1;
 	}
@@ -1749,6 +1756,8 @@ export async function scanProjectDirs(
 
 export interface ClaudeJsonlSource {
 	forcedSessionId: string | null;
+	/** Set for the file of a sub-agent. */
+	mainPath?: string;
 	path: string;
 	projectDir: string;
 }
@@ -2341,6 +2350,7 @@ export async function discoverClaudeJsonlSources(
 			)) {
 				sources.push({
 					forcedSessionId: entry.name,
+					mainPath: join(projectPath, `${entry.name}.jsonl`),
 					path: join(subagentsDir, relPath),
 					projectDir,
 				});
@@ -2429,8 +2439,73 @@ async function tryScanTranscript<T>(
 	}
 }
 
+/** The ids of the records in a file; `null` when it cannot be read now. */
+async function recordIds(
+	path: string,
+	sessionId: string | null,
+): Promise<ReadonlySet<string> | null> {
+	const ids = new Set<string>();
+	const obs = makeJsonlObservations(sessionId);
+	const deps: LineEmitDeps = {
+		emitRecord: async () => undefined,
+		isElsewhere: async (id) => Boolean(ids.add(id)),
+		requested: new Map(),
+	};
+	const onObject = async (obj: JsonlObject): Promise<void> => {
+		observeJsonlFields(obj, obs, sessionId);
+		await processJsonlLine({ deps, obj, obs });
+	};
+	const scanned = await tryScanTranscript(path, {}, () =>
+		scanClaudeJsonl({ path, prior: undefined, onObject }),
+	);
+	return scanned ? ids : null;
+}
+
+/** What sub-agents share with their main transcripts, for one pass over the files. */
+function mainTranscripts(sources: readonly ClaudeJsonlSource[]) {
+	const paths = new Set(sources.map((source) => source.path));
+	const mainPaths = new Set(sources.map((source) => source.mainPath));
+	/** Main transcripts that were asked for and could not be read. */
+	const unread = new Set<string>();
+	/** Of one project folder: its main transcripts come before its sub-agents. */
+	const known = new Map<string, ReadonlySet<string>>();
+	let folder = "";
+	let seen: Set<string> | undefined;
+	const idsOf = async (path: string): Promise<ReadonlySet<string> | null> => {
+		const ids =
+			known.get(path) ?? (paths.has(path) ? await recordIds(path, null) : null);
+		if (ids) known.set(path, ids);
+		else unread.add(path);
+		return ids;
+	};
+	return {
+		/** A main transcript read from its start gives its ids on the way. */
+		isElsewhere: (source: ClaudeJsonlSource, isWhole: boolean) => {
+			if (folder !== source.projectDir) known.clear();
+			folder = source.projectDir;
+			const { mainPath, path } = source;
+			const ids = new Set<string>();
+			seen = isWhole && mainPaths.has(path) ? ids : undefined;
+			if (mainPath)
+				return async (id: string) => (await idsOf(mainPath))?.has(id) ?? false;
+			return seen && (async (id: string) => !ids.add(id));
+		},
+		/** After a file was read without a fault: was its main transcript too? */
+		wasRead: ({ mainPath, path }: ClaudeJsonlSource): boolean => {
+			if (seen) known.set(path, seen);
+			return mainPath !== undefined && !unread.has(mainPath);
+		},
+		shared: async (path: string, mainPath: string): Promise<string[]> => {
+			const held = await idsOf(mainPath);
+			const own = held?.size ? await recordIds(path, mainPath) : null;
+			return [...(own ?? [])].filter((id) => held?.has(id));
+		},
+	};
+}
+
 async function scanSessionSource(input: {
 	cursor: ClaudeSessionFileCursorV1 | undefined;
+	isElsewhere: LineEmitDeps["isElsewhere"];
 	projectDir: string;
 	sessionAccumulators: Map<string, SessionAccumulator>;
 	source: ClaudeJsonlSource;
@@ -2463,6 +2538,7 @@ async function scanSessionSource(input: {
 					emitRecord: async () => {
 						// Build-only mode never calls this callback.
 					},
+					isElsewhere: input.isElsewhere,
 					requested: new Map(),
 				},
 				obj,
@@ -2699,14 +2775,30 @@ async function foldSessions(input: {
 		sessionAccumulators: Map<string, SessionAccumulator>,
 	) =>
 		tryScanTranscript(source.path, input.sourceGaps, async () => {
-			return await scanSessionSource({
+			const { mainPath } = source;
+			const scanned = await scanSessionSource({
 				cursor,
+				isElsewhere: mains.isElsewhere(source, cursor === undefined),
 				projectDir: source.projectDir,
 				sessionAccumulators,
 				source,
 				telemetry,
 			});
+			scanned.cursor.main_checked_bytes =
+				mains.wasRead(source) && mainPath
+					? input.sizes.get(mainPath)
+					: undefined;
+			return scanned;
 		});
+	const mains = mainTranscripts(sources);
+	// Counted for a sub-agent before its main transcript was there or had them.
+	for (const { mainPath, path } of sources) {
+		const prior = cursors[path];
+		if (!(prior && mainPath)) continue;
+		if (prior.main_checked_bytes === input.sizes.get(mainPath)) continue;
+		if ((await mains.shared(path, mainPath)).length > 0)
+			for (const id of sessionIdsOf(prior)) staleIds.add(id);
+	}
 
 	const sourceOrder = new Map(sources.map((source, i) => [source.path, i]));
 	const blockedIds = new Set<string>();
@@ -3037,6 +3129,7 @@ export async function scanChildSource(input: {
 	cursor: ClaudeChildFileCursorV1 | undefined;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	emitRecords: boolean;
+	isElsewhere?: LineEmitDeps["isElsewhere"];
 	requested: Map<string, StreamScope>;
 	source: ClaudeJsonlSource;
 	telemetry: LocalJsonlTelemetry;
@@ -3062,6 +3155,7 @@ export async function scanChildSource(input: {
 			input.telemetry.transcriptRecordsEmitted += 1;
 			await input.emitRecord(stream, data);
 		},
+		isElsewhere: input.isElsewhere,
 		requested: input.requested,
 	};
 	const emitAttachments = input.requested.has("attachments");
@@ -4283,6 +4377,43 @@ if (isMainModule(import.meta.url)) {
 								requested.has("messages")) ||
 							(cursor.attachments_owed_from_bytes !== undefined &&
 								requested.has("attachments"));
+						const mains = mainTranscripts(sources);
+						const givenBack = new Set<string>();
+						/** Sent under a sub-agent before, now from its main transcript. */
+						const giveBack = async (path: string, mainPath: string) => {
+							// Without an earlier place this run has sent the whole file.
+							const cursor = priorChildCursors[mainPath];
+							const next = nextChildCursors[mainPath];
+							const shared = await mains.shared(path, mainPath);
+							const ids = new Set(shared.filter((id) => !givenBack.has(id)));
+							if (!(cursor && next && ids.size > 0)) return;
+							const source = sources.find((item) => item.path === mainPath);
+							if (!source) return;
+							const isElsewhere = async (id: string) => !ids.has(id);
+							const replay = await replayCommittedPrefix({
+								attachmentsFrom: requested.has("attachments") ? 0 : undefined,
+								cursor,
+								deps: {
+									captureContext,
+									captureLedger,
+									emitRecord,
+									isElsewhere,
+									requested,
+								},
+								messages: requested.has("messages") ? "all" : "none",
+								source,
+								subagentSessionId: null,
+								telemetry,
+							});
+							for (const id of ids) givenBack.add(id);
+							const owed =
+								replay.kind === "replayed" && replay.attachmentsOwedFrom;
+							if (typeof owed === "number")
+								next.attachments_owed_from_bytes = Math.min(
+									next.attachments_owed_from_bytes ?? owed,
+									owed,
+								);
+						};
 						let gained = 0;
 						for (const source of sources) {
 							const prior = priorChildCursors[source.path];
@@ -4311,20 +4442,26 @@ if (isMainModule(import.meta.url)) {
 							const candidateLegacyBaseline =
 								messageUsesLegacyJsonlMtimes &&
 								messageLegacyJsonlMtimes.has(source.path);
+							const { mainPath, path } = source;
+							const isElsewhere = mains.isElsewhere(source, !prior);
 							let scanned = await tryScanTranscript(
 								source.path,
 								childSourceGaps,
-								() =>
-									scanChildSource({
+								async () => {
+									if (mainPath && prior && !prior.main_checked)
+										await giveBack(path, mainPath);
+									return scanChildSource({
 										captureContext,
 										captureLedger,
 										cursor: prior,
 										emitRecord,
 										emitRecords: !candidateLegacyBaseline,
+										isElsewhere,
 										requested,
 										source,
 										telemetry,
-									}),
+									});
+								},
 							);
 							if (!scanned) {
 								if (prior) nextChildCursors[source.path] = prior;
@@ -4353,6 +4490,7 @@ if (isMainModule(import.meta.url)) {
 											cursor: undefined,
 											emitRecord,
 											emitRecords: true,
+											isElsewhere,
 											requested,
 											source,
 											telemetry,
@@ -4364,6 +4502,8 @@ if (isMainModule(import.meta.url)) {
 									continue;
 								}
 							}
+							if (mains.wasRead(source)) scanned.cursor.main_checked = true;
+							else delete scanned.cursor.main_checked;
 							await reportGaps(scanned.cursor.jsonl_gaps);
 							nextChildCursors[source.path] = scanned.cursor;
 							if (!owesRecords(scanned.cursor))

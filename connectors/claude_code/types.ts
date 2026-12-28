@@ -129,6 +129,11 @@ export interface ClaudeChildFileCursorV1 extends LocalJsonlPhysicalCursorV1 {
 	 * Claude works. The next run that requests messages sends these alone.
 	 */
 	typed_messages_owed?: true;
+	/**
+	 * For a sub-agent: no line up to here was sent that belongs to the main
+	 * transcript. Absent: not known, so the two files are compared once.
+	 */
+	main_checked?: true;
 }
 
 /** The streams whose records come from the lines one child cursor walks. */
@@ -138,6 +143,8 @@ export interface ClaudeSessionFileCursorV1 extends LocalJsonlPhysicalCursorV1 {
 	session_ids?: string[];
 	jsonl_gaps?: ClaudeJsonlGap[];
 	observation: JsonlObservations;
+	/** For a sub-agent: size of the main transcript it was compared with. */
+	main_checked_bytes?: number | undefined;
 }
 
 export interface ClaudeSourceGap {
