@@ -912,7 +912,7 @@ function runEraParsers(
 	text: string,
 	closing: StatementClosing,
 	kind: StatementKind | null,
-): { chosen: string | null; best: ParsedStatementTxn[] } {
+): { chosen: string | null; best: ParsedStatementTxn[] & { rejected?: number } } {
 	const attempts: Array<{
 		era: string;
 		fn: (t: string, c: { closing: StatementClosing }) => ParsedStatementTxn[];
@@ -1018,6 +1018,8 @@ export async function parsePdfStatement({
 	/** Other records an earlier version can have made from the same rows. They
 	 *  can include a record of `txns`. */
 	superseded: StatementTxnRecord[];
+	/** Card statement lines that look like transactions and were not read. */
+	unreadLines: number;
 	/** Neither the PDF nor the list gave a date, so no row has a known year. */
 	isUndated?: true;
 }> {
@@ -1029,6 +1031,7 @@ export async function parsePdfStatement({
 			parseMeta: { era: "unknown", year: 0 },
 			reconciliation: { status: "unavailable", reason: "no_period_balances" },
 			superseded: [],
+			unreadLines: 0,
 			isUndated: true,
 		};
 	}
@@ -1051,6 +1054,7 @@ export async function parsePdfStatement({
 			},
 			reconciliation,
 			superseded: [],
+			unreadLines: 0,
 		};
 	}
 
@@ -1074,6 +1078,7 @@ export async function parsePdfStatement({
 			closingMonth: closing.closingMonth,
 		},
 		reconciliation,
+		unreadLines: best.rejected ?? 0,
 	};
 }
 

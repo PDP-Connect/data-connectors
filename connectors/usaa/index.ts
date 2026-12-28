@@ -3951,6 +3951,14 @@ async function readPdfStatement(
 			});
 			return nothing;
 		}
+		if (parsed.unreadLines > 0) {
+			await deps.emit({
+				type: "SKIP_RESULT",
+				stream: "transactions",
+				reason: "pdf_parse_failed",
+				message: `${parsed.unreadLines} line(s) of the statement at row ${row.rowIndex + 1} could not be read`,
+			});
+		}
 		counters.pdfTxnCount += txns.length;
 		counters.parsedStatements += 1;
 		return { superseded, txns };

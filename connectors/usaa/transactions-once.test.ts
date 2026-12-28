@@ -1488,3 +1488,33 @@ test("a statement with no date that can be read gets no guessed year", async () 
 		],
 	);
 });
+
+test("a card statement line that cannot be read is reported, and the others are kept", async () => {
+	const one = owner([card]);
+	const run = await one.sync(
+		() => null,
+		[
+			cardStatement(
+				"TRANSACTIONS",
+				"07/03 07/04 COFFEE SHOP 0042 $4.50",
+				"07/05 07/06 OLD GROCER $3I.O0",
+				"TOTAL TRANSACTIONS $35.50",
+			),
+		],
+	);
+	assert.equal(one.store.size, 1, "the line that was read is stored");
+	const skips = run.messages
+		.filter((m) => m.type === "SKIP_RESULT")
+		.filter((m) => m.reason.startsWith("pdf_"));
+	assert.deepEqual(
+		skips.map((m) => [m.stream, m.reason, m.message]),
+		[
+			[
+				"transactions",
+				"pdf_parse_failed",
+				"1 line(s) of the statement at row 1 could not be read",
+			],
+		],
+	);
+	assert.equal(JSON.stringify(skips).includes("GROCER"), false);
+});
