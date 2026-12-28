@@ -1122,7 +1122,8 @@ async function collectItemsForLibrary(
 				typeof rec.id === "string" && emittedItems.has(rec.id);
 			if (
 				!alreadyEmitted &&
-				item.UserData?.LastPlayedDate != null &&
+				(item.UserData as { LastPlayedDate?: unknown } | null | undefined)
+					?.LastPlayedDate != null &&
 				rec.last_played_date === null
 			) {
 				unreadablePlaybackTimes += 1;
@@ -1158,9 +1159,12 @@ async function collectItemsForLibrary(
 			break;
 		}
 		if (pageItems.length === 0 && startIndex < bound) {
-			throw new Error(
+			// This library's failure: the others are still read.
+			readFailure = new Error(
 				`jellyfin_pagination_non_advancing: library ${libraryId} returned an empty nonfinal page at offset ${startIndex}`,
 			);
+			endedIncomplete = true;
+			break;
 		}
 		startIndex += pageItems.length;
 		hasMore = startIndex < bound;

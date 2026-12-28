@@ -24,7 +24,7 @@ import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { collect } from "./index.ts";
+import { collect, collectItems } from "./index.ts";
 
 /** Build a real CollectContext — same protocol shape runConnector() builds. */
 function makeContext({
@@ -796,3 +796,33 @@ test("an explicit full refresh replays unchanged library records", async () => {
 	await collectLibraries(views, {...full.ctx, collectionMode: "full_refresh"}, "2026-01-02T00:00:00.000Z");
 	assert.deepEqual(full.records, first.records);
 });
+
+for (const [name, damaged] of [
+	["a damaged item", { Items: [{ Id: "bad", Name: 7 }], TotalRecordCount: 1 }],
+	["an empty page where items were expected", { Items: [], TotalRecordCount: 1 }],
+] as const) {
+	test(`${name} does not stop the libraries after it`, async () => {
+		const messages: EmittedMessage[] = [];
+		const emitted: unknown[] = [];
+		await collectItems(
+			async (libraryId) =>
+				libraryId === "a"
+					? damaged
+					: { Items: [{ Id: "good", Name: "Invented" }], TotalRecordCount: 1 },
+			[{ Id: "a" }, { Id: "b" }],
+			{
+				state: {},
+				emit: async (message) => void messages.push(message),
+				emitRecord: async (_stream, record) => void emitted.push(record.id),
+				progress: async () => {},
+			},
+			"2026-01-01T00:00:00.000Z",
+		);
+		assert.ok(emitted.includes("good"), "the later library is read");
+		// The shortfall is said, and no position moves.
+		assert.deepEqual(
+			messages.map((message) => message.type).filter((type) => type !== "DETAIL_COVERAGE"),
+			["SKIP_RESULT"],
+		);
+	});
+}
