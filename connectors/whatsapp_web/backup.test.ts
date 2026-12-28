@@ -498,6 +498,20 @@ test("the backup adds the past once, and the browser's copy of a message stays",
 	assert.deepEqual(next.cursor.backup, r.cursor.backup);
 });
 
+test("a group the backup knows no members of is not saved as an empty one", async () => {
+	const file = await givenBackup(
+		"left-group",
+		"DELETE FROM group_participant_user;",
+	);
+	const r = await sync(
+		browserOf({ [LID_CHAT]: { keys: MINE } }),
+		await BackupImport.open(file, KEY, null),
+	);
+	assert.ok(r.records("chats").some((c) => c.id === "120@g.us"));
+	assert.ok(r.records("messages").some((m) => m.chat_id === "120@g.us"));
+	assert.ok(!r.records("groups").some((g) => g.id === "120@g.us"));
+});
+
 test("a hole between the backup's end and the browser's start is asked for and named", async () => {
 	const file = await givenBackup("hole");
 	const w = browser(1_800_000_000);

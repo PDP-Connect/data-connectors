@@ -32671,6 +32671,10 @@
 					}
 				],
 				"reason_display_messages": {
+					"attachments_deferred": "More photos, videos and files come with the next sync.",
+					"backup_deferred": "Photos, videos and files come from a WhatsApp backup with its Media folder. None was used in this sync.",
+					"file_store_unavailable": "This server has no place to store files, so your photos, videos and files are not here yet.",
+					"media_folder_deferred": "Your WhatsApp backup came without its Media folder, so your photos, videos and files are not here yet.",
 					"scope_not_supported": "WhatsApp messages can only be imported together with their chats. Select both to import your messages."
 				},
 				"mobile": {

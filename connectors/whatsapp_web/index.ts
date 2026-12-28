@@ -2247,7 +2247,9 @@ export async function collectWith(
 	if (backup !== null)
 		for (const group of backup.groups(backupOnly)) {
 			for (const { id } of group.participants ?? []) contactIds.add(id);
-			if (!want.has(GROUPS)) continue;
+			// The phone keeps no members of a group its owner left. An empty list
+			// would say that nobody was in it, and replace one saved earlier.
+			if (!want.has(GROUPS) || !group.participants?.length) continue;
 			const built = buildGroup(group, tally);
 			if (built.replaced === 0 && isStorable(GROUPS, built.record))
 				await ctx.emitRecord(GROUPS, built.record);
@@ -2477,14 +2479,10 @@ async function sendAttachments(
 	unstored: ReadonlySet<string>,
 ): Promise<void> {
 	const prior = parseMediaMark(ctx.state?.[ATTACHMENTS]);
-	const waitForLater = (reason: string, message: string) =>
-		ctx.emit({
-			type: "SKIP_RESULT",
-			stream: ATTACHMENTS,
-			reason,
-			message,
-			recovery_hint: { action: "not_retriable", retryable: false },
-		});
+	const waits = {
+		stream: ATTACHMENTS,
+		recovery_hint: { action: "not_retriable", retryable: false },
+	} as const;
 	const covered = (n: number) =>
 		ctx.emit(
 			buildDetailCoverageMessage({
@@ -2498,16 +2496,22 @@ async function sendAttachments(
 		);
 	if (backup === null) {
 		if (ctx.backup || ctx.isBackupUnusable)
-			await waitForLater(
-				"backup_deferred",
-				"The WhatsApp backup was not used in this sync, so its photos, videos and files are not here yet.",
-			);
+			await ctx.emit({
+				type: "SKIP_RESULT",
+				...waits,
+				reason: "backup_deferred",
+				message:
+					"The WhatsApp backup was not used in this sync, so its photos, videos and files are not here yet.",
+			});
 		else if (prior?.taken) await covered(0);
 		else
-			await waitForLater(
-				"backup_deferred",
-				"Photos, videos and files come from a WhatsApp backup with its Media folder.",
-			);
+			await ctx.emit({
+				type: "SKIP_RESULT",
+				...waits,
+				reason: "backup_deferred",
+				message:
+					"Photos, videos and files come from a WhatsApp backup with its Media folder.",
+			});
 		return;
 	}
 	const { findMediaFolder, hostUpload, sendMedia, takenUnder } = await import(
@@ -2515,18 +2519,24 @@ async function sendAttachments(
 	);
 	const folder = await findMediaFolder(backup.file);
 	if (folder === null) {
-		await waitForLater(
-			"media_folder_deferred",
-			"The WhatsApp backup came without its Media folder, so photos, videos and files are not here yet.",
-		);
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			...waits,
+			reason: "media_folder_deferred",
+			message:
+				"The WhatsApp backup came without its Media folder, so photos, videos and files are not here yet.",
+		});
 		return;
 	}
 	const upload = ctx.upload ?? hostUpload("whatsapp-web");
 	if (upload === null) {
-		await waitForLater(
-			"file_store_unavailable",
-			"This server gave the sync no way to store files, so photos, videos and files are not here yet.",
-		);
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			...waits,
+			reason: "file_store_unavailable",
+			message:
+				"This server gave the sync no way to store files, so photos, videos and files are not here yet.",
+		});
 		return;
 	}
 	const { isRecordSelected } = ctx;
