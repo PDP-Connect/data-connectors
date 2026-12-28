@@ -441,3 +441,30 @@ test("Steam full refresh replays unchanged selected owned and recently played ga
 	await steamCollect({...full.ctx, state, collectionMode: "full_refresh"});
 	assert.deepEqual(full.emittedRecords, first.emittedRecords);
 });
+
+test("steam: one list that cannot be read does not stop the lists after it", async () => {
+	const originalFetch = globalThis.fetch;
+	const { ctx, messages } = makeContext(["owned_games", "steam_level"]);
+	globalThis.fetch = async (input) =>
+		jsonResponse(
+			String(input).includes("GetOwnedGames")
+				? { response: {} }
+				: { response: { player_level: 3, steamid: "76561198000000000" } },
+		);
+	try {
+		await steamCollect(ctx);
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+	assert.deepEqual(
+		messages.flatMap((message) =>
+			message.type === "SKIP_RESULT" ? [message.stream] : [],
+		),
+		["owned_games"],
+	);
+	assert.ok(
+		messages.some(
+			(message) => message.type === "STATE" && message.stream === "steam_level",
+		),
+	);
+});
