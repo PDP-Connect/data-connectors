@@ -1994,6 +1994,115 @@ for (const [name, wrong, ids, activityReads, skips] of [
 	});
 }
 
+/** Two syncs of four activities: the first gets the given answers in turn. */
+async function answersThenSteady(
+	answers: ReadonlyArray<
+		readonly [count: number | undefined, from: number, to: number]
+	>,
+) {
+	const data = fixtureData();
+	const base = data.activities[1] as Record<string, unknown>;
+	const rows = Array.from({ length: 4 }, (_, i) => ({
+		...base,
+		labelId: `47600000000000${String(1000 + i)}`,
+	}));
+	data.activities = rows;
+	let unsteady = true;
+	let reads = 0;
+	const { page } = fakePage(
+		corosApi(data, (_data, path) => {
+			const answer = answers[reads % answers.length];
+			if (!unsteady || !answer || !path.startsWith("/activity/query?")) return;
+			reads += 1;
+			const [count, from, to] = answer;
+			return {
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					result: "0000",
+					data: {
+						count,
+						pageNumber: 1,
+						totalPage: 1,
+						dataList: rows.slice(from, to),
+					},
+				}),
+			};
+		}),
+	);
+	let position: unknown = { v: 1, floor: "2016-01-01", next_day: "2026-11-09" };
+	const sync = async () => {
+		const run = context(page, { activities: undefined }, { activities: position });
+		await collectCorosBrowser(run.ctx, FAST, NOW);
+		position = run.messages
+			.flatMap((m) => (m.type === "STATE" ? [m.cursor] : []))
+			.at(-1);
+		return {
+			ids: idsOf(run.records, "activities").length,
+			said: skipsOf(run.messages).length,
+			owed: (position as { history_debt?: unknown[] }).history_debt?.length ?? 0,
+		};
+	};
+	const first = await sync();
+	unsteady = false;
+	return [first, await sync()];
+}
+
+for (const [name, answers, ids] of [
+	[
+		"some rows, then none and a count of none",
+		[
+			[4, 0, 2],
+			[0, 0, 0],
+		],
+		2,
+	],
+	[
+		"no rows, then none and a count of none",
+		[
+			[4, 0, 0],
+			[0, 0, 0],
+		],
+		0,
+	],
+	[
+		"some rows, then a whole answer that lacks one of them",
+		[
+			[4, 0, 2],
+			[1, 2, 3],
+		],
+		3,
+	],
+] as const) {
+	test(`collect: ${name}, keeps the period owed`, async () => {
+		assert.deepEqual(await answersThenSteady(answers), [
+			{ ids, said: 1, owed: 1 },
+			{ ids: 4, said: 0, owed: 0 },
+		]);
+	});
+}
+
+test("collect: the same rows again without a count keep the period owed", async () => {
+	assert.deepEqual(
+		await answersThenSteady([
+			[4, 0, 2],
+			[undefined, 0, 2],
+		]),
+		[
+			{ ids: 2, said: 1, owed: 1 },
+			{ ids: 4, said: 0, owed: 0 },
+		],
+	);
+});
+
+test("collect: two short answers that together hold every counted activity complete the period", async () => {
+	const [first] = await answersThenSteady([
+		[4, 0, 3],
+		[4, 1, 4],
+	]);
+	assert.deepEqual(first, { ids: 4, said: 0, owed: 0 });
+});
+
 test("collect: two short answers that differ: the rows of both are kept and the days stay owed", async () => {
 	const data = fixtureData();
 	const base = data.activities[1] as Record<string, unknown>;

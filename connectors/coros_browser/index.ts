@@ -919,12 +919,18 @@ async function readWindow(
 	const first = await readActivities(ctx, window, p, run);
 	if (!first.ok || first.listed.size >= first.count) return first;
 	// COROS counts more activities than its pages gave: read the window once
-	// more. Short again, the rows of both reads are taken, each once, but the
-	// days stay owed.
+	// more. An empty answer, or one without a count, never cancels the first.
 	const second = await readActivities(ctx, window, p, run);
-	if (!second.ok || second.listed.size >= second.count) return second;
-	const both = new Map([...second.listed, ...first.listed]);
-	return { ok: true, built: [...both.values()], short: true };
+	if (!second.ok) return second;
+	const byActivity = ({ listed }: typeof first) =>
+		new Map([...listed].map(([row, record]) => [record?.id ?? row, record]));
+	// The activities of both are taken, each once in its later form. The days
+	// stay owed unless the two together hold all that COROS counted.
+	const both = new Map([...byActivity(first), ...byActivity(second)]);
+	const built = [...both.values()];
+	return both.size >= Math.max(first.count, second.count)
+		? { ok: true, built }
+		: { ok: true, built, short: true };
 }
 
 async function readActivities(
