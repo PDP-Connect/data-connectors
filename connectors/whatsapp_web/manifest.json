@@ -33,6 +33,9 @@
 		}
 	},
 	"capabilities": {
+		"record_identity": {
+			"generation": 1
+		},
 		"human_interaction": ["manual_action"],
 		"refresh_policy": {
 			"recommended_mode": "manual",
@@ -438,6 +441,121 @@
 			"incremental": false,
 			"coverage_strategy": "full_inventory",
 			"freshness_strategy": "scheduled_window"
+		},
+		{
+			"name": "attachments",
+			"required": false,
+			"description": "Photos, videos, voice messages and documents from the phone's WhatsApp Media folder, found through a WhatsApp backup. The browser is never asked for a file.",
+			"display": {
+				"label": "Your WhatsApp photos, videos and files",
+				"detail": "Photos, videos, voice messages and documents of your chats, with the message each came with. They need a WhatsApp backup with its Media folder. Files that could be opened only once are left out."
+			},
+			"semantics": "mutable_state",
+			"schema": {
+				"type": "object",
+				"properties": {
+					"id": {
+						"type": "string",
+						"description": "The id of the message the file came with."
+					},
+					"chat_id": {
+						"type": "string",
+						"description": "The chat the file was sent in."
+					},
+					"message_id": {
+						"type": ["string", "null"],
+						"description": "The message the file belongs to; null when that message was left out."
+					},
+					"filename": {
+						"type": "string",
+						"description": "The file's name: the one it was sent with, else the one the phone gave it.",
+						"x_pdpp_role": "primary-title"
+					},
+					"content_type": {
+						"type": "string",
+						"description": "The file's type."
+					},
+					"size_bytes": {
+						"type": ["integer", "null"],
+						"description": "The file's size in bytes."
+					},
+					"content_sha256": {
+						"type": ["string", "null"],
+						"description": "The SHA-256 of the file's content, null when the file is not stored."
+					},
+					"sent_at": {
+						"type": ["string", "null"],
+						"description": "When the message was sent.",
+						"format": "date-time",
+						"x_pdpp_role": "event-time"
+					},
+					"hydration_status": {
+						"type": "string",
+						"enum": ["failed", "hydrated", "missing", "too_large"],
+						"description": "hydrated: the file is stored. missing: it was not in the given folder. too_large: the server does not take a file of this size. failed: it could not be stored yet."
+					},
+					"hydration_error": {
+						"type": ["string", "null"],
+						"description": "Why the file could not be stored."
+					},
+					"blob_ref": {
+						"type": ["object", "null"],
+						"properties": {
+							"blob_id": {
+								"type": "string"
+							},
+							"mime_type": {
+								"type": "string"
+							},
+							"sha256": {
+								"type": "string"
+							},
+							"size_bytes": {
+								"type": "integer"
+							}
+						},
+						"required": ["blob_id", "mime_type", "sha256", "size_bytes"],
+						"description": "The stored file; null when it is not stored."
+					}
+				},
+				"required": [
+					"id",
+					"chat_id",
+					"message_id",
+					"filename",
+					"content_type",
+					"size_bytes",
+					"content_sha256",
+					"sent_at",
+					"hydration_status",
+					"hydration_error",
+					"blob_ref"
+				]
+			},
+			"primary_key": ["id"],
+			"cursor_field": "sent_at",
+			"consent_time_field": "sent_at",
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
+			"incremental": false,
+			"relationships": [
+				{
+					"name": "chat",
+					"stream": "chats",
+					"foreign_key": "chat_id",
+					"cardinality": "has_one"
+				},
+				{
+					"name": "message",
+					"stream": "messages",
+					"foreign_key": "message_id",
+					"cardinality": "has_one"
+				}
+			],
+			"coverage_strategy": "parent_detail_accounting",
+			"freshness_strategy": "manual_as_of"
 		}
 	],
 	"reason_display_messages": {
@@ -450,7 +568,10 @@
 			"login_message": "Sign in to WhatsApp Web, then return here.",
 			"collect_export": "collect",
 			"probe_export": "probeWhatsAppSessionOnPage",
-			"summary": { "singular": "record", "plural": "records" }
+			"summary": {
+				"singular": "record",
+				"plural": "records"
+			}
 		}
 	}
 }

@@ -52,6 +52,7 @@ import {
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
 	type BrowserCollectContext,
+	buildDetailCoverageMessage,
 	createConnectorFailure,
 	type EnsureSessionArgs,
 	emitDetailCoverage,
@@ -61,7 +62,23 @@ import {
 	runConnector,
 	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { parseIsoInstant } from "../../packages/polyfill-connectors/src/time-range.ts";
+import {
+	moreToCome,
+	placeMoved,
+} from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import {
+	isOutsideTimeRange,
+	parseIsoInstant,
+} from "../../packages/polyfill-connectors/src/time-range.ts";
+import type { BackupImport } from "./backup-import.ts";
+import {
+	type BackupMark,
+	messageKey,
+	parseBackupMark,
+	parseMediaMark,
+} from "./backup-mark.ts";
+import type { Upload } from "./backup-media.ts";
+import type { BackupChat } from "./backup-read.ts";
 import {
 	buildChat,
 	buildContact,
@@ -70,6 +87,7 @@ import {
 	canRequestHistory,
 	chatKind,
 	END_OF_HISTORY_TRANSFER_NAMES,
+	historyIsWhole,
 	historyRemainsOnPhone,
 	needsHistoryRequest,
 	parseChatsPage,
@@ -135,6 +153,12 @@ export interface CollectionTimings {
 	/** Every this many initial-sync reads, one progress message. */
 	initialSyncProgressEvery?: number;
 	/**
+	 * Reads, initialSyncMs apart, while the phone sends its first history: how
+	 * many in a row may show no new part, and how many in all.
+	 */
+	firstHistoryStallReads?: number;
+	firstHistoryReads?: number;
+	/**
 	 * Reads of the page while it boots again after reloading mid-run, before
 	 * the interrupted read is retried. Unset means the store wait's own
 	 * attempts and interval.
@@ -152,7 +176,16 @@ export const DEFAULT_TIMINGS: CollectionTimings = {
 	initialSyncAttempts: 100,
 	initialSyncMs: 3_000,
 	initialSyncProgressEvery: 10,
+	// WhatsApp itself calls the transfer paused after two minutes without a
+	// part, so five minutes without one is a phone that is not sending. Two
+	// hours in all stays well inside what a host gives one run.
+	firstHistoryStallReads: 100,
+	firstHistoryReads: 2_400,
 };
+
+/** The progress line shown while the phone sends its first history. */
+export const FIRST_HISTORY_MESSAGE =
+	"Your phone is still sending your messages to WhatsApp. Keep WhatsApp open on your phone";
 
 /** The progress line shown while a freshly linked client syncs. */
 export const INITIAL_SYNC_MESSAGE =
@@ -232,11 +265,23 @@ const needs = (module: string, part: string) =>
  * media key, encrypted hashes and paths, and other secret fields the models
  * also carry are never named here, so they are never read and never emitted.
  */
-const MESSAGE_ROW_MAPPER = `const mapRow = (m) => ({
-	id: w(m.id),
+const MESSAGE_ROW_MAPPER = `
+// A person has two ids, the phone number and WhatsApp's own; the app moves from
+// the first to the second. The second is used wherever the app knows it, so that
+// a message keeps its id. The owner's own message needs no author in its id.
+const person = (x) => {
+	const id = w(x);
+	if (id === null || !id.endsWith("@c.us")) return id;
+	try { return w(window.require("WAWebLidMigrationUtils").toUserLid(x)) ?? id; } catch { return id; }
+};
+const messageId = (k) => k && k.id && k.remote
+	? String(!!k.fromMe) + "_" + (/@(c\\.us|lid)$/.test(chatId) ? chatId : w(k.remote)) + "_" + k.id + (!k.fromMe && k.participant ? "_" + person(k.participant) : "")
+	: w(k);
+const mapRow = (m) => ({
+	id: messageId(m.id),
 	from_me: !!(m.id && m.id.fromMe),
 	remote: w(m.id && m.id.remote),
-	author: w(m.author ?? (m.id && m.id.participant)),
+	author: person(m.author ?? (m.id && m.id.participant)),
 	type: m.type,
 	subtype: m.subtype ?? null,
 	body: ["chat"].includes(m.type) ? m.body ?? null : null,
@@ -526,6 +571,8 @@ export async function sendHistorySyncOnDemand(
 		// else means the request is not sent and the chat is gapped.
 		let gate;
 		try { gate = window.require("WAWebSyncGatingUtils").isHistorySyncOnDemandEnabled(); } catch { return { sent: false, reason: "history_sync_on_demand_gate_unverified" }; }
+		// Off is also what the app says until the phone has sent its feature list.
+		if (gate === false) { try { if (window.require("WAWebPrimaryFeaturesModel").PrimaryFeatures.hasReceivedFeatures() === false) return { sent: false, reason: "history_sync_on_demand_not_announced" }; } catch {} }
 		if (gate !== true) return { sent: false, reason: gate === false ? "history_sync_on_demand_disabled" : "history_sync_on_demand_gate_unverified" };
 		const sendPeerDataOperationRequest = window.require("WAWebSendNonMessageDataRequest").sendPeerDataOperationRequest;
 		const HISTORY_SYNC_ON_DEMAND = window.require("WAWebProtobufsE2E.pb").Message$PeerDataOperationRequestType.HISTORY_SYNC_ON_DEMAND;
@@ -566,7 +613,20 @@ export const SYNC_SCRIPT = `
 	try { mode = streamModel && streamModel.Stream && typeof streamModel.Stream.mode === "string" ? streamModel.Stream.mode : null; } catch { mode = null; }
 	let resume = null;
 	try { const h = offline && offline.OfflineMessageHandler; resume = h && typeof h.isResumeComplete === "function" ? h.isResumeComplete() === true : null; } catch { resume = null; }
-	return { mode: mode, resume_complete: resume };
+	// The first history: the phone sends it in parts after it links a browser,
+	// long after the client runs normally. WhatsApp notes here when the last
+	// part was stored; its progress bar reads the same place.
+	let history = null;
+	let mark = null;
+	try {
+		const prefs = mod("WAWebUserPrefsHistorySync");
+		const status = prefs.getHistorySyncStatus();
+		if (status == null) history = "not_started";
+		else if (typeof status.then !== "function") history = status.recentCompleted === true || status.fullCompleted === true ? "done" : "arriving";
+		const part = (name) => { try { return prefs[name]() ?? null; } catch { return null; } };
+		mark = JSON.stringify([part("getLastHistorySyncedChunk"), part("getRecentSyncSingleChunkStatus"), part("getHistorySyncTotalProcessedMessageCount")]).slice(0, 2000);
+	} catch { history = null; }
+	return { mode: mode, resume_complete: resume, history: history, history_mark: mark };
 })()
 `;
 
@@ -734,7 +794,7 @@ function reloadOutcome(error: unknown): ReloadOutcome {
 }
 
 /**
- * The app's history-sync-on-demand switch, read once at run start for the
+ * The app's history-sync-on-demand switch, read once at run end for the
  * run log: true, false, or "unverified" when it can not be read.
  */
 export const HISTORY_GATE_SCRIPT = `
@@ -1071,7 +1131,14 @@ export function assertWalkStatusIsPerChat(status: number): void {
 
 // ─── Collection ─────────────────────────────────────────────────────────
 
-const ALL_STREAMS: readonly string[] = [CHATS, MESSAGES, CONTACTS, GROUPS];
+const ATTACHMENTS = "attachments";
+const ALL_STREAMS: readonly string[] = [
+	CHATS,
+	MESSAGES,
+	CONTACTS,
+	GROUPS,
+	ATTACHMENTS,
+];
 
 interface ChatMark {
 	t: number;
@@ -1219,8 +1286,53 @@ export type WhatsAppCollectContext = Pick<
 	 * first sync gets the longer initial-sync budget.
 	 */
 	freshLink?: boolean;
+	/** A backup to take the past from, opened and not imported before. */
+	backup?: BackupImport | null;
+	/** A backup was given and could not be opened. */
+	isBackupUnusable?: boolean;
+	/** Stores a file; the host's own way when not given. */
+	upload?: Upload;
 	progress?: (message: string) => Promise<void>;
 };
+
+/** Where a chat and a message say their time, as the manifest does. */
+const TIME_FIELDS: Readonly<Record<string, string>> = {
+	[CHATS]: "last_activity_at",
+	[MESSAGES]: "sent_at",
+};
+
+/**
+ * Leaves chats and messages past the end date out here, and then saves no
+ * place, as the runtime does. The runtime would hold the files' place back
+ * too, and every file would be sent again at each sync. That place names each
+ * stored file, so it can pass nothing that was left out.
+ */
+function withEndDates(ctx: WhatsAppCollectContext): WhatsAppCollectContext {
+	let isAnyLeftOut = false;
+	return {
+		...ctx,
+		emitRecord: async (stream, record, options) => {
+			const field = TIME_FIELDS[stream];
+			const scope = ctx.requested?.get(stream) as StreamScope | undefined;
+			const until = scope?.time_range?.until;
+			if (
+				field !== undefined &&
+				until !== undefined &&
+				isOutsideTimeRange({ until }, record[field], "date-time")
+			) {
+				isAnyLeftOut = true;
+				return;
+			}
+			await ctx.emitRecord(stream, record, options);
+		},
+		emit: async (message) => {
+			const isPlace =
+				message.type === "DETAIL_GAP_RECOVERED" ||
+				(message.type === "STATE" && message.stream !== ATTACHMENTS);
+			if (!(isPlace && isAnyLeftOut)) await ctx.emit(message);
+		},
+	};
+}
 
 /** The requested streams this connector serves. */
 function wantedStreams(ctx: WhatsAppCollectContext): Set<string> {
@@ -1403,6 +1515,58 @@ async function waitForInitialSync(
 }
 
 /**
+ * Waits while the phone sends its first history, which arrives in parts for
+ * minutes after a browser was linked and goes on in a later run. It waits as
+ * long as parts keep coming. Returns false when the phone stopped sending
+ * before the end: the run then reads what arrived and says what is missing.
+ * A client that does not say (null) is not waited for. "not_started" is
+ * waited for only right after linking: a browser linked long ago may have no
+ * note at all.
+ */
+const OLD_LINK_STALL_READS = 40;
+
+async function waitForFirstHistory(
+	stores: WhatsAppWebStores,
+	timings: CollectionTimings,
+	freshLink: boolean,
+	progress: ((message: string) => Promise<void>) | undefined,
+): Promise<boolean> {
+	const waitMs = timings.initialSyncMs ?? DEFAULT_TIMINGS.initialSyncMs ?? 0;
+	const freshStallReads =
+		timings.firstHistoryStallReads ??
+		DEFAULT_TIMINGS.firstHistoryStallReads ??
+		0;
+	// WhatsApp itself calls it paused after two minutes. An older link may keep
+	// that note for good, so it does not wait longer than that.
+	const stallReads = freshLink
+		? freshStallReads
+		: Math.min(freshStallReads, OLD_LINK_STALL_READS);
+	const reads =
+		timings.firstHistoryReads ?? DEFAULT_TIMINGS.firstHistoryReads ?? 0;
+	const every = Math.max(
+		1,
+		timings.initialSyncProgressEvery ??
+			DEFAULT_TIMINGS.initialSyncProgressEvery ??
+			1,
+	);
+	let mark: string | null | undefined;
+	let still = 0;
+	for (let i = 0; i <= reads; i++) {
+		if (i > 0) await wait(waitMs);
+		const sync = await readSync(stores);
+		const arriving =
+			sync.history === "arriving" ||
+			(sync.history === "not_started" && freshLink);
+		if (!arriving) return true;
+		still = i > 0 && sync.history_mark === mark ? still + 1 : 0;
+		mark = sync.history_mark;
+		if (still >= stallReads) return false;
+		if (i % every === 0) await progress?.(FIRST_HISTORY_MESSAGE);
+	}
+	return false;
+}
+
+/**
  * The chat list is the page's own collection, still filling while the app
  * boots and catches up. It is taken as the inventory's end only when the
  * client itself says it has caught up (stream mode MAIN and its offline
@@ -1486,6 +1650,9 @@ function historyGapText(history: HistoryOutcome): string {
 	if (history.notSent === "history_sync_on_demand_disabled") {
 		return "WhatsApp Web has on-demand history turned off for this client, so the phone was not asked for older messages; a retry will not fetch them while it stays off";
 	}
+	if (history.notSent === "history_sync_on_demand_not_announced") {
+		return "the phone has not told WhatsApp Web yet whether it can send older messages, so it was not asked; the next run asks again";
+	}
 	if (history.notSent === PHONE_NOT_ANSWERING) {
 		return "the phone did not answer the requests for other chats, so it was not asked for this one; the next run asks again";
 	}
@@ -1501,6 +1668,7 @@ function historyGapText(history: HistoryOutcome): string {
 const HISTORY_REASONS = new Set([
 	"history_sync_on_demand_gate_unverified",
 	"history_sync_on_demand_disabled",
+	"history_sync_on_demand_not_announced",
 	"history_sync_on_demand_send_failed",
 	"page_reloaded_unconfirmed",
 ]);
@@ -1588,11 +1756,12 @@ async function requestHistory(
  * gaps and nothing else.
  */
 export async function collectWith(
-	ctx: WhatsAppCollectContext,
+	given: WhatsAppCollectContext,
 	stores: WhatsAppWebStores,
 	tally: TextTally,
 	timings: CollectionTimings = DEFAULT_TIMINGS,
 ): Promise<void> {
+	const ctx = withEndDates(given);
 	const want = wantedStreams(ctx);
 	if (want.has(MESSAGES) && !want.has(CHATS)) {
 		await ctx.emit({
@@ -1627,6 +1796,19 @@ export async function collectWith(
 	if (ctx.freshLink === true) {
 		await waitForInitialSync(stores, timings, ctx.progress);
 	}
+	const firstHistoryArrived =
+		!want.has(MESSAGES) ||
+		(await waitForFirstHistory(
+			stores,
+			timings,
+			ctx.freshLink === true,
+			ctx.progress,
+		));
+	if (!firstHistoryArrived)
+		connectorDiagnostic("whatsapp_web", "first_history_incomplete");
+	// A browser that was linked earlier may keep an unfinished note for good: its
+	// phone is asked for older messages as always, but no chat is called whole.
+	const mayAskPhone = firstHistoryArrived || ctx.freshLink !== true;
 	const chats = await settleChatList(stores, timings);
 	if (chats.length === 0) {
 		throw createConnectorFailure(
@@ -1708,6 +1890,21 @@ export async function collectWith(
 		"hydrated" | "window" | "gapped" | "unselected"
 	>();
 	const phone: PhoneAnswers = { unanswered: 0 };
+	// The past from a backup: this run's, or what an earlier run imported.
+	const unbounded =
+		!ctx.recoveryOnly &&
+		[chatBounds, messageBounds].every(
+			(bound) => bound.sinceMs === null && bound.resources === null,
+		);
+	const backup =
+		unbounded && want.has(MESSAGES) && want.has(CHATS)
+			? (ctx.backup ?? null)
+			: null;
+	backup?.matchChats(new Set(chats.map((chat) => chat.id)));
+	const backupMark = (): BackupMark | null =>
+		backup?.mark ?? parseBackupMark(ctx.state?.[CHATS]);
+	const readInBrowser = new Map<string, Map<string, string>>();
+	let ownId: string | null = null;
 	const hydrateChat = async (
 		item: ChatItem,
 		wanted: ReadonlySet<string> | undefined,
@@ -1715,6 +1912,7 @@ export async function collectWith(
 	): Promise<void> => {
 		requiredKeys.push(item.id);
 		const walkState: WalkState = {
+			oldest: null,
 			seen: new Set(),
 			unsafe: new Set(),
 			found: foundMessageIds,
@@ -1723,7 +1921,10 @@ export async function collectWith(
 		// The phone is not asked for history that is older than the window
 		// (the chat's own last activity is), nor while only searching other
 		// chats for requested ids not found where they point.
-		const askPhone = options.askPhone && !olderThanWindow(item.lastActivityMs);
+		const inWindow = !olderThanWindow(item.lastActivityMs);
+		// Nor while the phone still sends its first history: WhatsApp offers
+		// older messages only after that.
+		const askPhone = options.askPhone && inWindow && mayAskPhone;
 		let history: HistoryOutcome = {
 			state: item.history_state,
 			requested: false,
@@ -1758,21 +1959,54 @@ export async function collectWith(
 				}
 			}
 		} else {
-			if (askPhone)
+			const walkOnce = () =>
+				walkMessagesForChat(ctx, stores, tally, item, walkState, walkOptions);
+			const inBackupTo = backupMark()?.to[item.id];
+			// The browser reaches back to where the backup ends: nothing between
+			// them is missing, and the phone need not be asked.
+			const joined = () =>
+				inBackupTo !== undefined &&
+				walk.gap === null &&
+				walk.reached === "end" &&
+				(walkState.oldest === null || walkState.oldest <= inBackupTo);
+			if (askPhone && inBackupTo === undefined)
 				history = await requestHistory(stores, item, timings, phone);
-			walk = await walkMessagesForChat(
-				ctx,
-				stores,
-				tally,
-				item,
-				walkState,
-				walkOptions,
-			);
+			walk = await walkOnce();
+			if (askPhone && inBackupTo !== undefined && !joined()) {
+				history = await requestHistory(stores, item, timings, phone);
+				if (history.requested) walk = await walkOnce();
+			}
+			if (backup !== null)
+				readInBrowser.set(
+					item.id,
+					new Map([...walkState.seen].map((id) => [messageKey(id), id])),
+				);
+			if (walkState.me?.endsWith("@lid") || ownId === null)
+				ownId = walkState.me ?? ownId;
+			if (joined()) {
+				hydratedKeys.push(item.id);
+				outcomes.set(item.id, "hydrated");
+				return;
+			}
 		}
 		if (walk.gap === null && walk.reached !== "end") {
 			hydratedKeys.push(item.id);
 			outcomes.set(item.id, "window");
 			return;
+		}
+		if (
+			walk.gap === null &&
+			!firstHistoryArrived &&
+			inWindow &&
+			!historyIsWhole(history.state) &&
+			!(askPhone && historyRemainsOnPhone(history.state))
+		) {
+			walk.gap = {
+				reason: "temporary_unavailable",
+				class: "first_history_incomplete",
+				message:
+					"the phone had not sent all of its first history when this run read the chat; open WhatsApp on the phone, and a later run reads the rest",
+			};
 		}
 		const remains = walk.gap === null && historyRemainsOnPhone(history.state);
 		if (remains && !askPhone) {
@@ -1788,7 +2022,10 @@ export async function collectWith(
 			(remains
 				? {
 						reason: "retry_exhausted" as const,
-						class: "history_remains_on_phone",
+						class:
+							history.notSent === "history_sync_on_demand_disabled"
+								? "history_not_offered"
+								: "history_remains_on_phone",
 						message: `history state ${String(history.state)}; ${historyGapText(history)}. To get all of this chat's messages now, export the chat on your phone and import it with WhatsApp (chat export).`,
 					}
 				: null);
@@ -1849,6 +2086,77 @@ export async function collectWith(
 					walkedEveryChat = true;
 			}
 		}
+	}
+
+	if (ctx.backup && backup === null && !ctx.recoveryOnly)
+		await ctx.progress?.(
+			"The WhatsApp backup is only read when all chats and messages are synced",
+		);
+	const priorMark = parseBackupMark(ctx.state?.[CHATS]);
+	let savedMark = backup === null ? priorMark : backup.mark;
+	let backupOnly: BackupChat[] = [];
+	let isOwnBackup = false;
+	const unstored = new Set(unsafeChatIds);
+	if (backup !== null && !backup.joinBrowser(readInBrowser)) {
+		savedMark = priorMark;
+		await ctx.progress?.(
+			"The WhatsApp backup was not used: no message you sent is both in it and here, so it may belong to another account. Send a message, make a new backup on your phone and sync again",
+		);
+	} else if (backup?.messagesTaken) {
+		isOwnBackup = true;
+	} else if (backup !== null) {
+		isOwnBackup = true;
+		// A chat the browser could not store is not stored from the backup
+		// either. The backup then stays unread, so that a later run takes it.
+		if (unsafeChatIds.size > 0) savedMark = priorMark;
+		backupOnly = backup
+			.chats()
+			.filter(({ chat }) => !items.has(chat.id) && !unsafeChatIds.has(chat.id));
+		let taken = 0;
+		let unstorable = 0;
+		const count = (n: number) => n.toLocaleString("en-US");
+		await ctx.progress?.("Adding older messages from your WhatsApp backup");
+		const emittedChats = new Set<string>();
+		for (const { chat } of backupOnly) {
+			if (emittedChats.has(chat.id)) continue;
+			emittedChats.add(chat.id);
+			// A title that cannot be stored is left empty: its messages still count.
+			await ctx.emitRecord(CHATS, buildChat(chat, tally).record);
+			requiredKeys.push(chat.id);
+			hydratedKeys.push(chat.id);
+		}
+		for (const entry of backup.chats()) {
+			const { chat } = entry;
+			if (unsafeChatIds.has(chat.id)) continue;
+			for (const row of backup.messages(entry)) {
+				const built = buildMessage(row, tally, chat.id, {
+					kind: chatKind(chat.id),
+					meId: ownId,
+				});
+				if (built.replaced > 0 || !isStorable(MESSAGES, built.record)) {
+					unstorable += 1;
+					unstored.add(row.id);
+					continue;
+				}
+				await ctx.emitRecord(MESSAGES, built.record);
+				taken += 1;
+				if (taken % 5_000 === 0)
+					await ctx.progress?.(
+						`Added ${count(taken)} older messages from your WhatsApp backup`,
+					);
+			}
+		}
+		const left = backup.left.unreadable + backup.left.doubtful + unstorable;
+		connectorDiagnostic("whatsapp_web", "backup_read", {
+			taken,
+			unstorable,
+			unreadable: backup.left.unreadable,
+			doubtful: backup.left.doubtful,
+			notices: backup.left.system,
+		});
+		await ctx.progress?.(
+			`Added ${count(taken)} older messages from your WhatsApp backup${left > 0 ? `; ${count(left)} could not be added` : ""}`,
+		);
 	}
 
 	if (want.has(MESSAGES)) {
@@ -1933,9 +2241,17 @@ export async function collectWith(
 	let groupsMissing: string[] = [];
 	let groupsFailed = false;
 	const contactIds = new Set<string>();
-	for (const chat of chats) {
+	for (const chat of [...chats, ...backupOnly.map((entry) => entry.chat)]) {
 		if (chatKind(chat.id, chat.server) === "user") contactIds.add(chat.id);
 	}
+	if (backup !== null)
+		for (const group of backup.groups(backupOnly)) {
+			for (const { id } of group.participants ?? []) contactIds.add(id);
+			if (!want.has(GROUPS)) continue;
+			const built = buildGroup(group, tally);
+			if (built.replaced === 0 && isStorable(GROUPS, built.record))
+				await ctx.emitRecord(GROUPS, built.record);
+		}
 	if (want.has(GROUPS) || want.has(CONTACTS)) {
 		const groupChatIds = chats
 			.filter((c) => chatKind(c.id, c.server) === "group")
@@ -2138,9 +2454,117 @@ export async function collectWith(
 		await ctx.emit({
 			type: "STATE",
 			stream: CHATS,
-			cursor: { version: CURSOR_VERSION, chats: marks },
+			cursor: {
+				version: CURSOR_VERSION,
+				chats: marks,
+				...(savedMark === null ? {} : { backup: savedMark }),
+			},
 		});
 	}
+	// Last, for it can take long: a run that fails here has said all the rest.
+	if (want.has(ATTACHMENTS))
+		await sendAttachments(ctx, isOwnBackup ? backup : null, unstored);
+}
+
+/**
+ * The backup's photos, videos and files. The browser gives none: getting one
+ * there would ask the phone for it. Without a backup they wait for one, which
+ * holds up nothing else.
+ */
+async function sendAttachments(
+	ctx: Parameters<typeof collectWith>[0],
+	backup: BackupImport | null,
+	unstored: ReadonlySet<string>,
+): Promise<void> {
+	const prior = parseMediaMark(ctx.state?.[ATTACHMENTS]);
+	const waitForLater = (reason: string, message: string) =>
+		ctx.emit({
+			type: "SKIP_RESULT",
+			stream: ATTACHMENTS,
+			reason,
+			message,
+			recovery_hint: { action: "not_retriable", retryable: false },
+		});
+	const covered = (n: number) =>
+		ctx.emit(
+			buildDetailCoverageMessage({
+				stream: ATTACHMENTS,
+				stateStream: ATTACHMENTS,
+				requiredKeys: [],
+				hydratedKeys: [],
+				considered: n,
+				covered: n,
+			}),
+		);
+	if (backup === null) {
+		if (ctx.backup || ctx.isBackupUnusable)
+			await waitForLater(
+				"backup_deferred",
+				"The WhatsApp backup was not used in this sync, so its photos, videos and files are not here yet.",
+			);
+		else if (prior?.taken) await covered(0);
+		else
+			await waitForLater(
+				"backup_deferred",
+				"Photos, videos and files come from a WhatsApp backup with its Media folder.",
+			);
+		return;
+	}
+	const { findMediaFolder, hostUpload, sendMedia, takenUnder } = await import(
+		"./backup-media.ts"
+	);
+	const folder = await findMediaFolder(backup.file);
+	if (folder === null) {
+		await waitForLater(
+			"media_folder_deferred",
+			"The WhatsApp backup came without its Media folder, so photos, videos and files are not here yet.",
+		);
+		return;
+	}
+	const upload = ctx.upload ?? hostUpload("whatsapp-web");
+	if (upload === null) {
+		await waitForLater(
+			"file_store_unavailable",
+			"This server gave the sync no way to store files, so photos, videos and files are not here yet.",
+		);
+		return;
+	}
+	const { isRecordSelected } = ctx;
+	const scope = ctx.requested?.get(ATTACHMENTS) as StreamScope | undefined;
+	const until = scope?.time_range?.until;
+	// The runtime is not asked about a file past the end date: see `withEndDates`.
+	const isSelected = (record: RecordData) =>
+		(until === undefined ||
+			!isOutsideTimeRange({ until }, record.sent_at, "date-time")) &&
+		(isRecordSelected?.(ATTACHMENTS, record) ?? true);
+	const outcome = await sendMedia({
+		backup: { media: () => backup.media(unstored) },
+		folder,
+		prior,
+		taken: takenUnder(backup.mark.fingerprint, scope),
+		upload,
+		isSelected,
+		emitRecord: (record) => ctx.emitRecord(ATTACHMENTS, record),
+		progress: async (message) => ctx.progress?.(message),
+	});
+	if (outcome.timeIsUp && placeMoved(prior, outcome.mark))
+		await ctx.emit(
+			moreToCome({
+				stream: ATTACHMENTS,
+				reason: "attachments_deferred",
+				boundary: "attachments",
+				message: "More photos, videos and files come with the next sync.",
+				positionSaved: true,
+				read: outcome.covered,
+			}),
+		);
+	else if (outcome.covered === outcome.considered)
+		await covered(outcome.considered);
+	await ctx.emit({
+		type: "STATE",
+		stream: ATTACHMENTS,
+		cursor: { version: CURSOR_VERSION, ...outcome.mark },
+	});
 }
 
 function unsafeChatsMessage(count: number): string {
@@ -2172,9 +2596,13 @@ interface WalkOutcome {
  * run-wide set of message ids found.
  */
 interface WalkState {
+	/** The oldest message time read, epoch seconds. */
+	oldest: number | null;
 	seen: Set<string>;
 	unsafe: Set<string>;
 	found: Set<string>;
+	/** The owner's own id, once a page answer named it. */
+	me?: string | undefined;
 }
 
 interface WalkOptions {
@@ -2321,11 +2749,15 @@ async function walkMessagesForChat(
 			);
 		}
 		assertWalkStatusIsPerChat(parsed.status);
+		if (parsed.me_id?.endsWith("@lid") || state.me === undefined)
+			state.me = parsed.me_id ?? undefined;
 		let fresh = 0;
 		for (const row of [...parsed.memory, ...parsed.messages]) {
 			if (read.has(row.id)) continue;
 			read.add(row.id);
 			fresh += 1;
+			if (typeof row.t === "number")
+				state.oldest = Math.min(state.oldest ?? row.t, row.t);
 			if (options.bounds.resources?.has(row.id) === true)
 				state.found.add(row.id);
 			if (state.seen.has(row.id)) continue;
@@ -2398,6 +2830,60 @@ export type WhatsAppRunContext = Pick<
 	> & { page: Pick<Page, "evaluate"> };
 
 /**
+ * The backup the person gave, opened, or null: none given, imported before, or
+ * not usable. An unusable one is named and does not stop the browser's sync.
+ * Its reader needs the disk, which a phone app's host does not have, so it is
+ * loaded only when a backup was given.
+ */
+async function openGivenBackup(
+	ctx: Pick<WhatsAppRunContext, "progress" | "requested" | "state">,
+): Promise<BackupImport | "unusable" | null> {
+	const env = typeof process === "undefined" ? undefined : process.env;
+	const given = env?.WHATSAPP_BACKUP_DIR;
+	const key = env?.WHATSAPP_BACKUP_KEY;
+	if (!given || !key) return null;
+	const { BackupImport, findBackup } = await import("./backup-import.ts");
+	const { BackupError } = await import("./backup-open.ts");
+	const { takenUnder } = await import("./backup-media.ts");
+	const file = findBackup(given);
+	if (file === null) {
+		await ctx.progress?.(
+			"No WhatsApp backup (msgstore.db.crypt15) was found in the given folder",
+		);
+		return "unusable";
+	}
+	try {
+		return await BackupImport.open(
+			file,
+			key,
+			parseBackupMark(ctx.state?.[CHATS]),
+			ctx.requested.has(GROUPS),
+			ctx.requested.has(ATTACHMENTS)
+				? (fingerprint) =>
+						takenUnder(fingerprint, ctx.requested.get(ATTACHMENTS)) ===
+						parseMediaMark(ctx.state?.[ATTACHMENTS])?.taken
+				: undefined,
+		);
+	} catch (error) {
+		// Other errors can quote a path; only their kind is logged.
+		connectorDiagnostic("whatsapp_web", "backup_not_opened", {
+			problem:
+				error instanceof BackupError
+					? error.problem
+					: error instanceof Error
+						? error.name
+						: "unknown",
+		});
+		await ctx.progress?.(
+			error instanceof BackupError
+				? error.message
+				: "The WhatsApp backup could not be read",
+		);
+		return "unusable";
+	}
+}
+
+/**
  * Pages a phone linked during this run's ensureSession. The runtime hands
  * collect() the same page object, so collect() knows the client is on its
  * first sync. A WeakSet holds nothing alive and nothing about the account.
@@ -2435,10 +2921,6 @@ export async function collect(
 	);
 	const account = await readOwnAccount(main).catch(() => NO_ACCOUNT);
 	const { version } = await readPageContext(main);
-	// Run log only: whether this client may ask the phone for older history.
-	connectorDiagnostic("whatsapp_web", "history_on_demand", {
-		enabled: await readHistoryGate(main),
-	});
 	const stores = new ReloadAwareStore(
 		new WhatsAppWebStore(main),
 		main,
@@ -2448,9 +2930,13 @@ export async function collect(
 		{ startedMs, version, account },
 	);
 	const tally = new TextTally();
+	const opened = ctx.recoveryOnly ? null : await openGivenBackup(ctx);
+	const backup = opened === "unusable" ? null : opened;
 	try {
 		await collectWith(
 			{
+				backup,
+				isBackupUnusable: opened === "unusable",
 				emit: ctx.emit,
 				emitRecord: ctx.emitRecord,
 				...(ctx.isRecordSelected
@@ -2474,6 +2960,12 @@ export async function collect(
 			timings,
 		);
 	} finally {
+		await backup?.close();
+		// Run log only: whether this client may ask the phone for older history.
+		// Read at the end: a phone that was just linked says so some time later.
+		connectorDiagnostic("whatsapp_web", "history_on_demand", {
+			enabled: await readHistoryGate(main),
+		});
 		// Diagnostics about replaced text live on stderr, never on stdout.
 		for (const [stream, count] of tally.byStream) {
 			if (count > 0) {
