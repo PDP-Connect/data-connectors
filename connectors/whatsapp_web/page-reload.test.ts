@@ -29,6 +29,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import vm from "node:vm";
 import {
 	DIAGNOSTIC_LINE_MAX_CHARS,
 	setConnectorDiagnosticSink,
@@ -38,7 +39,14 @@ import {
 	makeRecordingEmit,
 	type RecordingEmit,
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
-import { collect, isPageReloadError } from "./index.ts";
+import {
+	collect,
+	isPageReloadError,
+	listChats,
+	listContacts,
+	listGroups,
+	readChatMessages,
+} from "./index.ts";
 import { validateRecord } from "./schemas.ts";
 
 const fixture = (name: string): unknown =>
@@ -736,4 +744,31 @@ test("a reloaded page that never shows a signed-in session ends the run without 
 		false,
 	);
 	assert.ok(lines.some((line) => line.includes("reload_gave_up")));
+});
+
+test("a read whose module is not loaded counts as a reload, whatever the loader answers", async () => {
+	for (const require of [
+		() => undefined,
+		() => ({}),
+		() => {
+			throw new Error("Requiring unknown module");
+		},
+		undefined,
+	]) {
+		const sandbox = vm.createContext({ window: { require } });
+		const page = {
+			evaluate: async (script: string) =>
+				await vm.runInContext(script, sandbox),
+		};
+		const reads = [
+			listChats(page),
+			readChatMessages(page, "15550000001@c.us"),
+			listContacts(page, ["15550000001@c.us"]),
+			listGroups(page),
+		];
+		for (const { status, ...rest } of await Promise.allSettled(reads)) {
+			assert.equal(status, "rejected");
+			assert.ok(isPageReloadError((rest as { reason: unknown }).reason));
+		}
+	}
 });

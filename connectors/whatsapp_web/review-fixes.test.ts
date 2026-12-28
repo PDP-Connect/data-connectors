@@ -643,6 +643,9 @@ function probePage(url: string, signedIn: boolean) {
 		location: { origin },
 		window: {
 			require: (name: string) => {
+				if (name === "WAWebStreamModel") return { Stream: { mode: "MAIN" } };
+				if (name === "WAWebCollections")
+					return { Chat: { getModelsArray: () => [] } };
 				if (name !== "WAWebUserPrefsMeUser")
 					throw new Error(`no module ${name}`);
 				return {

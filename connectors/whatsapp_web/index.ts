@@ -218,6 +218,15 @@ export function assertReadOnlyCall(
 const WID_FN = `const w = (x) => x == null ? null : typeof x === "string" ? x : String(x._serialized ?? x.toString());`;
 
 /**
+ * Page code that stops a read when a module it needs is not there. The app is
+ * then not loaded: it has just reloaded, for example because its phone
+ * unlinked it. isPageReloadError knows this error, so the read waits for the
+ * app and tries again.
+ */
+const needs = (module: string, part: string) =>
+	`{ let found = null; try { found = window.require("${module}"); } catch {} if (!found || !found.${part}) throw new Error("whatsapp_web_module_missing ${module}"); }`;
+
+/**
  * The page's message-model-to-row mapping, shared by the in-memory read and
  * the local walk. It reads only the metadata fields the streams declare: the
  * media key, encrypted hashes and paths, and other secret fields the models
@@ -287,6 +296,7 @@ export async function listChats(page: ScriptRunner): Promise<unknown> {
 	return page.evaluate(`
 	(() => {
 		${WID_FN}
+		${needs("WAWebCollections", "Chat")}
 		const { Chat } = window.require("WAWebCollections");
 		const K = (() => { try { return window.require("WAWebChatConstants").ConversationEndOfHistoryTransferModelPropType; } catch { return null; } })();
 		const names = K ? Object.getOwnPropertyNames(K) : null;
@@ -357,7 +367,9 @@ export async function readChatMessages(
 		const PAGE_SIZE = ${MESSAGE_PAGE_SIZE};
 		const MAX_PAGES = ${MAX_CHUNK_PAGES};
 		const walks = (globalThis.__pdppWhatsAppWebWalks = globalThis.__pdppWhatsAppWebWalks || new Map());
+		${needs("WAWebCollections", "Chat")}
 		const { Chat } = window.require("WAWebCollections");
+		${needs("WAWebDBMessageFindLocal", "msgFindBefore")}
 		const { msgFindBefore } = window.require("WAWebDBMessageFindLocal");
 		const chat = Chat.get(chatId);
 		// The owner's own id, in the same addressing (phone number or lid) as
@@ -453,6 +465,7 @@ export async function listContacts(
 	return page.evaluate(`
 	(() => {
 		${WID_FN}
+		${needs("WAWebCollections", "Contact")}
 		const { Contact } = window.require("WAWebCollections");
 		const wanted = new Set(${JSON.stringify(ids)});
 		return Contact.getModelsArray().filter((c) => wanted.has(w(c.id))).map((c) => ({
@@ -473,6 +486,7 @@ export async function listGroups(page: ScriptRunner): Promise<unknown> {
 	return page.evaluate(`
 	(() => {
 		${WID_FN}
+		${needs("WAWebCollections", "WAWebGroupMetadataCollection")}
 		const { WAWebGroupMetadataCollection } = window.require("WAWebCollections");
 		return WAWebGroupMetadataCollection.getModelsArray().map((g) => ({
 			id: w(g.id),
@@ -610,13 +624,13 @@ export class WhatsAppWebStore implements WhatsAppWebStores {
 
 /**
  * True for the errors a page read raises while the page reloads under it:
- * the app's module loader is not defined yet on the new document, or the
- * document the read ran in is gone. A closed page or browser is not one of
- * them; that ends the run as before.
+ * the app's module loader or one of its modules is not there yet on the new
+ * document, or the document the read ran in is gone. A closed page or browser
+ * is not one of them; that ends the run as before.
  */
 export function isPageReloadError(error: unknown): boolean {
 	const message = error instanceof Error ? error.message : String(error);
-	return /window\.require is not a function|Execution context was destroyed|Cannot find context with specified id|frame was detached/i.test(
+	return /window\.require is not a function|whatsapp_web_module_missing|Execution context was destroyed|Cannot find context with specified id|frame was detached/i.test(
 		message,
 	);
 }
@@ -2403,7 +2417,22 @@ export async function collect(
 	const startedMs = Date.now();
 	const freshLink = freshlyLinkedPages.delete(ctx.page);
 	const main = mainWorld(ctx.page);
-	await waitForStores(main, STORE_WAIT_ATTEMPTS, STORE_WAIT_MS, want);
+	await waitForStores(
+		{
+			// A page that reloads here is still loading.
+			evaluate: async (script) => {
+				try {
+					return await main.evaluate(script);
+				} catch (error) {
+					if (isPageReloadError(error)) return null;
+					throw error;
+				}
+			},
+		},
+		STORE_WAIT_ATTEMPTS,
+		STORE_WAIT_MS,
+		want,
+	);
 	const account = await readOwnAccount(main).catch(() => NO_ACCOUNT);
 	const { version } = await readPageContext(main);
 	// Run log only: whether this client may ask the phone for older history.
@@ -2461,13 +2490,14 @@ export async function collect(
 /**
  * The desktop session probe: the same signed-in check as the PageShim probe
  * (exact web.whatsapp.com origin and a client that knows its own user), so a
- * QR sign-in page or a look-alike host never passes as a live session.
+ * QR sign-in page or a look-alike host never passes as a live session. The
+ * client must run too; one that does not yet is left to ensureSession's wait.
  */
 export async function probeSession({
 	page,
 }: ProbeSessionArgs): Promise<boolean> {
 	if (!isWhatsAppOrigin(page.url())) return false;
-	return probeWhatsAppSessionOnPage(page);
+	return (await probeWhatsAppSessionOnPage(page)) && (await isRunning(page));
 }
 
 /** True only for a URL whose origin is exactly https://web.whatsapp.com. */
@@ -2575,8 +2605,25 @@ export const DEFAULT_SESSION_TIMINGS: SessionTimings = {
 };
 
 /**
- * Read the app until it says signed in or shows its QR code, never
- * navigating. A page still loading when the budget ends reads as "loading".
+ * Whether the app runs with its chats at hand. A saved profile still knows its
+ * own user after the phone unlinked it, until the app has asked WhatsApp and
+ * reloads to the QR code; before that its stream is not in mode MAIN.
+ */
+async function isRunning(page: MainWorldPage): Promise<boolean> {
+	const main = mainWorld(page);
+	try {
+		return (
+			parseSyncState(await main.evaluate(SYNC_SCRIPT))?.mode === "MAIN" &&
+			parseStoresReadiness(await main.evaluate(STORES_SCRIPT))?.chats === true
+		);
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Read the app until it runs signed in or shows its QR code, never
+ * navigating. When the budget ends, the last state read counts.
  */
 async function waitForBootedState(
 	page: MainWorldPage,
@@ -2584,7 +2631,12 @@ async function waitForBootedState(
 	attempt = 0,
 ): Promise<SessionState> {
 	const state = await readSessionState(page);
-	if (state !== "loading" || attempt + 1 >= timings.bootAttempts) return state;
+	if (
+		state === "signed_out" ||
+		attempt + 1 >= timings.bootAttempts ||
+		(state === "signed_in" && (await isRunning(page)))
+	)
+		return state;
 	await wait(timings.bootMs);
 	return waitForBootedState(page, timings, attempt + 1);
 }

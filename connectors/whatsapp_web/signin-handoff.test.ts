@@ -391,3 +391,74 @@ test("fresh link: without a handoff in this run the steady-state budget is kept"
 	assert.deepEqual(r.progress, []);
 	assert.equal(r.states.length, 0);
 });
+
+// ─── A saved profile whose phone unlinked it ─────────────────────────────
+
+/**
+ * The profile still knows its own user while the app starts, then the app
+ * learns that its phone unlinked it and reloads to the QR code. A phone links
+ * it again a few reads later. `collections` says whether the app's chats were
+ * there before that reload.
+ */
+function unlinkedPage(collections: boolean) {
+	let reads = 0;
+	const stage = () => (reads <= 4 ? "stale" : reads <= 10 ? "qr" : "linked");
+	const sandbox = vm.createContext({
+		location: { origin: "https://web.whatsapp.com" },
+		document: { querySelector: () => null },
+		window: {
+			require: (name: string) => {
+				const at = stage();
+				if (name === "WAWebUserPrefsMeUser")
+					return {
+						getMaybeMePnUser: () =>
+							at === "qr" ? null : { _serialized: "15550000000@c.us" },
+						getMaybeMeLidUser: () => null,
+					};
+				if (name === "WAWebStreamModel")
+					return {
+						Stream: {
+							mode: { stale: "OPENING", qr: "QR", linked: "MAIN" }[at],
+						},
+					};
+				if (name === "WAWebCollections")
+					return at === "linked" || (at === "stale" && collections)
+						? { Chat: { getModelsArray: () => [] } }
+						: undefined;
+				throw new Error(`no module ${name}`);
+			},
+		},
+	});
+	return {
+		url: () => "https://web.whatsapp.com/",
+		goto: async () => assert.fail("no navigation expected"),
+		evaluate: async (script: unknown) => {
+			reads += 1;
+			return await vm.runInContext(String(script), sandbox);
+		},
+	};
+}
+
+for (const collections of [false, true])
+	test(`signin handoff: a profile that its phone unlinked gets the QR code, chats loaded before: ${String(collections)}`, async () => {
+		const page = unlinkedPage(collections);
+		const live = await probeSession({ page } as never);
+		assert.equal(live, false, "a client that does not run yet is not live");
+		const h = handoff();
+		await ensureSession({ ...h.hooks, page } as unknown as EnsureArgs, {
+			...FAST,
+			bootAttempts: 10,
+		});
+		assert.deepEqual(h.assists, [WHATSAPP_LOGIN_MESSAGE]);
+		assert.deepEqual(h.completions, ["resolved"]);
+	});
+
+test("signin handoff: a signed-in client that never reports running goes on when the wait ends", async () => {
+	const { page } = linkingPage({
+		qrReads: 0,
+		syncingPolls: Number.POSITIVE_INFINITY,
+	});
+	const h = handoff();
+	await ensureSession({ ...h.hooks, page } as unknown as EnsureArgs, FAST);
+	assert.deepEqual(h.assists, []);
+});
