@@ -93,6 +93,20 @@ test("mediaUrlOf: falls back to the first carousel slide's image", () => {
 	assert.equal(url, "https://example.com/slide1.jpg");
 });
 
+test("mediaUrlOf skips absent candidate URLs without changing image order", () => {
+	const url = "https://example.invalid/preview.jpg";
+	const candidates = [{}, { url: "" }, { url }, { url: "https://example.invalid/other.jpg" }];
+	assert.equal(mediaUrlOf({ image_versions2: { candidates } }), url);
+	assert.equal(mediaUrlOf({ carousel_media: [{ image_versions2: { candidates } }] }), url);
+});
+
+test("mediaUrlOf passes over an empty picture entry", () => {
+	const url = "https://example.invalid/preview.jpg";
+	const candidates = [null as unknown as { url?: string }, { url }];
+	assert.equal(mediaUrlOf({ image_versions2: { candidates } }), url);
+	assert.equal(mediaUrlOf({ carousel_media: [{ image_versions2: { candidates } }] }), url);
+});
+
 test("mediaUrlOf: returns null (not empty string) when no image is present", () => {
 	assert.equal(mediaUrlOf({}), null);
 });
