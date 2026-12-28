@@ -1704,8 +1704,10 @@ export function isActualReturn(status: string | null | undefined): boolean {
 	}
 	// Affirmative phrases win even when eligibility text is also present.
 	// Window/eligibility wording alone does not match these phrases.
-	const actions = status.replace(/\b(?:can|may)(?:\s+(?:also|still|only|\w+ly))?\s+be\s+returned\b/gi, "");
-	return /\breturned\b|\breturn\s+(?:is\s+)?(?:started|complete|received)\b|\brefund\s+(?:has\s+been\s+)?issued\b|\brefunded\b/i.test(
+	const actions = status
+		.replace(/\b(?:(?:can(?:not)?|could|may)(?:\s+(?:no\s+longer|also|still|only|\w+ly))*|(?:in)?eligible\s+to)\s+be(?:\s+\w+ly)?\s+returned(?:\s+or\s+refunded)?\b/gi, "")
+		.replace(/(?:\bnot|\bnever|\bno\s+items?|n['’]t)(?:\s+(?:yet|be|been|was|were|\w+ly))*\s+(?:returned|refunded)\b/gi, "");
+	return /\breturned\b|\breturn\s+(?:(?:is|was|has\s+been)\s+)?(?:started|completed?|received)\b|\brefund\s+(?:(?:was|has\s+been)\s+)?issued\b|\brefunded\b/i.test(
 		actions,
 	);
 }
