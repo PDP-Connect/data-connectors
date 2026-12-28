@@ -400,6 +400,7 @@ export async function collectGoogleMapsDataPortability(
 	// A host drops the positions of a run that fails, and with them the number
 	// of an export asked for in this run, which Google will not give again.
 	let failure: unknown;
+	let failureGroup: string | undefined;
 	let asked = false;
 	for (const resourceGroup of resourceGroups) {
 		let record: ArchiveJobRecord;
@@ -413,6 +414,7 @@ export async function collectGoogleMapsDataPortability(
 				timeRange,
 			});
 		} catch (error) {
+			if (failure == null) failureGroup = resourceGroup;
 			failure ??= error;
 			continue;
 		}
@@ -456,7 +458,7 @@ export async function collectGoogleMapsDataPortability(
 	if (failure !== undefined) {
 		if (!asked) throw failure;
 		await ctx.progress(
-			"A Google Maps export could not be read or asked for; the next sync tries again",
+			`The Google Maps export for ${failureGroup} could not be read or asked for; the next sync tries again`,
 			{ stream: "archive_jobs" },
 		);
 	}

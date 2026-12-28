@@ -484,6 +484,15 @@ test("Google Maps Data Portability checkpoints each job before a later group fai
 		clientFactory: () => failedClient,
 		env,
 	});
+	assert.ok(
+		first.messages.some(
+			(message) =>
+				message.type === "PROGRESS" &&
+				message.message ===
+					"The Google Maps export for myactivity.maps could not be read or asked for; the next sync tries again",
+		),
+		"the person is told which group is missing",
+	);
 	const checkpoint = first.messages.find((message) => message.type === "STATE");
 	assert.ok(checkpoint);
 	assert.equal(checkpoint.stream, "archive_jobs");
