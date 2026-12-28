@@ -2445,6 +2445,14 @@ export async function collectTikTok(
 				positionSaved: true, read: considered,
 			}) : { type: "SKIP_RESULT", stream: COLLECTION_ITEMS, reason: "tiktok_list_deferred",
 				message, recovery_hint: TIKTOK_LIST_DEFERRED.recovery_hint });
+		} else if (ctx.collectionMode === "full_refresh" && savedCollections === undefined &&
+			(gaps.length > 0 || listed === null)) {
+			// The desktop app does not read a gap: it replaces the stored videos of
+			// a stream that has no notice. With no saved place, the notice holds
+			// none back.
+			await ctx.emit({ type: "SKIP_RESULT", stream: COLLECTION_ITEMS, reason: "tiktok_list_deferred",
+				message: "Some TikTok collections could not be read in full, so the videos saved before are kept. A later sync tries again.",
+				recovery_hint: TIKTOK_LIST_DEFERRED.recovery_hint });
 		}
 		return null;
 	};
