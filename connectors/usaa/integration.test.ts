@@ -1761,6 +1761,7 @@ test("hydrateStatementPdfs: failed Documents navigation stops before row lookup"
 
 test("hydrateStatementPdfs: missing Download menuitem emits structural menu facts only", async () => {
 	const locator = (count: number) => ({
+		allInnerTexts: async (): Promise<string[]> => ["", "Apr 1, 2026", ""],
 		click: async (): Promise<void> => undefined,
 		count: async (): Promise<number> => count,
 		filter: () => locator(0),
@@ -2036,4 +2037,99 @@ test("usaa manifest: successful manual runs have a bounded freshness window", ()
 	const policy = manifest.capabilities?.refresh_policy;
 	assert.equal(policy?.recommended_mode, "manual");
 	assert.equal(policy?.maximum_staleness_seconds, 86_400);
+});
+
+test("hydrateStatementPdfs: a row that now holds another statement is not downloaded for this one", async () => {
+	let clicks = 0;
+	const locator = (count: number, cells: string[] = []) => ({
+		allInnerTexts: async (): Promise<string[]> => cells,
+		click: async (): Promise<void> => {
+			clicks += 1;
+		},
+		count: async (): Promise<number> => count,
+		filter: () => locator(0),
+		first: () => locator(count, cells),
+		last: () => locator(count, cells),
+		locator: () => locator(count, cells),
+		nth: () => locator(count, cells),
+	});
+	const page = {
+		keyboard: { press: async (): Promise<void> => undefined },
+		locator: (selector: string) =>
+			selector === "tbody tr"
+				? locator(1, ["STATEMENT - CHECKING", "Apr 1, 2026", "CHECKING *2222"])
+				: locator(1),
+		url: (): string => "https://www.usaa.com/my/documents",
+	} as never;
+	const skipped: string[] = [];
+
+	const hydrated = await hydrateStatementPdfs({
+		page,
+		statements: [
+			{
+				account_id: null,
+				account_reference: "CHECKING *1111",
+				date_delivered: "2026-04-01",
+				id: "opaque-statement-id",
+				rowIndex: 0,
+				title: "STATEMENT - CHECKING",
+			},
+		],
+		onSkip: ({ reason }) => {
+			skipped.push(reason);
+		},
+	});
+
+	assert.deepEqual(hydrated, []);
+	assert.deepEqual(skipped, ["row_missing"]);
+	assert.equal(clicks, 0);
+});
+
+test("hydrateStatementPdfs: a row whose date was not read is downloaded only for the same date text, once", async () => {
+	let clicks = 0;
+	const run = async (shownDate: string, listedDates: string[]) => {
+		const cells = ["STATEMENT - CHECKING", shownDate, "CHECKING *1111"];
+		const locator = (count: number): Record<string, unknown> => ({
+			allInnerTexts: async (): Promise<string[]> => cells,
+			click: async (): Promise<void> => {
+				clicks += 1;
+			},
+			count: async (): Promise<number> => count,
+			filter: () => locator(0),
+			first: () => locator(count),
+			last: () => locator(count),
+			locator: () => locator(count),
+			nth: () => locator(count),
+		});
+		const page = {
+			keyboard: { press: async (): Promise<void> => undefined },
+			locator: (selector: string) => locator(selector === "tbody tr" ? 1 : 0),
+			url: (): string => "https://www.usaa.com/my/documents",
+		} as never;
+		const skipped: string[] = [];
+		await hydrateStatementPdfs({
+			page,
+			statements: listedDates.map((date, rowIndex) => ({
+				account_id: null,
+				account_reference: "CHECKING *1111",
+				date_delivered: null,
+				date_listed: date,
+				id: `opaque-statement-${rowIndex}`,
+				rowIndex,
+				title: "STATEMENT - CHECKING",
+			})),
+			onSkip: ({ reason }) => {
+				skipped.push(reason);
+			},
+		});
+		return skipped;
+	};
+
+	assert.deepEqual(await run("period B", ["period A"]), ["row_missing"]);
+	assert.deepEqual(await run("period A", ["period A", "period A"]), [
+		"row_missing",
+		"row_missing",
+	]);
+	assert.equal(clicks, 0);
+	assert.notDeepEqual(await run("period A", ["period A"]), ["row_missing"]);
 });

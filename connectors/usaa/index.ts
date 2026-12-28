@@ -352,6 +352,7 @@ export function buildIndexRows(
 				account_id: resolveAccountIdForRef(accountReference ?? "", accounts),
 				title: d.title,
 				date_delivered: isoDate(d.date_delivered),
+				date_listed: d.date_delivered,
 				account_reference: accountReference,
 			};
 		});
