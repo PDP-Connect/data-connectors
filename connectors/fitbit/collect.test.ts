@@ -33,6 +33,8 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { TerminalError } from "../../packages/polyfill-connectors/src/terminal-error.ts";
 import {
+	canonicalMembers,
+	canonicalRows,
 	canonicalSleepLogs,
 	canonicalZip,
 	csv,
@@ -42,8 +44,11 @@ import {
 	jsonMember,
 	minute,
 	partName,
+	profileCsv,
 	profileMember,
 	restingRow,
+	scoreCsv,
+	sleepScoreMember,
 } from "./__fixtures__/synthetic-export.ts";
 import { writeZip, type ZipMember } from "./__fixtures__/zip.ts";
 import {
@@ -1445,4 +1450,86 @@ test("missing days alongside an unreadable value or bounded period save no curso
 	assert.equal(bad.messages.some(m => m.type === "STATE"), false);
 	const bounded = await importMembers(dailyMembers(janDays(8, 15)), [{ name: "daily_summaries", time_range: { since: "2026-01-01" } }], saved);
 	assert.equal(bounded.messages.some(m => m.type === "STATE"), false);
+});
+
+// ─── A stream that was left out ──────────────────────────────────────────
+
+test("a doubled file that holds only left-out data does not refuse the upload; two folders always do", async () => {
+	const rows = canonicalRows();
+	const sleepOnly = (root?: string) =>
+		jsonMember("sleep-2026-03-14.json", rows.sleep, root);
+	/** One import of an export in parts, each part under its own middle number. */
+	const run = async (
+		streams: readonly string[],
+		...parts: (readonly ZipMember[])[]
+	) => {
+		const dir = mkdtempSync(join(TEMP, "export-"));
+		for (const [index, members] of parts.entries()) {
+			writeZip(join(dir, partName(1, index + 1)), members);
+		}
+		process.env.FITBIT_EXPORT_DIR = dir;
+		const fake = fakeContext(streams.map((name) => ({ name })));
+		await collectFitbit(fake.ctx);
+		return fake;
+	};
+	const refusals = (fake: Fake) =>
+		fake.messages.flatMap((message) =>
+			message.type === "SKIP_RESULT" && message.reason === "source_unreadable"
+				? [message.stream]
+				: [],
+		);
+	const secondRoot = [
+		[...canonicalMembers(), sleepOnly("Copy/Takeout/Fitbit/")],
+	];
+	const doubled = [canonicalMembers(), [sleepOnly()]];
+	const doubledScore = [
+		canonicalMembers(),
+		[{ name: sleepScoreMember(), data: scoreCsv() }],
+	];
+	const doubledProfile = [
+		canonicalMembers(),
+		[{ name: profileMember(), data: profileCsv() }],
+	];
+	const all = ["activities", "daily_summaries", "sleep"];
+	const notSleep = ["activities", "daily_summaries"];
+
+	for (const [streams, parts] of [
+		[notSleep, doubled],
+		[notSleep, doubledScore],
+		[["activities", "sleep"], doubledProfile],
+	] as const) {
+		const fake = await run(streams, ...parts);
+		assert.deepEqual(refusals(fake), [], streams.join());
+		assert.deepEqual(
+			fake.records,
+			(await run(streams, canonicalMembers())).records,
+		);
+	}
+
+	for (const [streams, parts] of [
+		[all, doubled],
+		[all, doubledScore],
+		[all, doubledProfile],
+		[["sleep"], doubled],
+		[["daily_summaries"], doubledProfile],
+	] as const) {
+		assert.deepEqual(refusals(await run(streams, ...parts)), [...streams]);
+	}
+
+	// Another folder may be another person's export, whatever is asked.
+	for (const streams of [
+		all,
+		notSleep,
+		["activities", "sleep"],
+		["daily_summaries", "sleep"],
+		["activities"],
+		["daily_summaries"],
+		["sleep"],
+	]) {
+		assert.deepEqual(
+			refusals(await run(streams, ...secondRoot)),
+			streams,
+			streams.join(),
+		);
+	}
 });

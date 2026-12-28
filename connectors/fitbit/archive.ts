@@ -810,9 +810,18 @@ function memberOrder(a: KeptName, b: KeptName): number {
  * Checks every part and merges their listings into one export. Any refused
  * part refuses the upload, with the most urgent failure (the device, then too
  * large, then unreadable; the first part to fail among equals), since a
- * family could live in any part.
+ * family could live in any part. A name in two middle numbers refuses the
+ * upload only when it holds data of an asked stream.
  */
-export function inspectExport(parts: readonly OpenPart[]): ExportInspection {
+export function inspectExport(
+	parts: readonly OpenPart[],
+	streams: readonly DataStream[] = DATA_STREAMS,
+): ExportInspection {
+	const asked = new Set<MemberKind>(
+		streams.flatMap((stream) => STREAM_FAMILIES[stream]),
+	);
+	if (streams.includes("sleep")) asked.add("sleep_score");
+	if (streams.includes("daily_summaries")) asked.add("profile");
 	const listings: PartListing[] = [];
 	let failed: Extract<PartInspection, { ok: false }> | null = null;
 	for (const { fd, size } of parts) {
@@ -852,7 +861,10 @@ export function inspectExport(parts: readonly OpenPart[]): ExportInspection {
 			const earlier = seen.get(kept.name);
 			if (earlier === undefined) {
 				seen.set(kept.name, { kept, part });
-			} else if (parts[earlier.part]?.group !== parts[part]?.group) {
+			} else if (
+				asked.has(kept.kind) &&
+				parts[earlier.part]?.group !== parts[part]?.group
+			) {
 				return refused("parts");
 			} else {
 				duplicated.set(kept.name, kept);

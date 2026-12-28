@@ -1806,7 +1806,7 @@ async function collectParts(
 	parts: readonly OpenPart[],
 	exportedAt: string | null,
 ): Promise<void> {
-	const inspection = inspectExport(parts);
+	const inspection = inspectExport(parts, streams);
 	if (!inspection.ok) {
 		const { failure, code } = inspection;
 		return failAll(
