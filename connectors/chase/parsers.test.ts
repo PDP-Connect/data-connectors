@@ -275,6 +275,9 @@ test("ofxNumber: coerces numeric strings, returns null otherwise", () => {
 	assert.equal(ofxNumber("42.5"), 42.5);
 	assert.equal(ofxNumber(7), 7);
 	assert.equal(ofxNumber(""), null);
+	assert.equal(ofxNumber(" \t\n "), null);
+	assert.equal(ofxNumber(" 0 "), 0);
+	assert.equal(ofxNumber(" -42.5 "), -42.5);
 	assert.equal(ofxNumber("not a num"), null);
 	assert.equal(ofxNumber(null), null);
 	assert.equal(ofxNumber(undefined), null);

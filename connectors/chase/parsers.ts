@@ -297,7 +297,7 @@ export function ofxNumber(v: OfxValue): number | null {
 	} else {
 		s = "";
 	}
-	if (!s) {
+	if (!s.trim()) {
 		return null;
 	}
 	const n = Number(s);
