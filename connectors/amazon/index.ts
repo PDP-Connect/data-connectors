@@ -787,11 +787,20 @@ export function calendarYearOf(emittedAt: string): number {
 	return new Date(emittedAt).getFullYear();
 }
 
-async function discoverYears(
-	page: Page,
+/**
+ * The years Amazon lists, newest first. `failed` is true only when
+ * reading the year select AND reading the year links both threw: then
+ * no older year was even looked for, so the caller must not claim the
+ * whole history was read. The current year is still returned, and
+ * still read. One reading throwing while the other finds years, and
+ * neither throwing while nothing is found, are not failures.
+ */
+export async function discoverYears(
+	page: Pick<Page, "evaluate">,
 	currentYear: number,
-): Promise<number[]> {
+): Promise<{ failed: boolean; years: number[] }> {
 	// Try select#time-filter first, then link patterns.
+	let selectFailed = false;
 	const fromSelect = await page
 		.evaluate((): string[] => {
 			const sel =
@@ -802,7 +811,11 @@ async function discoverYears(
 			}
 			return [...sel.options].map((o) => o.value).filter(Boolean);
 		})
-		.catch((): string[] => []);
+		.catch((): string[] => {
+			selectFailed = true;
+			return [];
+		});
+	let linksFailed = false;
 	const fromLinks = await page
 		.evaluate((): string[] => {
 			const links = [
@@ -812,7 +825,10 @@ async function discoverYears(
 				.map((a) => a.getAttribute("href"))
 				.filter((v): v is string => Boolean(v));
 		})
-		.catch((): string[] => []);
+		.catch((): string[] => {
+			linksFailed = true;
+			return [];
+		});
 	const years = new Set<number>();
 	for (const v of [...fromSelect, ...fromLinks]) {
 		const m = YEAR_VALUE_RE.exec(v);
@@ -823,7 +839,10 @@ async function discoverYears(
 	if (years.size === 0) {
 		years.add(currentYear);
 	}
-	return [...years].sort((a, b) => b - a); // newest first
+	return {
+		failed: selectFailed && linksFailed,
+		years: [...years].sort((a, b) => b - a), // newest first
+	};
 }
 
 // ─── Per-order detail fetch ──────────────────────────────────────────────
@@ -4476,10 +4495,8 @@ if (isMainModule(import.meta.url)) {
 			}
 
 			await progress("Amazon session verified; discovering years");
-			const discoveredYears = await discoverYears(
-				page,
-				calendarYearOf(emittedAt),
-			);
+			const discovery = await discoverYears(page, calendarYearOf(emittedAt));
+			const discoveredYears = discovery.years;
 			let years: number[];
 			// Targeted-year override for spot checks and explicit backfills.
 			// Bypasses incremental planning entirely.
@@ -4535,15 +4552,20 @@ if (isMainModule(import.meta.url)) {
 					waitingOrders,
 					shortDetailReads,
 				);
-			const { ordersSeen, ordersStateEmitted, yearSweepFinished } =
-				await walkOrderYears(
-					page,
-					deps,
-					flags,
-					years,
-					priorWalk,
-					buildOrdersStateCursor,
-				);
+			const {
+				ordersSeen,
+				ordersStateEmitted,
+				yearSweepFinished: walkFinished,
+			} = await walkOrderYears(
+				page,
+				deps,
+				flags,
+				years,
+				priorWalk,
+				buildOrdersStateCursor,
+			);
+			// Without the list of years, the walk did not cover the whole history.
+			const yearSweepFinished = walkFinished && !discovery.failed;
 			// NO ORDERS ON THIS STORE. Every year Amazon lists came back empty and
 			// this connection never stored an order: either the account has never
 			// ordered, or it orders on another Amazon store (a Canadian account
@@ -4551,6 +4573,7 @@ if (isMainModule(import.meta.url)) {
 			// which store was read, so the person can pick theirs.
 			if (
 				wantsOrders &&
+				!discovery.failed &&
 				!process.env.PDPP_AMAZON_YEARS &&
 				noOrdersOnStore(years, ordersSeen, yearsState)
 			) {
@@ -4571,6 +4594,25 @@ if (isMainModule(import.meta.url)) {
 					type: "STATE",
 					stream: "orders",
 					cursor: buildOrdersStateCursor(),
+				});
+			}
+
+			// Both year readings threw: only the current year was read, so
+			// say so in a form the next sync retries, and claim no complete
+			// coverage below. The plain skip also keeps the older position,
+			// so the current year is read again rather than left as the
+			// whole history.
+			if (discovery.failed && (wantsOrders || wantsItems)) {
+				await emit({
+					type: "SKIP_RESULT",
+					stream: wantsOrders ? "orders" : "order_items",
+					reason: "list_page_read_failed",
+					message: `Amazon's list of order years could not be read, so only ${calendarYearOf(emittedAt)} was read this time; the next sync will look for the older years again.`,
+					recovery_hint: { action: "retry_by_runtime", retryable: true },
+					diagnostics: {
+						current_year: calendarYearOf(emittedAt),
+						years_read: years.length,
+					},
 				});
 			}
 
