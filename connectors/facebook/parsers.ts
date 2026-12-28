@@ -152,7 +152,8 @@ export function safeText(
 	max = 20_000,
 ): string | null {
 	if (typeof value !== "string" || value.length === 0) return null;
-	const result = safeTextPreview(value, max);
+	// A cut text gets a mark after the limit given, so its limit is one less.
+	const result = safeTextPreview(value, value.length > max ? max - 1 : max);
 	if (result.kind === "binary") {
 		// Text Facebook sent that cannot be stored as text is not "no text":
 		// the item is unreadable and its stream must not checkpoint.

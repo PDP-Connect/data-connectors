@@ -23,6 +23,7 @@ import {
 	matchTimelineConnection,
 	missingConnectionError,
 	newTextCounter,
+	safeText,
 	nodeOf,
 	parseActivityNode,
 	parseCapturedGraphqlRequest,
@@ -1082,5 +1083,38 @@ describe("GraphQL read-path intersection", () => {
 				.size,
 			2,
 		);
+	});
+});
+
+describe("very long text", () => {
+	it("keeps a post longer than the record holds, cut to fit", () => {
+		const node = firstEdgeNode(loadFixture(TIMELINE), matchTimelineConnection);
+		const story = ((node.comet_sections as JsonRecord).content as JsonRecord)
+			.story as JsonRecord;
+		story.message = { text: "x".repeat(70_000) };
+		const parsed = parsePostNode(node, TIMELINE_VIEWER, newTextCounter());
+		assert.equal(parsed.kind, "post");
+		if (parsed.kind !== "post") return;
+		const checked = validateRecord("posts", { ...parsed.record });
+		assert.equal(checked.ok, true, JSON.stringify(checked).slice(0, 200));
+		assert.ok(parsed.record.text?.endsWith("…"));
+	});
+});
+
+describe("text at the limit of the record", () => {
+	const cut = (value: string, max: number) =>
+		safeText(value, newTextCounter(), max);
+
+	it("keeps a text of exactly the limit whole, and cuts only a longer one", () => {
+		for (const max of [1000, 60_000]) {
+			assert.equal(cut("x".repeat(max), max), "x".repeat(max));
+			assert.equal(cut("x".repeat(max + 1), max), `${"x".repeat(max - 1)}…`);
+		}
+	});
+
+	it("does not cut through an emoji, and gives the same text each time", () => {
+		const long = `${"x".repeat(998)}${"😀".repeat(10)}`;
+		assert.equal(cut(long, 1000), `${"x".repeat(998)}…`);
+		assert.equal(cut(long, 1000), cut(long, 1000));
 	});
 });
