@@ -3079,3 +3079,60 @@ test("a round that completes as the message budget runs out says no servers are 
 	const searched = new Set(runs.flatMap(({ searched }) => [...searched]));
 	assert.deepEqual([...searched].sort(), [...ids].sort());
 });
+
+test("a message deleted between two pages does not hide the one after it", async () => {
+	const all = messagesBy(OWNER, 50);
+	let listed = all;
+	const fake = fakeDiscord({
+		respond: discordApi({ [SERVER_A]: all }, (path) => {
+			const url = new URL(path, ORIGIN);
+			if (!url.pathname.endsWith("/messages/search")) return undefined;
+			const offset = Number(url.searchParams.get("offset"));
+			// One message of the first page is deleted after that page is read.
+			if (offset > 0) listed = all.filter((message) => message !== all[3]);
+			return {
+				status: 200,
+				body: {
+					total_results: listed.length,
+					messages: listed
+						.slice(offset, offset + SEARCH_PAGE)
+						.map((message) => [message]),
+				},
+			};
+		}),
+	});
+	const h = harness(fake, ["messages"]);
+	await collectDiscordBrowser(h.ctx, fast());
+	// The deleted one was already read; every other one is read once.
+	assert.equal(h.of("messages").length, 50);
+	assert.equal(new Set(h.of("messages").map((record) => record.id)).size, 50);
+	assert.deepEqual(
+		searches(fake).map((call) => call.path.split("offset=")[1]),
+		["0", "25", "24"],
+	);
+});
+
+// The one that cannot be read ends the first page, alone or before a readable one.
+for (const [at, deleted] of [[24, 1], [23, 2]] as const) {
+	test(`a message that cannot be read is counted once when a page is read again: number ${at}`, async () => {
+		const all = messagesBy(OWNER, 60);
+		let listed = all;
+		const fake = fakeDiscord({ respond: discordApi({ [SERVER_A]: all }, (path) => {
+			const url = new URL(path, ORIGIN);
+			if (!url.pathname.endsWith("/messages/search")) return undefined;
+			const offset = Number(url.searchParams.get("offset"));
+			// Messages not read yet are deleted after the first page.
+			if (offset > 0) listed = all.filter((_, index) => index < 40 || index >= 40 + deleted);
+			return ok({
+				total_results: listed.length,
+				messages: listed.slice(offset, offset + SEARCH_PAGE)
+					.map((message) => message === all[at] ? [{ hit: true }] : [message]),
+			});
+		}) });
+		const h = harness(fake, ["messages"], {}, { collectionMode: "incremental" });
+		const lines = await captureDiagnostics(() => collectDiscordBrowser(h.ctx, fast()));
+		assert.equal(lines.filter((line) => line.includes("search_hits_unreadable")).length, 1);
+		const saved = h.cursor("messages") as { servers: Record<string, { repair?: { unreadable?: number }[] }> };
+		assert.deepEqual(saved.servers[SERVER_A]?.repair?.map((range) => range.unreadable), [1]);
+	});
+}
