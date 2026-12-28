@@ -835,6 +835,10 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			);
 		};
 		let oldestSeen: string | null = null;
+		// Matches Discord counted with the last page, and the message up to
+		// which all is handled when the walk has to step back.
+		let total: number | null = null;
+		let handled: string | null = null;
 		// The unreadable hits since the last readable one, `above`. The next
 		// readable hit closes their range, also when it is on the next page. When
 		// the walk is cut before that, its resume range covers them.
@@ -902,6 +906,15 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			const page = parseSearchPage(outcome.json, server);
 			if (!page.ok) return { kind: "stop", stop: "source_unreadable" };
 			if (page.indexing) indexing = true;
+			// Messages deleted since the last page move the rest up, past this
+			// offset: step back by as many and read again.
+			const gone: number = total === null ? 0 : total - page.total;
+			total = page.total;
+			if (gone > 0 && offset > 0) {
+				offset = Math.max(0, offset - gone);
+				handled = oldestSeen;
+				continue;
+			}
 			const refused = page.hits.filter((hit) => isOwnMessage(hit, ownerId) && !validateRecord(MESSAGES, hit.record).ok);
 			const unreadablePositions = [...page.unreadablePositions, ...refused.map((hit) => hit.position)].sort((a, b) => a - b);
 			if (unreadablePositions.length > 0) {
@@ -938,6 +951,9 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 			for (const hit of page.hits) {
 				// The overlap re-read: already handled, never charged to the budget.
 				if (anchor !== null && compareSnowflakes(hit.id, anchor) >= 0) {
+					continue;
+				}
+				if (handled !== null && compareSnowflakes(hit.id, handled) >= 0) {
 					continue;
 				}
 				const hitMs = idMs(hit.id);
@@ -1023,6 +1039,7 @@ async function searchServer(walk: ServerWalk): Promise<ServerOutcome> {
 				anchor = cutGap().max_id;
 				skip = new Set(groupIds);
 				offset = 0;
+				total = handled = null;
 				// The next slice lists again what came after the last readable hit.
 				open = null;
 			} else {
