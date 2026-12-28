@@ -39,6 +39,7 @@ import type { CalendarSketch, IcalState, IcsEventOut, IcsSource } from "./types.
 
 // A browser saves a second "basic.ics" as "basic (1).ics".
 const COPY_NUMBER_RE = / ?\((\d+)\)$/;
+const FETCH_TIMEOUT_MS = 120_000;
 
 /** RFC 5545 §3.1: folding may split a multi-byte UTF-8 sequence; undo it before decoding. */
 function decodeIcs(bytes: Uint8Array): string {
@@ -47,7 +48,11 @@ function decodeIcs(bytes: Uint8Array): string {
 }
 
 async function fetchIcs(url: string): Promise<string> {
-	const res = await fetch(subscriptionAddress(url));
+	// A server that never answers would hold up every source after it. The
+	// limit covers the body too.
+	const res = await fetch(subscriptionAddress(url), {
+		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+	});
 	if (!res.ok) {
 		throw new Error(`ics_fetch_${res.status}: ${url}`);
 	}
