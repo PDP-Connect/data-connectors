@@ -344,6 +344,40 @@ describe("collectFacebook", () => {
 		assert.equal(h.calls.length, 0);
 	});
 
+	it("asks a second time for a last page that only repeats what was read", async () => {
+		const first = () =>
+			friendsPage(0, { end_cursor: "c1", has_next_page: true });
+		const again = () =>
+			friendsPage(0, { end_cursor: null, has_next_page: false });
+		const rest = () =>
+			friendsPage(1000, { end_cursor: null, has_next_page: false });
+		const run = async (replies: JsonRecord[]) => {
+			const h = harness({
+				streams: ["friends"],
+				pages: {
+					[ME]: meSnapshot,
+					[FRIENDS_URL]: {
+						landedUrl: FRIENDS_URL,
+						scripts: [preloaded("adp_f", { data: first().data })],
+					},
+				},
+				captured: [FRIENDS_OP],
+				replies: replies.map((reply) => response(reply)),
+			});
+			await collectFacebook(h.ctx, h.services);
+			assert.deepEqual(h.failures, []);
+			return h;
+		};
+		const whole = await run([rest()]);
+		assert.equal(whole.calls.length, 1);
+		const healed = await run([again(), rest()]);
+		assert.equal(healed.records.length, whole.records.length);
+		// A list that does end there is accepted on the same answer again.
+		const short = await run([again(), again()]);
+		assert.equal(short.calls.length, 2);
+		assert.ok(stateFor(short, "friends"));
+	});
+
 	it("does not claim completion when the cursor repeats", async () => {
 		const h = harness({
 			streams: ["friends"],
