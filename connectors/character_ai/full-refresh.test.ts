@@ -92,7 +92,13 @@ class Account {
 			const [, kind, id = ""] =
 				/^\/(turns|chat)\/([0-9a-f-]+)\/$/.exec(req.path) ?? [];
 			if (kind === "chat")
-				return reply({ chat: { chat_id: id, create_time: "no date" } });
+				return reply({
+					chat: {
+						chat_id: id,
+						create_time: this.broken.get(id) === "row" ? "no date" : at(1),
+						character_id: "character",
+					},
+				});
 			if (this.broken.get(id) === "turns") return reply({}, 404);
 			return reply({ turns: this.turns(id), meta: { next_token: null } });
 		},
@@ -248,4 +254,22 @@ test("desktop: a full refresh that stops at its time limit beside a failing chat
 	assert.deepEqual(faults, []);
 	for (const { stored } of syncs)
 		assert.deepEqual(stored, { chats: 9, messages: 18 });
+});
+
+test("desktop: a full refresh of chosen chats or messages does not replace the list left out of", async (t) => {
+	noPauses(t);
+	const source = new Account(3);
+	const narrowed = [
+		[{ name: "chats", resources: [uuid(1)] }, { name: "messages" }],
+		[{ name: "chats" }, { name: "messages", resources: [uuid(1000)] }],
+	];
+	for (const [i, streams] of narrowed.entries()) {
+		const run = await runOnce(
+			{ host: desktop, manifest: MANIFEST, validateRecord, streams, collect: source.collect() },
+			{ positions: {}, gaps: new Map() },
+			true,
+		);
+		// Chosen messages leave the list of chats whole.
+		assert.deepEqual(desktop.decide(run).replaced, i === 0 ? [] : ["chats"], String(i));
+	}
 });

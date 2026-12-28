@@ -1718,10 +1718,19 @@ async function keepStoredChats(
 	if (!ctx.replacesLists) return;
 	// An earlier run of this pass sent its part to a list that it did not replace.
 	const resumed = pass.before !== null;
+	// Chosen chats, messages or dates are not the whole list either.
+	const { scope } = deps;
 	const short = {
-		chats: resumed || pass.covered < pass.considered,
+		chats:
+			resumed ||
+			pass.covered < pass.considered ||
+			scope.chatIds !== null ||
+			scope.chatsRange !== null,
 		messages:
-			resumed || deps.tally.gapKeys.length > 0 || deps.unread.length > 0,
+			resumed ||
+			deps.tally.gapKeys.length > 0 ||
+			deps.unread.length > 0 ||
+			messagesNarrowed(scope),
 	};
 	for (const stream of ["chats", "messages"] as const) {
 		if (!(short[stream] && ctx.requested.has(stream))) continue;
@@ -1730,7 +1739,7 @@ async function keepStoredChats(
 			stream,
 			reason: "character_ai_chats_deferred",
 			message:
-				"Some Character.AI chats could not be read completely. What was copied of them before stays, and a later sync tries them again.",
+				"Not every Character.AI chat was read: some could not be read, or only chosen ones were asked for. What was copied of the others before stays.",
 			recovery_hint: RETRY_BY_RUNTIME,
 		});
 	}
