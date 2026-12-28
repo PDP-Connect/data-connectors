@@ -177,6 +177,7 @@ export interface DiscordCollectContext {
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
 	page: DiscordPage;
+	replacesLists?: BrowserCollectContext["replacesLists"];
 	requested: BrowserCollectContext["requested"];
 	state: Record<string, unknown>;
 }
@@ -1575,7 +1576,7 @@ export async function collectDiscordBrowser(
  * servers have been resolved. The API interface is an already established
  * reader; this phase never establishes a session or opens any transport. */
 export async function collectMessageInventory(
-	ctx: Pick<DiscordCollectContext, "collectionMode" | "emit" | "emitRecord" | "requested" | "state">,
+	ctx: Pick<DiscordCollectContext, "collectionMode" | "emit" | "emitRecord" | "replacesLists" | "requested" | "state">,
 	{
 		api, options, ownerId, serverIds, serverNames, captureStatus,
 		unreadServers = 0,
@@ -1590,7 +1591,14 @@ export async function collectMessageInventory(
 		unreadServers?: number;
 	},
 ): Promise<void> {
-	const place = openPlace(ctx, {
+	// A server behind an unreadable entry is not searched. An app that replaces
+	// its list would drop that server's messages; beside a notice it keeps them,
+	// and saves no place.
+	const keepsList = ctx.replacesLists === true && unreadServers > 0;
+	const placeCtx: typeof ctx = keepsList
+		? { ...ctx, emit: (m) => (m.type === "STATE" ? Promise.resolve() : ctx.emit(m)) }
+		: ctx;
+	const place = openPlace(placeCtx, {
 		deferredReason: "discord_run_limit_deferred",
 		// An unreadable server entry is owed beside the messages.
 		names:
@@ -1812,12 +1820,20 @@ export async function collectMessageInventory(
 		listed += 1;
 	}
 	part.page(listed);
-	if (unreadServers > 0)
-		await ctx.emit({
-			type: "PROGRESS",
-			stream: MESSAGES,
-			message: `${plural(unreadServers, "server", "servers")} in your Discord list could not be read, so their messages were not searched.`,
-		});
+	if (unreadServers > 0) {
+		const message = `${plural(unreadServers, "server", "servers")} in your Discord list could not be read, so their messages were not searched.`;
+		await ctx.emit(
+			keepsList
+				? {
+						type: "SKIP_RESULT",
+						stream: MESSAGES,
+						reason: "discord_records_unreadable",
+						recovery_hint: { action: "retry_on_connector_upgrade", retryable: false },
+						message,
+					}
+				: { type: "PROGRESS", stream: MESSAGES, message },
+		);
+	}
 
 	const result = {
 		at: {
