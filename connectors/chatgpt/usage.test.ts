@@ -165,6 +165,10 @@ interface SiteOptions {
 	sharesDown?: boolean;
 	/** Shared conversation ids, paged by offset like the real listing. */
 	shared?: string[];
+	/** The most shares one page holds, below what was asked for. */
+	sharedPageSize?: number;
+	/** Shares the listing counts in `total` but never returns. */
+	sharedMissing?: number;
 }
 
 function listRoute(opts: SiteOptions): Route {
@@ -223,7 +227,10 @@ function siteRoutes(opts: SiteOptions = {}): Record<string, Route> {
 		"/shared_conversations": (_init, url) => {
 			if (opts.sharesDown) return json({ detail: "down" }, 500);
 			const offset = Number(url.searchParams.get("offset") ?? 0);
-			const limit = Number(url.searchParams.get("limit") ?? 100);
+			const limit = Math.min(
+				Number(url.searchParams.get("limit") ?? 100),
+				opts.sharedPageSize ?? 100,
+			);
 			const ids = opts.shared ?? [CANARY_ID];
 			return json({
 				items: ids.slice(offset, offset + limit).map((id) => ({
@@ -232,7 +239,7 @@ function siteRoutes(opts: SiteOptions = {}): Record<string, Route> {
 					title: "CANARY share title",
 					share_url: "https://chatgpt.com/share/CANARY",
 				})),
-				total: ids.length,
+				total: ids.length + (opts.sharedMissing ?? 0),
 			});
 		},
 		"/me": () => json(ENDPOINTS.me),
@@ -1378,6 +1385,29 @@ test("a capped shared list remains incomplete until it fits a fresh walk", async
 	assert.equal(sub(summary, "totals").shared, 4_901);
 	assert.equal(sub(summary, "coverage").listing_complete, true);
 	assert.equal(usageStateCursor(second.harness).usage_resume, undefined);
+});
+
+test("short pages of shared links are read up to the total the listing gives", async () => {
+	process.env[CHATGPT_USAGE_DETAIL_ENV] = "none";
+	const site = {
+		conversations: many(60),
+		shared: Array.from({ length: 60 }, (_, i) => rawConvId(i)),
+		sharedPageSize: 25,
+	};
+	const whole = runHarness(["usage_summary"], { site });
+	await whole.run();
+	const [summary] = records(whole.harness, "usage_summary");
+	assert.equal(sub(summary, "totals").shared, 60);
+	assert.equal(sub(summary, "coverage").listing_complete, true);
+
+	// The listing ends before its own total: the count is unknown, not 60.
+	const short = runHarness(["usage_summary"], {
+		site: { ...site, sharedMissing: 5 },
+	});
+	await short.run();
+	const [partial] = records(short.harness, "usage_summary");
+	assert.equal(sub(partial, "totals").shared, null);
+	assert.equal(sub(partial, "coverage").listing_complete, false);
 });
 
 test("a full summary replaces a partial one, also when it equals the last full one", async () => {
