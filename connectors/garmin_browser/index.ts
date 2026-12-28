@@ -1769,11 +1769,14 @@ async function replayActivities(s: StreamRun, grant: DayRange): Promise<void> {
 		if(REPLAY_TURNS[round.turn]==="deep") round.deep_failed=[...(round.deep_failed??[]),piece];
 	};
 	if(rows===null) remember();
-	// A row that cannot be read is reported by deliver. It must not hold the
-	// round at this window either.
+	// A row that cannot be read must not hold the round at this window either.
+	// The single pass through the deeper years remembers its place too, or the
+	// activity would never be asked for again.
 	try {
+		let unreadable=false;
 		for(const row of rows??[])
-			await deliver(ctx,"activities",rowRecord("activities",row,piece),s.range);
+			if(await deliver(ctx,"activities",rowRecord("activities",row,piece),s.range)) unreadable=true;
+		if(unreadable) remember();
 	} catch(error) {
 		if(tries>=2) {
 			remember();
