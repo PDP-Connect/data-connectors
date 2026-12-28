@@ -2248,3 +2248,57 @@ test("a full refresh tries given-up details even when healthy debt fills the owe
 		(id) => { turns.push(id); return 200; });
 	assert.deepEqual(turns.filter((id) => givenUp.includes(id)).sort(), givenUp);
 });
+
+/** strava.com answering page 1 wrongly once, then as `pages` says. */
+const wrongOnce = (
+	pages: Record<string, string>,
+	wrong: string,
+	log: string[] = [],
+): Fetcher => {
+	let answered = false;
+	return (url, init) => {
+		const real = listFetcher(pages, log)(url, init);
+		if (answered || url.searchParams.get("page") !== "1") return real;
+		answered = true;
+		return json(wrong);
+	};
+};
+const owed = (cursor: unknown): string[] =>
+	(cursor as { pending_detail_ids: string[] }).pending_detail_ids;
+
+test("one mistaken empty or short list page does not wipe the owed details", async () => {
+	const pages = syntheticActivityPages(45);
+	const first = harness(BOTH);
+	await withStrava(listFetcher(pages), () =>
+		collectStravaBrowser(first.ctx, FAST),
+	);
+	assert.equal(owed(first.cursor()).length, 45);
+	const page1 = JSON.parse(pages["1"] as string);
+	for (const wrong of [
+		{ ...page1, models: [], total: 0 },
+		{ ...page1, total: 20 },
+	]) {
+		const h = harness(BOTH, { activities: first.cursor() });
+		await withStrava(wrongOnce(pages, JSON.stringify(wrong)), () =>
+			collectStravaBrowser(h.ctx, { ...FAST, maxDetails: 1 }),
+		);
+		assert.ok(owed(h.cursor()).length >= 44, `total ${wrong.total}`);
+		assert.notEqual(h.skips().length, 0, "not shown as complete");
+	}
+});
+
+test("a list that really is empty now is accepted on its second reading", async () => {
+	const first = harness(BOTH);
+	await withStrava(listFetcher(syntheticActivityPages(5)), () =>
+		collectStravaBrowser(first.ctx, FAST),
+	);
+	const none = { "1": '{"models":[],"page":1,"perPage":20,"total":0}' };
+	const log: string[] = [];
+	const h = harness(BOTH, { activities: first.cursor() });
+	await withStrava(listFetcher(none, log), () =>
+		collectStravaBrowser(h.ctx, FAST),
+	);
+	assert.equal(log.length, 2);
+	assert.deepEqual(owed(h.cursor()), []);
+	assert.deepEqual(h.skips(), []);
+});
