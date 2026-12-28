@@ -382,6 +382,7 @@ async function sync(
 	mayFail = false,
 	upload?: Upload,
 	isSelected?: (file: Record<string, unknown>) => boolean,
+	replacesLists = false,
 ) {
 	let failed: string | null = null;
 	const progress: string[] = [];
@@ -395,6 +396,7 @@ async function sync(
 				progress.push(message);
 			},
 			backup,
+			replacesLists,
 			...(upload ? { upload } : {}),
 			...(isSelected
 				? {
@@ -510,6 +512,33 @@ test("a group the backup knows no members of is not saved as an empty one", asyn
 	assert.ok(r.records("chats").some((c) => c.id === "120@g.us"));
 	assert.ok(r.records("messages").some((m) => m.chat_id === "120@g.us"));
 	assert.ok(!r.records("groups").some((g) => g.id === "120@g.us"));
+});
+
+test("the notice about groups with no member list leaves out one that the backup supplies", async () => {
+	for (const [sql, expected] of [
+		["", 0],
+		["DELETE FROM group_participant_user;", 1],
+	] as const) {
+		const file = await givenBackup(`supplied-${expected}`, sql);
+		const stores = browserOf({ [LID_CHAT]: { keys: MINE } });
+		const r = await sync(
+			{
+				...stores,
+				listGroups: async () => [
+					{ id: "120@g.us", subject: "Synthetic group", participants: null },
+				],
+			},
+			await BackupImport.open(file, KEY, null),
+			{},
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			undefined,
+			true,
+		);
+		assert.equal(r.skips.filter((m) => m.stream === "groups").length, expected);
+	}
 });
 
 test("a hole between the backup's end and the browser's start is asked for and named", async () => {
