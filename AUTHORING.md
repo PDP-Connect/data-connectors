@@ -2,7 +2,7 @@
 
 This page takes you from an empty directory to a connector PR that a maintainer can review. A connector lives in `connectors/<key>/` with its code, `manifest.json`, icon, tests and fixtures.
 
-The maintainer who reviews your PR does not have your account and cannot run your connector. So the PR carries two kinds of evidence. The first is a replay claim, a small file that says your code replayed a run recorded from your own account and produced the same output. The second is a `conformance` report with no open failures.
+The maintainer who reviews your PR does not have your account and cannot run your connector. So the PR carries two kinds of evidence. The first is a replay claim, a small file that says your code replayed a run recorded from your own account and produced the same output. The second is a full `conformance` report. New connectors and tier promotions must pass every required check; unchanged inherited gaps in an existing connector may be accepted only by the maintenance review below.
 
 The rules behind each step are in the [connector authoring guide](packages/polyfill-connectors/docs/connector-authoring-guide.md). The contract for manifests and messages is the [Collection Profile](docs/spec/collection-profile.md).
 
@@ -39,6 +39,14 @@ Fork this repository on GitHub, clone your fork, and create a branch for your co
    ```
 
    The command creates `connectors/<key>/` and refuses to overwrite a path that exists. It leaves a `TODO` for each stream description and for the request to the platform, and a browser scaffold also leaves one for navigation and extraction. Fill in each `TODO`. The scaffold writes only the stream that `--stream` names, and step 2 says how to add the others.
+
+   Before filling in the platform-specific TODOs, run the scaffold's first tests from the root:
+
+   ```bash
+   npm run test:fast
+   ```
+
+   This selection includes new untracked files (see [TESTING.md](TESTING.md)). It gives you the first test result on the scaffold, not evidence that it can already collect real records. Note any failing setup step before adding collection logic.
 
    Where the package already does a job, use its helper instead of your own code. For example, `createConnectorHttpGovernor` paces requests and handles rate limits, and `buildFullScanCoverageMessage` reports coverage for a stream that reads everything on each run. They are in `packages/polyfill-connectors/src/connector-http-governor.ts` and `packages/polyfill-connectors/src/connector-runtime.ts`.
 
@@ -95,7 +103,7 @@ Fork this repository on GitHub, clone your fork, and create a branch for your co
    4. `rate_limit_sensitivity` and `bot_detection_sensitivity` (`low`, `medium` or `high`) say how quickly the platform limits or blocks frequent requests. The app does not read them yet; set them for the reviewer.
    5. `rationale` gives your reasons in one or two sentences, and must not be empty. If the platform publishes no limit, keep the scaffold's intervals or longer ones, and say in `rationale` that no limit is published.
 
-4. Give the connector its inputs, then run it against your account.
+4. Give the connector its inputs, then run it against your account or use an invented local fixture when you do not have one.
 
    The tools on this page read inputs from the environment and from `.env.local` at the repository root. Put each value there once, and every step uses it. Git ignores `.env.local`; never commit it.
 
@@ -116,6 +124,10 @@ Fork this repository on GitHub, clone your fork, and create a branch for your co
    ```
 
    The command prints each record and progress message as the connector emits them. Fix the connector until a run ends without an error and the records hold what you expect. This output holds your account data, so keep it on your machine.
+
+   If you do not have a service account, develop against a small local server in the connector's test instead. Serve invented records over loopback: for example, a listing route returning `[{"id":"fixture-1","title":"An invented item"}]`, and return an explicit error for unexpected paths. Bind the server to `127.0.0.1` on a test-selected port, use the connector's existing test endpoint or fixture injection, and close the server when the test ends. Do not change the real service's credential requirements or connect to the real service for this test. Assert the records that the connector emits, then run `npm run test:fast` again. The local server in the coverage driver in step 9 follows this pattern.
+
+   This establishes development evidence only. Without a real account, leave the real-provider capture and claim in steps 5 to 7 unestablished, continue with step 8, and list the missing evidence in the PR. Do not present invented records as a live replay claim or use this run to justify a higher tier.
 
 5. Record a scenario. The command runs the connector twice against your account. The first run starts from empty state, and the second starts from the state the first run saved.
 
@@ -168,7 +180,7 @@ Fork this repository on GitHub, clone your fork, and create a branch for your co
    full-conformance pass. An advisory checker can be required at a particular
    tier; `required_for_review`, not its label or glyph alone, decides this.
 
-   The report has one line per check, and each check line starts with a mark.
+   Omit `--json` for the human-readable report. Each check line starts with a mark.
 
    | Mark | Meaning | What you do |
    |---|---|---|
@@ -193,7 +205,16 @@ Fork this repository on GitHub, clone your fork, and create a branch for your co
    9. Raise the manifest count by one in the "every shipped manifest declares exactly one typed public lifecycle tier" test in `packages/polyfill-connectors/src/public-listing-manifest-honesty.test.ts`.
    10. If `(cd packages/polyfill-connectors && npm run check:noAwaitInLoops-conformance)` reports a new finding, remove the sequential await or add a reviewed allowlist entry with the reason.
 
-   Then run `npm test`. It fails until each of these is done, and each failing test names the file to change.
+   Then run the checks from the correct directories:
+
+   ```bash
+   (cd packages/polyfill-connectors && npm run verify)
+   npm test
+   ```
+
+   The root `npm test` takes about 28 minutes on the measured host in [TESTING.md](TESTING.md). It fails until each of these is done, and each failing test names the file to change.
+
+   Once the final changes are committed, run the full conformance command from step 8 again on the clean final commit. Keep its full JSON report, including any nonzero result. If you change the source or manifest afterward, rerun the affected tests, refresh any affected replay claim, and run conformance again for the new clean final commit.
 
 10. Open the PR. Keep the version at `0.1.0` and choose the tier in `capabilities.public_listing.tier`.
 
