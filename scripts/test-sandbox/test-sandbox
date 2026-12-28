@@ -16,6 +16,8 @@
 # Defaults may also be set with TEST_SANDBOX_CPU, _MEM, _TASKS, _NET, _PG,
 # _TIMEOUT and _SLOTS. TEST_SANDBOX_REQUIRE=1 requires cgroups and bwrap.
 # TEST_SANDBOX_STATE_DIR overrides the shared slot directory (tests only).
+# A test that crashes a program on purpose leaves no crash report: on a desktop, each report opens a
+# window. TEST_SANDBOX_CORE=1 keeps the reports. Linux only; without prlimit nothing changes.
 # TEST_SANDBOX_DISABLE=1 runs directly. One JSON receipt is written to stderr
 # unless --receipt is given.
 # Old bash (macOS ships 3.2) cannot parse what follows: run the command directly.
@@ -49,6 +51,10 @@ set -uo pipefail
 noexpand=(); systemd-run --help 2>/dev/null | grep -q -- --expand-environment && noexpand=(--expand-environment=no)
 
 die() { echo "test-sandbox: $*" >&2; exit 2; }
+# 1 byte, not 0: at 0 the kernel still hands the crash to a reporting program such as systemd-coredump.
+if [[ "${TEST_SANDBOX_CORE:-0}" != 1 && "$OSTYPE" == linux* ]] && command -v prlimit >/dev/null; then
+  prlimit --pid $$ --core=1:1 2>/dev/null || true
+fi
 cpu=${TEST_SANDBOX_CPU:-400}
 mem=${TEST_SANDBOX_MEM:-8G}
 tasks=${TEST_SANDBOX_TASKS:-4096}
