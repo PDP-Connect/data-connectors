@@ -165,6 +165,18 @@ function requireSteamResponse(value: unknown): Record<string, unknown> {
 	return requireSteamObject(envelope.response, "response");
 }
 
+type ListFailure =
+	| "steam_forbidden_auth_or_visibility"
+	| "steam_response_malformed"
+	| "steam_optional_resource_unavailable";
+
+// An explicit map, so that the check of reason codes can see every one.
+const LIST_SKIP_REASON: Record<ListFailure, string> = {
+	steam_forbidden_auth_or_visibility: "steam_forbidden_auth_or_visibility",
+	steam_response_malformed: "steam_response_malformed",
+	steam_optional_resource_unavailable: "steam_optional_resource_unavailable",
+};
+
 /** What a person is told about a list Steam refuses. It stays until they act. */
 const REFUSED_NOTICE = {
 	message:
@@ -1122,7 +1134,7 @@ export async function steamCollect({
 	// a run that read nothing fails with its first error.
 	let read = 0;
 	let failure: unknown;
-	const failed: Array<[stream: string, reason: string]> = [];
+	const failed: Array<[stream: string, cause: ListFailure]> = [];
 	for (const [stream, collectStream] of [
 		["profile", collectProfile],
 		["owned_games", collectOwnedGames],
@@ -1140,20 +1152,20 @@ export async function steamCollect({
 			failure ??= error;
 			failed.push([
 				stream,
-				/steam_forbidden_auth_or_visibility|steam_response_malformed/.exec(
+				(/steam_forbidden_auth_or_visibility|steam_response_malformed/.exec(
 					String(error),
-				)?.[0] ?? "steam_optional_resource_unavailable",
+				)?.[0] as ListFailure | undefined) ?? "steam_optional_resource_unavailable",
 			]);
 		}
 	}
 	if (read === 0 && failed.length > 0) throw failure;
-	for (const [stream, reason] of failed) {
+	for (const [stream, cause] of failed) {
 		// A refusal stays until the person changes something.
-		const refused = reason === "steam_forbidden_auth_or_visibility";
+		const refused = cause === "steam_forbidden_auth_or_visibility";
 		await emit({
 			type: "SKIP_RESULT",
 			stream,
-			reason,
+			reason: LIST_SKIP_REASON[cause],
 			...(refused
 				? REFUSED_NOTICE
 				: {
