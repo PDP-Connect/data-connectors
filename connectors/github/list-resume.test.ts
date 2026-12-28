@@ -339,3 +339,39 @@ test("a capped repository sweep advances its window, catches a newly visible mid
 	assert.ok(emitted.has("1"));
 	assert.equal(Object.hasOwn(cursor as object, "list_resume"), false);
 });
+
+test("a list without any time left reads one page further in each sync", async (t: TestContext) => {
+	const base = "/user/repos?per_page=100&sort=pushed&direction=desc";
+	const pages: number[] = [];
+	mockFetch(t, async (input) => {
+		const page = Number(new URL(String(input)).searchParams.get("page") ?? 1);
+		pages.push(page);
+		const row = {
+			id: page,
+			name: `fixture-${page}`,
+			full_name: `fixture/repo-${page}`,
+			pushed_at: "2026-01-15T00:00:00Z",
+		};
+		return new Response(JSON.stringify([row]), {
+			headers:
+				page < 4
+					? {
+							link: `<https://api.github.com${base}&page=${page + 1}>; rel="next"`,
+						}
+					: {},
+		});
+	});
+	let cursor: unknown;
+	const reasons: string[][] = [];
+	for (let run = 0; run < 4; run += 1) {
+		const h = makeCtx(["repositories"], cursor ? { repositories: cursor } : {});
+		h.ctx.budget = { shouldStop: () => true };
+		await collectRepositories(h.ctx);
+		reasons.push(h.skips.map((skip) => skip.reason));
+		cursor = h.states[0]?.cursor;
+	}
+	const deferred = ["github_history_deferred"];
+	assert.deepEqual(reasons, [deferred, deferred, deferred, []]);
+	assert.deepEqual(pages, [1, 1, 2, 2, 3, 3, 4]);
+	assert.equal(Object.hasOwn(cursor as object, "list_resume"), false);
+});

@@ -53,6 +53,7 @@ async function sync(
 	withGists = false,
 	answer: Answer = () => ({}),
 	detail: (id: string) => Response = () => Response.json({ commits: 1 }),
+	budget?: StreamCtx["budget"],
 ) {
 	const details: string[] = [];
 	const failedLists: string[] = [];
@@ -140,6 +141,7 @@ async function sync(
 	const observe = watchConnectorRun();
 	try {
 		const run: StreamCtx = {
+			...(budget ? { budget } : {}),
 			emit: async (message) => {
 				observe(message);
 				messages.push(message);
@@ -265,6 +267,72 @@ test("after a rate limit the next syncs go on from the place", async (t) => {
 		pull_requests: { last_updated_at: string };
 	};
 	assert.equal(done.last_updated_at, noon(299));
+});
+
+/** One sync whose time is up after `reads` pull requests. */
+const syncFor = (
+	t: TestContext,
+	pulls: readonly Pull[],
+	state: Record<string, unknown>,
+	reads: number,
+) => {
+	let asked = 0;
+	return sync(t, pulls, state, undefined, false, undefined, undefined, {
+		shouldStop: () => {
+			asked += 1;
+			return asked > reads;
+		},
+	});
+};
+
+test("when a sync's time is up the next syncs go on from the place", async (t) => {
+	const pulls = Array.from({ length: 1500 }, (_, i) =>
+		pull(i + 1, noon(i % 300)),
+	);
+	const sent: string[] = [];
+	let state: Record<string, unknown> = {};
+	let syncs = 0;
+	for (;;) {
+		syncs += 1;
+		assert.ok(syncs < 10, "it gets to the end");
+		const part = await syncFor(t, pulls, state, 400);
+		sent.push(...part.sent);
+		state = part.state;
+		if (!part.position?.search_resume) break;
+		assert.deepEqual(part.skips, ["github_history_deferred"]);
+		assert.deepEqual(part.coverage, []);
+	}
+	assert.ok(syncs > 2);
+	assert.deepEqual(sent.sort(), everyId(pulls), "each arrives once");
+	const { pull_requests: done } = state as {
+		pull_requests: { last_updated_at: string };
+	};
+	assert.equal(done.last_updated_at, noon(299));
+});
+
+test("a sync without any time left still gets further", async (t) => {
+	const pulls = Array.from({ length: 5 }, (_, i) => pull(i + 1, noon(i)));
+	const sent: string[] = [];
+	let state: Record<string, unknown> = {};
+	let syncs = 0;
+	for (;;) {
+		syncs += 1;
+		// One for this year, which is empty, and one for each pull request.
+		assert.ok(syncs <= 6, "each sync gets further");
+		const part = await syncFor(t, pulls, state, 0);
+		sent.push(...part.sent);
+		state = part.state;
+		if (!part.position?.search_resume) break;
+	}
+	assert.deepEqual(sent.sort(), everyId(pulls));
+});
+
+test("the read of the changes has no place to save and is not cut short", async (t) => {
+	const first = await sync(t, [pull(1, noon(1))]);
+	const pulls = Array.from({ length: 5 }, (_, i) => pull(i + 2, noon(i + 2)));
+	const part = await syncFor(t, pulls, first.state, 0);
+	assert.deepEqual(part.sent.sort(), everyId(pulls));
+	assert.deepEqual(part.skips, []);
 });
 
 test("a later list that meets the same rate limit does not cost the place", async (t) => {

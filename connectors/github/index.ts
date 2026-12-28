@@ -77,6 +77,8 @@ import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.
 import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { RetryBudget } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { githubPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
+import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	planRead,
 	type ReadPlan,
@@ -611,6 +613,8 @@ function parseGithubListResponse<T>(data: unknown, stream: string): T[] {
 export interface StreamCtx {
 	/** Companies whose data GitHub left out of the stream that is being read. */
 	companiesLeftOut?: number;
+	/** The time of this sync. Used up, a long list ends at a place to go on from. */
+	budget?: Pick<RunBudget, "shouldStop">;
 	/** A list was left with a saved place, so a later sync goes on from there. */
 	pausedAtPlace?: boolean;
 	emit: (
@@ -760,6 +764,10 @@ class GithubPageCapError extends Error {
 		this.pageIndex = pageIndex;
 	}
 }
+
+// The time of this sync is used up. As with the page limit, a later sync goes
+// on from the saved place.
+class GithubTimeUpError extends Error {}
 
 async function guardGithubPagination(
 	ctx: StreamCtx,
@@ -911,7 +919,14 @@ class ResumedGithubList {
 		// when it is loaded and when it is stored, so a link that does not
 		// match is never saved as a resume point (the next run restarts at
 		// the head instead).
-		if (this.phase === "scan" && this.scanPages >= maxGithubListPages) {
+		// Out of time, it still reads one page past its place, so that every sync
+		// gets further.
+		const timeIsUp =
+			this.scanPages > 0 && this.ctx.budget?.shouldStop() === true;
+		if (
+			this.phase === "scan" &&
+			(timeIsUp || this.scanPages >= maxGithubListPages)
+		) {
 			this.incomplete = true;
 			return false;
 		}
@@ -2167,6 +2182,7 @@ async function emitPullRequestPage(
 	latestIn: string | null | undefined,
 	read: Map<string, string>,
 	inspected: Map<string, PullDetailResult["missing"]>,
+	stopIfTimeIsUp: () => void,
 ): Promise<PrPageResult> {
 	let latest = latestIn;
 	let emitted = 0;
@@ -2187,6 +2203,7 @@ async function emitPullRequestPage(
 			latest = cursorBeforeUntil(laterIso(latest, version), until, latest);
 			continue;
 		}
+		stopIfTimeIsUp();
 		const item = await emitPullRequestItem(ctx, it, latest);
 		latest = cursorBeforeUntil(item.latest, until, latest);
 		if (id && item.missing !== "failed") read.set(id, version);
@@ -2250,6 +2267,7 @@ async function drainPrSearchWindow(
 	latestIn: string | null | undefined,
 	pageIndexStart: number,
 	read: Map<string, string>,
+	stopIfTimeIsUp: () => void,
 ): Promise<PrWindowResult & { pageIndexEnd: number }> {
 	const firstPath = buildPrSearchPath(login, {
 		sinceParam,
@@ -2333,6 +2351,7 @@ async function drainPrSearchWindow(
 			latest,
 			read,
 			inspected,
+			stopIfTimeIsUp,
 		);
 		({ latest } = result);
 		({ stop } = result);
@@ -2448,22 +2467,33 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 				latestUpdated,
 				pageIndex,
 				read,
+				() => {
+					// Only a full read has a place to save, and only past the last one.
+					if (
+						createdRange &&
+						(moved || read.size > readBefore) &&
+						ctx.budget?.shouldStop()
+					) {
+						throw new GithubTimeUpError();
+					}
+				},
 			);
 		} catch (error) {
 			const left = [...windows, ...owed].filter((window) => window !== undefined);
 			const readNow = read.size - readBefore;
-			// This run's own page limit ends the read at the same saved
+			// This run's own page limit or time ends the read at the same saved
 			// place as a rate limit. Without that, a history longer than
 			// the limit fails at the same page on every sync and never
 			// finishes.
-			const atOwnLimit = error instanceof GithubPageCapError;
+			const atPageLimit = error instanceof GithubPageCapError;
+			const atOwnLimit = atPageLimit || error instanceof GithubTimeUpError;
 			// Without anything new, or for a list of changes, the run fails as before.
 			if (
 				(!isRateLimitExhausted(error) && !atOwnLimit) ||
 				left.length === 0 ||
 				!(moved || readNow > 0)
 			) {
-				if (atOwnLimit) {
+				if (atPageLimit) {
 					await failGithubPagination(
 						ctx,
 						"pull_requests",
@@ -3151,6 +3181,7 @@ export async function collectGithub(
 		reportStreamFailure,
 	}: CollectContext,
 	governor?: ConnectorHttpGovernor,
+	budget: Pick<RunBudget, "shouldStop"> = startRunWallClockBudget(),
 ): Promise<void> {
 	const token =
 		credentials.GITHUB_PERSONAL_ACCESS_TOKEN || credentials.GITHUB_TOKEN;
@@ -3161,6 +3192,7 @@ export async function collectGithub(
 	// interval (line 1 of the seam: restore).
 	const httpGovernor = governor ?? restoreGithubPacing(state);
 	const ctx: StreamCtx = {
+		budget,
 		token,
 		state:
 			collectionMode === "full_refresh" ? stateForFullRefresh(state) : state,
