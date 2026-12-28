@@ -11,6 +11,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { HOSTS } from "../_conformance/host-model/hosts.ts";
+import { assertLeftOut } from "../_conformance/host-model/left-out.ts";
+import { runSyncs, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { fixturesDir } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import {
 	consentTimeFieldResolver,
@@ -60,6 +63,10 @@ function event(id: string, createdAt: number): ChatEvent {
 		type: "message",
 	} as ChatEvent;
 }
+
+const MANIFEST = JSON.parse(
+	await readFile(new URL("./manifest.json", import.meta.url), "utf8"),
+) as SyncPlan["manifest"];
 
 /** Chat A: 30 events 100 s apart (three windows of 10). Chat B: three. */
 function defaultHistories(): Record<string, ChatEvent[]> {
@@ -1048,4 +1055,40 @@ test("manifest: the chats and chat_events descriptions state their time and refr
 	const events = describe("chat_events");
 	assert.match(events, /read_at/);
 	assert.match(events, /full refresh/);
+});
+
+test("each kind of data left out, and turned on again", async () => {
+	const account = await accountResponses();
+	const make = () => {
+		const histories = defaultHistories();
+		const graphql: InstinctGraphql = async (query, vars = {}) => {
+			const op = /query Pdpp(\w+)/.exec(query)?.[1] ?? "";
+			if (op === "InstinctChatHistory")
+				return { status: 200, json: historyServer(histories, [])(vars) };
+			assert.ok(op in account, op);
+			return { status: 200, json: account[op] };
+		};
+		return { histories, graphql };
+	};
+	let fixed: Record<string, string[]> = {};
+	const plan = (): Omit<SyncPlan, "host"> => {
+		const { histories, graphql } = make();
+		return {
+			manifest: MANIFEST, validateRecord, timeRangeFieldFor: consentTimeFieldResolver("instinct"),
+			streams: MANIFEST.streams.map((s) => s.name),
+			rows: () => ({ ...fixed, chat_events: Object.values(histories).flat().map((e) => e.id) }),
+			changes: { 2: () => histories[CHAT_A]!.push(event("a-new", T0 + 5000)) },
+			collect: (ctx) => collectInstinct({
+				...ctx, requested: new Set(ctx.requested.keys()), scopes: ctx.requested,
+				observedAt: RUN_CLOCK, graphql, historyPageBudget: 2,
+			}),
+		};
+	};
+	// The keys of the account lists, which do not change, from one full read.
+	const once = await runSyncs({ ...plan(), host: HOSTS[0]!, rows: () => ({}), changes: {} });
+	fixed = once.syncs.at(-1)?.keys ?? {};
+	await assertLeftOut(plan, {
+		// The connector says it: chat events need their chats.
+		skip: (leftOut) => leftOut.includes("chats") && !leftOut.includes("chat_events"),
+	});
 });

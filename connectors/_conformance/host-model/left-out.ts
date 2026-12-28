@@ -6,6 +6,7 @@
  * each one. See README.md, "A stream that was left out".
  */
 
+import assert from "node:assert/strict";
 import { watchReportFaults } from "../../../packages/polyfill-connectors/src/held-position.ts";
 import { onReportFault } from "../../../packages/polyfill-connectors/src/report-faults.ts";
 import { server } from "./hosts.ts";
@@ -34,10 +35,14 @@ export function leftOutChoices(streams: readonly string[]): string[][] {
 /** When a row was read says nothing about the source. */
 const READ_AT: ReadonlySet<string> = new Set(["fetched_at", "observed_at"]);
 
+/** A plan without `rows` has the rows that the run with all streams stored. */
+type LeftOutPlan = Omit<SyncPlan, "host" | "rows"> & Partial<SyncPlan>;
+
 /** One run, with the last content sent for each row. */
-async function watched(plan: Omit<SyncPlan, "host">, more: Partial<SyncPlan>) {
+async function watched(plan: LeftOutPlan, more: Partial<SyncPlan>) {
 	const sent = new Map<string, string>();
 	const report = await runSyncs({
+		rows: () => ({}),
 		...plan,
 		...more,
 		host: server,
@@ -102,15 +107,17 @@ function differences(
  * source each time.
  *
  * `ignore` names fields that the manifest says are empty or different while
- * those streams are off. The shared code's corrections are not reported for
+ * those streams are off. `skip` passes over a choice that the connector refuses
+ * with a plain message, such as a list without the list above it. The shared code's corrections are not reported for
  * these runs: a connector does not know what was left out.
  */
 export async function assertLeftOut(
-	plan: () => Omit<SyncPlan, "host">,
+	plan: () => LeftOutPlan,
 	{
 		turnedOnAt = 3,
 		known = () => [],
 		ignore = () => [],
+		skip = () => false,
 	}: {
 		turnedOnAt?: number;
 		known?: (
@@ -118,18 +125,24 @@ export async function assertLeftOut(
 			again: boolean,
 		) => readonly KnownFault[];
 		ignore?: (leftOut: readonly string[]) => readonly string[];
+		skip?: (leftOut: readonly string[]) => boolean;
 	} = {},
 ): Promise<void> {
 	const names = plan().streams.map((s) => (typeof s === "string" ? s : s.name));
 	const all = await watched(plan(), {});
-	assertSyncs(all.report, known([], false));
+	// Without `rows` there is no truth yet for this run to be judged by.
+	if (plan().rows) assertSyncs(all.report, known([], false));
+	const stored = all.report.syncs.at(-1)?.keys ?? {};
+	for (const name of names)
+		assert.ok(stored[name]?.length, `the run with all streams has no ${name}`);
 	watchReportFaults();
 	const heard = onReportFault(undefined);
 	const failed: string[] = [];
-	for (const leftOut of leftOutChoices(names))
+	for (const leftOut of leftOutChoices(names).filter((c) => !skip(c)))
 		for (const again of [false, true]) {
-			// biome-ignore lint/performance/noAwaitInLoops: one made-up source at a time.
-			const run = await watched(plan(), {
+			const made = plan();
+			const run = await watched(made, {
+				...(made.rows ? {} : { rows: () => stored }),
 				leftOut,
 				...(again ? { turnedOnAt } : {}),
 			});

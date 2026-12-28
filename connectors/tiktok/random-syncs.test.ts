@@ -7,6 +7,7 @@ import test from "node:test";
 import {
 	consentTimeFieldResolver, type DetailGapStartEntry, type RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { assertLeftOut } from "../_conformance/host-model/left-out.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { assertPlaceMoves } from "../_conformance/host-model/moves-on.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
@@ -634,3 +635,36 @@ test("own videos: a refused video and the person's dates do not hold the place",
 		});
 	}
 });
+
+test("each kind of data left out, and turned on again", () =>
+	assertLeftOut(() => {
+		const source: Row[] = Array.from({ length: 8 }, (_, i) => ({ id: 201000 + i, day: i, text: "Fictional " + i, collection: i < 5 ? A : B }));
+		const byRoute = new Map<string, Stream>([["/api/favorite/item_list/", "likes"], ["/api/user/collect/item_list/", "favorites"],
+			["/api/post/item_list/", "videos"], ["/api/collection/item_list/", "collection_items"], ["/api/user/list/", "following"]]);
+		const page: TikTokPage = {
+			goto: async () => null,
+			evaluate: async (script, ...rest) => {
+				const found = REQUEST.exec(script)?.[1];
+				const route = found ? JSON.parse(found) as string : "";
+				if (route === "/api/user/settings/") return ok({ settings: { privateAccount: false } });
+				const answer = await fakePage(source, byRoute.get(route) ?? "likes", {}).evaluate(script, ...rest);
+				// The profile counts come with each of the person's own videos.
+				const items = (answer as { json?: { itemList?: Array<Record<string, unknown>> } }).json?.itemList;
+				if (route === "/api/post/item_list/")
+					for (const item of items ?? []) item.authorStats = { followerCount: 1, followingCount: 1, heartCount: 1, videoCount: 10 };
+				return answer;
+			},
+		};
+		const ids = () => source.map(row => String(row.id));
+		return {
+			manifest: MANIFEST, validateRecord, timeRangeFieldFor: consentTimeFieldResolver("tiktok"),
+			streams: ["profile", "videos", "likes", "favorites", "favorite_collections", "collection_items", "following", "followers"],
+			rows: () => ({ profile: [ACCOUNT.data.user_id_str], videos: ids(), likes: ids(), favorites: ids(), following: ids(), followers: ids(),
+				favorite_collections: [A, B], collection_items: source.map(row => key("collection_items", row)) }),
+			changes: { 2: () => source.push({ id: 202001, day: 21, text: "New", collection: A }, { id: 203001, day: 1, text: "Late", collection: B }) },
+			collect: (ctx) => collectTikTok({ ...ctx, page }, { delay: async () => undefined, random: () => 0, maxPages: 3 }),
+		};
+	}, {
+		// The connector says it: the videos of collections need the collections.
+		skip: (leftOut) => leftOut.includes("favorite_collections") && !leftOut.includes("collection_items"),
+	}));
