@@ -127,10 +127,13 @@ export const trainingDetailsResponse = z.looseObject({
 				.looseObject({
 					HEART_RATE: z
 						.looseObject({
-							samples: z.looseObject({
-								interval: z.string(),
-								values: z.array(z.number().nullable()),
-							}),
+							// Absent or null: this exercise has no series. Its others stay.
+							samples: z
+								.looseObject({
+									interval: z.string(),
+									values: z.array(z.number().nullable()),
+								})
+								.nullish(),
 						})
 						.nullish(),
 				})
