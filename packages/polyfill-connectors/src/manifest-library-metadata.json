@@ -896,6 +896,7 @@
 		"manifest": {
 			"connector_key": "steam",
 			"reason_display_messages": {
+				"steam_forbidden_auth_or_visibility": "Steam refused this request, so check the API key and that your game details are public.",
 				"steam_optional_resource_unavailable": "Steam did not make this optional account data available",
 				"steam_response_malformed": "Steam sent an unreadable answer, so this data was skipped and a later sync retries",
 				"steam_friend_persona_batch_incomplete": "Some friend names and avatars could not be refreshed from Steam, and a later sync retries"
