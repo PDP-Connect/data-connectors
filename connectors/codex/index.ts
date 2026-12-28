@@ -2618,7 +2618,8 @@ async function processRolloutEntry(
 	if (action.kind === "skip") {
 		if (cursor?.sessions_unread && args.requested.has("sessions")) {
 			await noteUnreadSession(args, entry.path, cursor);
-			delete cursor.sessions_unread;
+			if (isWholeStreamRequested(args.requested, "sessions"))
+				delete cursor.sessions_unread;
 		}
 		// An unchanged file is normally settled work. It is NOT settled when its
 		// body is still owed: the prior run parsed the lines but did not durably
@@ -2766,12 +2767,24 @@ async function processRolloutEntry(
 			? "moved"
 			: (cursor?.old_keys ?? (rewritten ? "kept" : undefined));
 	// Also beside a line that could not be read: `jsonl_gaps` asks for that one.
-	const readSince = messagePlan
-		? messagePlan.finished.read_since
-		: cursor?.read_since;
-	const callsReadSince = callPlan
-		? callPlan.finished.read_since
-		: cursor?.calls_read_since;
+	// A run of a few chosen records leaves the others of the lines it passed
+	// unsent: without a note the next whole run reads the file again.
+	const noteOf = (
+		stream: string,
+		plan: { finished: { read_since: string | null } } | undefined,
+		before: string | null | undefined,
+	) =>
+		plan
+			? plan.finished.read_since
+			: args.requested.has(stream)
+				? undefined
+				: before;
+	const readSince = noteOf("messages", messagePlan, cursor?.read_since);
+	const callsReadSince = noteOf(
+		"function_calls",
+		callPlan,
+		cursor?.calls_read_since,
+	);
 	args.newFileCursors[cursorKey] = {
 		...builtCursor,
 		...(readSince === undefined ? {} : { read_since: readSince }),
@@ -2784,7 +2797,9 @@ async function processRolloutEntry(
 			: {}),
 		...(sharedLines === undefined ? {} : { shared_lines: sharedLines }),
 		...(rewritten ? { rewritten } : {}),
-		...(args.requested.has("sessions") ? {} : { sessions_unread: true }),
+		...(isWholeStreamRequested(args.requested, "sessions")
+			? {}
+			: { sessions_unread: true }),
 		...(oldKeys ? { old_keys: oldKeys } : {}),
 		...measured,
 		...(await captureProof(entry.path, builtCursor.size_bytes, marker)),
@@ -3784,7 +3799,8 @@ function emitStateCursors({
 	sessionsSourceMtimeMs,
 	threadFingerprints,
 }: EmitStateCursorsArgs): void {
-	if (requested.has("sessions")) {
+	// After a run of a few chosen sessions the others are still owed.
+	if (isWholeStreamRequested(requested, "sessions")) {
 		emit({
 			type: "STATE",
 			stream: "sessions",
@@ -3797,15 +3813,7 @@ function emitStateCursors({
 			},
 		});
 	}
-	const transcripts = ["messages", "function_calls"].filter((s) =>
-		requested.has(s),
-	);
-	// A place says that everything before it was sent. A run of a few chosen
-	// records sent only those, so the place of the last whole run stays.
-	if (
-		transcripts.length > 0 &&
-		transcripts.every((s) => isWholeStreamRequested(requested, s))
-	) {
+	if (requested.has("messages") || requested.has("function_calls")) {
 		const cursorStream = requested.has("messages")
 			? "messages"
 			: "function_calls";

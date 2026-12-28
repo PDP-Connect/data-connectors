@@ -81,7 +81,12 @@ function codex() {
 	};
 	/** What the server keeps: the place of a stream that was asked for. */
 	const state: Record<string, unknown> = {};
-	const sync = async (streams: string[], mode?: string, chosen?: string[]) => {
+	const sync = async (
+		streams: string[],
+		mode?: string,
+		chosen?: string[] | Record<string, string[]>,
+		recordLimit = "",
+	) => {
 		const child = spawn(
 			process.execPath,
 			[
@@ -95,6 +100,7 @@ function codex() {
 					HOME: root,
 					CODEX_HOME: root,
 					PDPP_CODEX_ACTIVE_ROLLOUT_QUIET_MS: "0",
+					PDPP_CODEX_MAX_RECORDS_PER_RUN: recordLimit,
 				},
 				stdio: ["pipe", "pipe", "ignore"],
 			},
@@ -110,7 +116,10 @@ function codex() {
 				state,
 				collection_mode: mode,
 				scope: {
-					streams: streams.map((name) => ({ name, resources: chosen })),
+					streams: streams.map((name) => ({
+						name,
+						resources: Array.isArray(chosen) ? chosen : chosen?.[name],
+					})),
 				},
 			}) + "\n",
 		);
@@ -382,3 +391,36 @@ for (const streams of [
 		);
 		assert.deepEqual(last.sessions, all.sessions);
 	});
+
+test("chosen sessions leave the others for the next sync of all", async () => {
+	for (const before of [[], ["messages"]]) {
+		const c = codex();
+		c.start(1);
+		c.start(2);
+		if (before.length > 0) await c.sync(before);
+		const chosen = await c.sync(["sessions", "messages"], undefined, {
+			sessions: [idOf(1)],
+		});
+		assert.deepEqual(Object.keys(chosen.sessions), [idOf(1)]);
+		const all = await c.sync(["sessions", "messages"]);
+		assert.ok(Object.keys(all.sessions).includes(idOf(2)));
+	}
+});
+
+test("a sync goes on after the limit of one sync while calls are only chosen", async () => {
+	const c = codex();
+	for (const n of [1, 2, 3]) c.start(n);
+	let messages = 0;
+	for (let i = 0; i < 3; i++)
+		messages += (
+			await c.sync(
+				["messages", "function_calls"],
+				undefined,
+				{
+					function_calls: ["none"],
+				},
+				"1",
+			)
+		).messages;
+	assert.equal(messages, 3);
+});

@@ -2049,6 +2049,15 @@ function readChildFileCursors(
 	return out;
 }
 
+/** The whole kind was asked for, not only a few chosen records of it. */
+function isWholeKindRequested(
+	requested: ReadonlyMap<string, StreamScope>,
+	stream: string,
+): boolean {
+	const scope = requested.get(stream);
+	return scope !== undefined && !scope.resources?.length;
+}
+
 /**
  * Messages and attachments come from the same files and share one place. It is
  * saved under `messages`, or under `attachments` when only those were asked for.
@@ -3245,14 +3254,17 @@ export async function scanChildSource(input: {
 		isElsewhere: input.isElsewhere,
 		requested: input.requested,
 	};
-	const emitAttachments = input.requested.has("attachments");
+	const isWhole = (stream: string) =>
+		isWholeKindRequested(input.requested, stream);
+	// Chosen records alone settle nothing that a file owes.
+	const emitAttachments = isWhole("attachments");
 	// A prior run advanced this offset without requesting a stream that is
 	// requested now (or the cursor cannot say it did not): its records for the
 	// committed lines were never emitted. Emit them first, for that stream
 	// alone; the scan below handles new lines for every requested stream.
 	const lateStreams = CHILD_STREAMS.filter(
 		(stream) =>
-			input.requested.has(stream) &&
+			isWhole(stream) &&
 			input.cursor?.unemitted_streams?.includes(stream),
 	);
 	// Attachments owed from a prior run's uncaptured bodies are retried the
@@ -3267,7 +3279,7 @@ export async function scanChildSource(input: {
 	const typedMessagesOwed = input.cursor?.typed_messages_owed === true;
 	const replayMessages = lateStreams.includes("messages")
 		? "all"
-		: typedMessagesOwed && input.requested.has("messages")
+		: typedMessagesOwed && isWhole("messages")
 			? "typed"
 			: "none";
 	let replayOwedFrom: number | undefined;
@@ -3323,16 +3335,16 @@ export async function scanChildSource(input: {
 		: rebuilt
 			? undefined
 			: priorOwedFrom;
-	// A stream this run did not request has no records for any line the
-	// offset moved past, and keeps owing the ones an earlier run skipped. A
-	// requested stream is settled by the replay or the rebuild above.
+	// A stream this run did not request, or only a few records of, lacks records
+	// of the lines the offset moved past, and keeps owing the ones an earlier run
+	// skipped. One requested whole is settled by the replay or the rebuild above.
 	const advanced =
 		!input.cursor ||
 		rebuilt ||
 		result.cursor.committed_offset_bytes !==
 			input.cursor.committed_offset_bytes;
 	const unemittedStreams = CHILD_STREAMS.filter((stream) =>
-		input.requested.has(stream)
+		isWhole(stream)
 			? debtsKept && lateStreams.includes(stream)
 			: advanced || input.cursor?.unemitted_streams?.includes(stream),
 	);
@@ -3342,7 +3354,7 @@ export async function scanChildSource(input: {
 		typedMessagesOwed &&
 		!rebuilt &&
 		!unemittedStreams.includes("messages") &&
-		(debtsKept || !input.requested.has("messages"));
+		(debtsKept || !isWhole("messages"));
 	const priorCards = rebuilt ? undefined : input.cursor?.answer_cards;
 	const cardIds =
 		priorCards && !priorCards.ids
@@ -4277,7 +4289,8 @@ if (isMainModule(import.meta.url)) {
 					const priorChildCursors =
 						!childrenWidened &&
 						(MESSAGES_CURSOR_VERSIONS.has(messageCursorVersion) ||
-							(messageCursorVersion === 1 && !requested.has("messages")))
+							(messageCursorVersion === 1 &&
+								!isWholeKindRequested(requested, "messages")))
 							? readChildFileCursors(
 									messageRaw?.file_cursors,
 									messageCursorVersion,
@@ -4383,17 +4396,12 @@ if (isMainModule(import.meta.url)) {
 						sources,
 						(path) => priorSessionCursors[path] ?? priorChildCursors[path],
 					);
-					// A place says that everything before it was sent. A sync of a few
-					// chosen records sends only those, so it saves no place, and
-					// has none to lose by reading on.
-					const isChosen = (streams: string[]) =>
-						streams.some((name) => requested.get(name)?.resources?.length);
-					const chosenSessions = isChosen(["sessions"]);
-					const chosenMessages = isChosen(["messages", "attachments"]);
-					const limitBytes =
-						chosenSessions || chosenMessages
-							? Number.POSITIVE_INFINITY
-							: RUN_LIMIT_BYTES;
+					// The place of the sessions says that everything before it was sent.
+					// A sync of a few chosen ones saves none, so it has none to
+					// lose by reading on.
+					const areSessionsChosen =
+						requested.has("sessions") &&
+						!isWholeKindRequested(requested, "sessions");
 					let sessionsDeferred = false;
 					// New files whose session is not summarised in this run: their
 					// records wait too, so that a session comes before its messages.
@@ -4437,7 +4445,9 @@ if (isMainModule(import.meta.url)) {
 							limitBytes:
 								sessionLegacyJsonlMtimes.size > 0
 									? Number.POSITIVE_INFINITY
-									: limitBytes,
+									: areSessionsChosen
+										? Number.POSITIVE_INFINITY
+										: RUN_LIMIT_BYTES,
 							sizes: fileSizes,
 							sourceGaps: sessionSourceGaps,
 							sources,
@@ -4581,7 +4591,7 @@ if (isMainModule(import.meta.url)) {
 								}
 							}
 						}
-						if (stagedSessionCursor && !chosenSessions) {
+						if (stagedSessionCursor && !areSessionsChosen) {
 							// Files of tool results are sent with the messages, and only
 							// that position says which of them are done.
 							stagedSessionCursor.file_mtimes = timesWithoutPosition(
@@ -4610,12 +4620,12 @@ if (isMainModule(import.meta.url)) {
 						/** Records of lines read before are due: the file is read again. */
 						const owesRecords = (cursor: ClaudeChildFileCursorV1): boolean =>
 							(cursor.unemitted_streams ?? []).some((stream) =>
-								requested.has(stream),
+								isWholeKindRequested(requested, stream),
 							) ||
 							(cursor.typed_messages_owed === true &&
-								requested.has("messages")) ||
+								isWholeKindRequested(requested, "messages")) ||
 							(cursor.attachments_owed_from_bytes !== undefined &&
-								requested.has("attachments"));
+								isWholeKindRequested(requested, "attachments"));
 						const withMain = mainTranscripts(sources, telemetry);
 						let gained = 0;
 						for (const source of sources) {
@@ -4628,7 +4638,7 @@ if (isMainModule(import.meta.url)) {
 							const atLimit =
 								messageLegacyJsonlMtimes.size === 0 &&
 								unread > 0 &&
-								(gained >= limitBytes ||
+								(gained >= RUN_LIMIT_BYTES ||
 									(gained > 0 && recordsSent >= RUN_LIMIT_RECORDS));
 							if (
 								childrenDeferred ||
@@ -4759,10 +4769,7 @@ if (isMainModule(import.meta.url)) {
 						sources,
 						telemetry,
 					});
-					if (
-						(requested.has("messages") || requested.has("attachments")) &&
-						!chosenMessages
-					) {
+					if (requested.has("messages") || requested.has("attachments")) {
 						const cursor = {
 							file_cursors: nextChildCursors,
 							read_since: childReadSince,
@@ -4776,7 +4783,7 @@ if (isMainModule(import.meta.url)) {
 							// `prose`; an attachments-only run keeps a stored v1 so a later
 							// messages run still does the one-time re-read.
 							local_jsonl_cursor_version:
-								requested.has("messages") ||
+								isWholeKindRequested(requested, "messages") ||
 								messageRaw?.local_jsonl_cursor_version !== 1
 									? MESSAGES_CURSOR_VERSION
 									: (1 as const),

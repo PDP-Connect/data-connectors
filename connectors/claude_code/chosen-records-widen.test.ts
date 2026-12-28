@@ -105,8 +105,10 @@ test("a few chosen records between two syncs of everything hide nothing", async 
 		);
 		await add(1, 3);
 		assert.deepEqual(await sync(), [
+			"messages 11",
 			"messages 12",
 			"messages 13",
+			"messages 21",
 			"messages 22",
 			"sessions 01",
 			"sessions 02",
@@ -114,13 +116,37 @@ test("a few chosen records between two syncs of everything hide nothing", async 
 	});
 });
 
-test("a chosen message is found however much is read before it", async () => {
+for (const limit of ["BYTES", "RECORDS"])
+	test(`a sync of chosen records goes on after the limit of one sync: ${limit}`, async () => {
+		const env = { [`PDPP_CLAUDE_CODE_RUN_LIMIT_${limit}`]: "1" };
+		await withClaude(async ({ sync }) => {
+			const chosen = { messages: [message(2, 1)] };
+			const sent = [
+				...(await sync(chosen, ["messages"], env)),
+				...(await sync(chosen, ["messages"], env)),
+			];
+			assert.deepEqual(sent, ["messages 21"]);
+		});
+		// The kind that is asked for whole goes on too.
+		await withClaude(async ({ sync }) => {
+			const kinds = ["messages", "attachments"];
+			const chosen = { attachments: ["none"] };
+			const sent = [
+				...(await sync(chosen, kinds, env)),
+				...(await sync(chosen, kinds, env)),
+			];
+			assert.deepEqual(sent, ["messages 11", "messages 21"]);
+			assert.deepEqual(await sync(chosen, kinds, env), []);
+		});
+	});
+
+test("chosen sessions leave the others for the next sync of all", async () => {
 	await withClaude(async ({ sync }) => {
-		assert.deepEqual(
-			await sync({ messages: [message(2, 1)] }, ["messages"], {
-				PDPP_CLAUDE_CODE_RUN_LIMIT_BYTES: "1",
-			}),
-			["messages 21"],
-		);
+		assert.deepEqual(await sync({ sessions: [session(1)] }), [
+			"messages 11",
+			"messages 21",
+			"sessions 01",
+		]);
+		assert.deepEqual(await sync(), ["sessions 01", "sessions 02"]);
 	});
 });
