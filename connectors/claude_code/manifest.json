@@ -274,6 +274,7 @@
 		},
 		{
 			"name": "attachments",
+			"selected_by_default": false,
 			"required": true,
 			"description": "Non-message events: hook outputs, tool uses, file snapshots, plus tool-results blob files written to disk.",
 			"compaction_fingerprint": {
