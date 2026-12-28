@@ -556,6 +556,8 @@ export interface LineEmitDeps {
 	/** Records which inline bodies remain owed. Null/omitted: none tracked. */
 	captureLedger?: ArtifactCaptureLedger | null;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	/** True for the id of a record that belongs to another transcript. */
+	isElsewhere?: ((uuid: string) => boolean) | undefined;
 	requested: Map<string, StreamScope>;
 }
 
@@ -608,6 +610,8 @@ export async function processJsonlLine({
 	const { uuid, type } = obj;
 	const isMessage = isMessageType(type);
 	const message = isMessage ? obj : queuedUserMessage(obj);
+	if (uuid && (isMessage || isAttachmentType(type)) && deps.isElsewhere?.(uuid))
+		return false;
 	if (message) {
 		obs.messageCount += 1;
 	}
@@ -1750,6 +1754,8 @@ export async function scanProjectDirs(
 
 export interface ClaudeJsonlSource {
 	forcedSessionId: string | null;
+	/** Set for the file of a sub-agent. */
+	mainPath?: string;
 	path: string;
 	projectDir: string;
 }
@@ -2342,6 +2348,7 @@ export async function discoverClaudeJsonlSources(
 			)) {
 				sources.push({
 					forcedSessionId: entry.name,
+					mainPath: join(projectPath, `${entry.name}.jsonl`),
 					path: join(subagentsDir, relPath),
 					projectDir,
 				});
@@ -2430,8 +2437,66 @@ async function tryScanTranscript<T>(
 	}
 }
 
+/**
+ * A sub-agent can start with messages of its main transcript. They stay there,
+ * so the first read of a sub-agent leaves them out. Later lines are its own.
+ */
+export function mainTranscripts(
+	sources: readonly ClaudeJsonlSource[],
+	telemetry: LocalJsonlTelemetry,
+) {
+	const paths = new Set(sources.map((source) => source.path));
+	const mainPaths = new Set(sources.map((source) => source.mainPath));
+	/** Of one project folder, where main transcripts come before sub-agents. */
+	const known = new Map<string, ReadonlySet<string> | undefined>();
+	let folder = "";
+	const readIds = async (path: string) => {
+		const ids = new Set<string>();
+		const obs = makeJsonlObservations(null);
+		const deps: LineEmitDeps = {
+			emitRecord: async () => {
+				// Build-only mode never calls this callback.
+			},
+			isElsewhere: (id) => !ids.add(id),
+			requested: new Map(),
+		};
+		const onObject = async (obj: JsonlObject): Promise<void> => {
+			observeJsonlFields(obj, obs, null);
+			await processJsonlLine({ buildOnly: true, deps, obj, obs });
+		};
+		const result = await tryScanTranscript(path, {}, () =>
+			scanClaudeJsonl({ path, prior: undefined, onObject }),
+		);
+		telemetry.tailBytesParsed += result?.tail_bytes_parsed ?? 0;
+		return result && ids;
+	};
+	return async <T>(
+		{ mainPath, path, projectDir }: ClaudeJsonlSource,
+		isFirstRead: boolean,
+		scan: (isElsewhere: LineEmitDeps["isElsewhere"]) => Promise<T>,
+	): Promise<T> => {
+		if (folder !== projectDir) known.clear();
+		folder = projectDir;
+		if (!isFirstRead) return scan(undefined);
+		if (mainPath) {
+			if (paths.has(mainPath) && !known.has(mainPath))
+				known.set(mainPath, await readIds(mainPath));
+			const ids = known.get(mainPath);
+			return scan(ids && ((id) => ids.has(id)));
+		}
+		if (!mainPaths.has(path)) return scan(undefined);
+		const ids = new Set<string>();
+		// If this read fails, its messages are not sent, so none is held back.
+		known.set(path, undefined);
+		const result = await scan((id) => !ids.add(id));
+		known.set(path, ids);
+		return result;
+	};
+}
+
 async function scanSessionSource(input: {
 	cursor: ClaudeSessionFileCursorV1 | undefined;
+	isElsewhere: LineEmitDeps["isElsewhere"];
 	projectDir: string;
 	sessionAccumulators: Map<string, SessionAccumulator>;
 	source: ClaudeJsonlSource;
@@ -2464,6 +2529,7 @@ async function scanSessionSource(input: {
 					emitRecord: async () => {
 						// Build-only mode never calls this callback.
 					},
+					isElsewhere: input.isElsewhere,
 					requested: new Map(),
 				},
 				obj,
@@ -2694,20 +2760,28 @@ async function foldSessions(input: {
 	const startBytes = telemetry.tailBytesParsed;
 	const atLimit = (): boolean =>
 		telemetry.tailBytesParsed - startBytes >= input.limitBytes;
+	const withMain = mainTranscripts(sources, telemetry);
 	const scan = (
 		source: ClaudeJsonlSource,
 		cursor: ClaudeSessionFileCursorV1 | undefined,
 		sessionAccumulators: Map<string, SessionAccumulator>,
 	) =>
-		tryScanTranscript(source.path, input.sourceGaps, async () => {
-			return await scanSessionSource({
-				cursor,
-				projectDir: source.projectDir,
-				sessionAccumulators,
+		tryScanTranscript(source.path, input.sourceGaps, () =>
+			// The messages pass sends all of a rewritten file, so all of it counts.
+			withMain(
 				source,
-				telemetry,
-			});
-		});
+				!(cursor || stalePaths.has(source.path)),
+				(isElsewhere) =>
+					scanSessionSource({
+						cursor,
+						isElsewhere,
+						projectDir: source.projectDir,
+						sessionAccumulators,
+						source,
+						telemetry,
+					}),
+			),
+		);
 
 	const sourceOrder = new Map(sources.map((source, i) => [source.path, i]));
 	const blockedIds = new Set<string>();
@@ -3031,6 +3105,7 @@ export async function scanChildSource(input: {
 	cursor: ClaudeChildFileCursorV1 | undefined;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	emitRecords: boolean;
+	isElsewhere?: LineEmitDeps["isElsewhere"];
 	requested: Map<string, StreamScope>;
 	source: ClaudeJsonlSource;
 	telemetry: LocalJsonlTelemetry;
@@ -3056,6 +3131,7 @@ export async function scanChildSource(input: {
 			input.telemetry.transcriptRecordsEmitted += 1;
 			await input.emitRecord(stream, data);
 		},
+		isElsewhere: input.isElsewhere,
 		requested: input.requested,
 	};
 	const emitAttachments = input.requested.has("attachments");
@@ -4277,6 +4353,7 @@ if (isMainModule(import.meta.url)) {
 								requested.has("messages")) ||
 							(cursor.attachments_owed_from_bytes !== undefined &&
 								requested.has("attachments"));
+						const withMain = mainTranscripts(sources, telemetry);
 						let gained = 0;
 						for (const source of sources) {
 							const prior = priorChildCursors[source.path];
@@ -4309,16 +4386,19 @@ if (isMainModule(import.meta.url)) {
 								source.path,
 								childSourceGaps,
 								() =>
-									scanChildSource({
-										captureContext,
-										captureLedger,
-										cursor: prior,
-										emitRecord,
-										emitRecords: !candidateLegacyBaseline,
-										requested,
-										source,
-										telemetry,
-									}),
+									withMain(source, !prior, (isElsewhere) =>
+										scanChildSource({
+											captureContext,
+											captureLedger,
+											cursor: prior,
+											emitRecord,
+											emitRecords: !candidateLegacyBaseline,
+											isElsewhere,
+											requested,
+											source,
+											telemetry,
+										}),
+									),
 							);
 							if (!scanned) {
 								if (prior) nextChildCursors[source.path] = prior;
@@ -4341,16 +4421,19 @@ if (isMainModule(import.meta.url)) {
 									source.path,
 									childSourceGaps,
 									() =>
-										scanChildSource({
-											captureContext,
-											captureLedger,
-											cursor: undefined,
-											emitRecord,
-											emitRecords: true,
-											requested,
-											source,
-											telemetry,
-										}),
+										withMain(source, true, (isElsewhere) =>
+											scanChildSource({
+												captureContext,
+												captureLedger,
+												cursor: undefined,
+												emitRecord,
+												emitRecords: true,
+												isElsewhere,
+												requested,
+												source,
+												telemetry,
+											}),
+										),
 								);
 								if (!scanned) {
 									if (prior) nextChildCursors[source.path] = prior;
