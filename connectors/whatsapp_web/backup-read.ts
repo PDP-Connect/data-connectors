@@ -183,7 +183,31 @@ export class BackupReader {
 		);
 	}
 
-	/** Every chat except the status feed, which is not a chat in the browser either. */
+	private count(where: string, value: number): number {
+		const kind = this.has("message").has("message_type")
+			? `AND (message.message_type IS NULL OR message.message_type <> ${String(SYSTEM_TYPE)})`
+			: "";
+		const row = this.db
+			.prepare(`SELECT count(*) AS n FROM message WHERE ${where} ${kind}`)
+			.get(value) as Row | undefined;
+		return number(row?.n) ?? 0;
+	}
+
+	/** WhatsApp's own ids of the messages other people wrote in the chat. */
+	*receivedKeys(chat: BackupChat): Generator<string> {
+		if (!this.has("message").has("from_me")) return;
+		for (const row of this.db
+			.prepare(
+				"SELECT key_id FROM message WHERE chat_row_id = ? AND from_me = 0 AND key_id IS NOT NULL",
+			)
+			.iterate(chat.rowId) as Iterable<Row>)
+			yield String(row.key_id);
+	}
+
+	/**
+	 * Every chat, and how many messages belong to no chat that has an id. The
+	 * status feed is not a chat in the browser either.
+	 */
 	chats(): { chats: BackupChat[]; unreadable: number } {
 		const chats: BackupChat[] = [];
 		let unreadable = 0;
@@ -195,7 +219,7 @@ export class BackupReader {
 			.iterate() as Iterable<Row>) {
 			const id = this.id(row.jid_row_id);
 			if (id === null) {
-				unreadable += 1;
+				unreadable += this.count("message.chat_row_id = ?", Number(row.row_id));
 				continue;
 			}
 			if (id === "status@broadcast") continue;
@@ -211,14 +235,19 @@ export class BackupReader {
 				},
 			});
 		}
+		// Row -1 is WhatsApp's own placeholder.
+		unreadable += this.count(
+			"message.chat_row_id > ? AND message.chat_row_id NOT IN (SELECT _id FROM chat)",
+			0,
+		);
 		return { chats, unreadable };
 	}
 
-	/** The time (seconds) of the chat's newest message here; null when it has none. */
+	/** The time (seconds) of the chat's newest message that can be read; null when it has none. */
 	newest(chat: BackupChat): number | null {
 		const row = this.db
 			.prepare(
-				"SELECT max(timestamp) AS newest FROM message WHERE chat_row_id = ?",
+				"SELECT max(timestamp) AS newest FROM message WHERE chat_row_id = ? AND key_id IS NOT NULL",
 			)
 			.get(chat.rowId) as Row | undefined;
 		return seconds(row?.newest);

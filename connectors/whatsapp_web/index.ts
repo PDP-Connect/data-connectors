@@ -64,6 +64,7 @@ import {
 import { parseIsoInstant } from "../../packages/polyfill-connectors/src/time-range.ts";
 import type { BackupImport } from "./backup-import.ts";
 import { type BackupMark, messageKey, parseBackupMark } from "./backup-mark.ts";
+import type { BackupChat } from "./backup-read.ts";
 import {
 	buildChat,
 	buildContact,
@@ -260,7 +261,7 @@ const person = (x) => {
 	try { return w(window.require("WAWebLidMigrationUtils").toUserLid(x)) ?? id; } catch { return id; }
 };
 const messageId = (k) => k && k.id && k.remote
-	? String(!!k.fromMe) + "_" + w(k.remote) + "_" + k.id + (!k.fromMe && k.participant ? "_" + person(k.participant) : "")
+	? String(!!k.fromMe) + "_" + (/@(c\\.us|lid)$/.test(chatId) ? chatId : w(k.remote)) + "_" + k.id + (!k.fromMe && k.participant ? "_" + person(k.participant) : "")
 	: w(k);
 const mapRow = (m) => ({
 	id: messageId(m.id),
@@ -1458,6 +1459,8 @@ async function waitForInitialSync(
  * waited for only right after linking: a browser linked long ago may have no
  * note at all.
  */
+const OLD_LINK_STALL_READS = 40;
+
 async function waitForFirstHistory(
 	stores: WhatsAppWebStores,
 	timings: CollectionTimings,
@@ -1465,10 +1468,15 @@ async function waitForFirstHistory(
 	progress: ((message: string) => Promise<void>) | undefined,
 ): Promise<boolean> {
 	const waitMs = timings.initialSyncMs ?? DEFAULT_TIMINGS.initialSyncMs ?? 0;
-	const stallReads =
+	const freshStallReads =
 		timings.firstHistoryStallReads ??
 		DEFAULT_TIMINGS.firstHistoryStallReads ??
 		0;
+	// WhatsApp itself calls it paused after two minutes. An older link may keep
+	// that note for good, so it does not wait longer than that.
+	const stallReads = freshLink
+		? freshStallReads
+		: Math.min(freshStallReads, OLD_LINK_STALL_READS);
 	const reads =
 		timings.firstHistoryReads ?? DEFAULT_TIMINGS.firstHistoryReads ?? 0;
 	const every = Math.max(
@@ -1723,7 +1731,7 @@ export async function collectWith(
 	if (ctx.freshLink === true) {
 		await waitForInitialSync(stores, timings, ctx.progress);
 	}
-	const firstHistoryArrived =
+	const firstHistoryEnded =
 		!want.has(MESSAGES) ||
 		(await waitForFirstHistory(
 			stores,
@@ -1731,8 +1739,11 @@ export async function collectWith(
 			ctx.freshLink === true,
 			ctx.progress,
 		));
-	if (!firstHistoryArrived)
+	if (!firstHistoryEnded)
 		connectorDiagnostic("whatsapp_web", "first_history_incomplete");
+	// A browser that was linked earlier may keep an unfinished note for good:
+	// its phone is asked for older messages as always.
+	const firstHistoryArrived = firstHistoryEnded || ctx.freshLink !== true;
 	const chats = await settleChatList(stores, timings);
 	if (chats.length === 0) {
 		throw createConnectorFailure(
@@ -1816,13 +1827,16 @@ export async function collectWith(
 	const phone: PhoneAnswers = { unanswered: 0 };
 	// The past from a backup: this run's, or what an earlier run imported.
 	const unbounded =
-		!ctx.recoveryOnly && sinceMs === null && messageBounds.resources === null;
+		!ctx.recoveryOnly &&
+		[chatBounds, messageBounds].every(
+			(bound) => bound.sinceMs === null && bound.resources === null,
+		);
 	const backup =
 		unbounded && want.has(MESSAGES) && want.has(CHATS)
 			? (ctx.backup ?? null)
 			: null;
 	backup?.matchChats(new Set(chats.map((chat) => chat.id)));
-	const backupMark: BackupMark | null =
+	const backupMark = (): BackupMark | null =>
 		backup?.mark ?? parseBackupMark(ctx.state?.[CHATS]);
 	const readInBrowser = new Map<string, Set<string>>();
 	let ownId: string | null = null;
@@ -1882,7 +1896,7 @@ export async function collectWith(
 		} else {
 			const walkOnce = () =>
 				walkMessagesForChat(ctx, stores, tally, item, walkState, walkOptions);
-			const inBackupTo = backupMark?.to[item.id];
+			const inBackupTo = backupMark()?.to[item.id];
 			// The browser reaches back to where the backup ends: nothing between
 			// them is missing, and the phone need not be asked.
 			const joined = () =>
@@ -1902,7 +1916,8 @@ export async function collectWith(
 					item.id,
 					new Set([...walkState.seen].map(messageKey)),
 				);
-			ownId = walkState.me ?? ownId;
+			if (walkState.me?.endsWith("@lid") || ownId === null)
+				ownId = walkState.me ?? ownId;
 			if (joined()) {
 				hydratedKeys.push(item.id);
 				outcomes.set(item.id, "hydrated");
@@ -2007,33 +2022,42 @@ export async function collectWith(
 		}
 	}
 
-	// The chats and messages only the backup has.
-	const backupOnly = (backup?.chats() ?? []).filter(
-		({ chat }) => !items.has(chat.id) && !unsafeChatIds.has(chat.id),
-	);
-	if (backup !== null) {
+	if (ctx.backup && backup === null && !ctx.recoveryOnly)
+		await ctx.progress?.(
+			"The WhatsApp backup is only read when all chats and messages are synced",
+		);
+	const priorMark = parseBackupMark(ctx.state?.[CHATS]);
+	let savedMark = backup === null ? priorMark : backup.mark;
+	let backupOnly: BackupChat[] = [];
+	if (backup !== null && !backup.joinBrowser(readInBrowser)) {
+		savedMark = priorMark;
+		await ctx.progress?.(
+			"The WhatsApp backup was not used: it shares no chat with this account, so it seems to belong to another one",
+		);
+	} else if (backup !== null) {
+		// A chat the browser could not store is not stored from the backup
+		// either. The backup then stays unread, so that a later run takes it.
+		if (unsafeChatIds.size > 0) savedMark = priorMark;
+		backupOnly = backup
+			.chats()
+			.filter(({ chat }) => !items.has(chat.id) && !unsafeChatIds.has(chat.id));
 		let taken = 0;
 		let unstorable = 0;
+		const count = (n: number) => n.toLocaleString("en-US");
 		await ctx.progress?.("Adding older messages from your WhatsApp backup");
 		const emittedChats = new Set<string>();
+		for (const { chat } of backupOnly) {
+			if (emittedChats.has(chat.id)) continue;
+			emittedChats.add(chat.id);
+			// A title that cannot be stored is left empty: its messages still count.
+			await ctx.emitRecord(CHATS, buildChat(chat, tally).record);
+			requiredKeys.push(chat.id);
+			hydratedKeys.push(chat.id);
+		}
 		for (const entry of backup.chats()) {
 			const { chat } = entry;
 			if (unsafeChatIds.has(chat.id)) continue;
-			if (!items.has(chat.id) && !emittedChats.has(chat.id)) {
-				emittedChats.add(chat.id);
-				const built = buildChat(chat, tally);
-				if (built.replaced > 0 || !isStorable(CHATS, built.record)) {
-					unstorable += 1;
-					continue;
-				}
-				await ctx.emitRecord(CHATS, built.record);
-				requiredKeys.push(chat.id);
-				hydratedKeys.push(chat.id);
-			}
-			for (const { row } of backup.messages(
-				entry,
-				readInBrowser.get(chat.id) ?? new Set(),
-			)) {
+			for (const { row } of backup.messages(entry)) {
 				const built = buildMessage(row, tally, chat.id, {
 					kind: chatKind(chat.id),
 					meId: ownId,
@@ -2046,13 +2070,20 @@ export async function collectWith(
 				taken += 1;
 				if (taken % 5_000 === 0)
 					await ctx.progress?.(
-						`Added ${taken.toLocaleString("en-US")} older messages from your WhatsApp backup`,
+						`Added ${count(taken)} older messages from your WhatsApp backup`,
 					);
 			}
 		}
-		const left = backup.left.unreadable + backup.left.chats + unstorable;
+		const left = backup.left.unreadable + backup.left.doubtful + unstorable;
+		connectorDiagnostic("whatsapp_web", "backup_read", {
+			taken,
+			unstorable,
+			unreadable: backup.left.unreadable,
+			doubtful: backup.left.doubtful,
+			notices: backup.left.system,
+		});
 		await ctx.progress?.(
-			`Added ${taken.toLocaleString("en-US")} older messages from your WhatsApp backup${left > 0 ? `; ${left.toLocaleString("en-US")} could not be read` : ""}`,
+			`Added ${count(taken)} older messages from your WhatsApp backup${left > 0 ? `; ${count(left)} could not be added` : ""}`,
 		);
 	}
 
@@ -2141,8 +2172,10 @@ export async function collectWith(
 	for (const chat of [...chats, ...backupOnly.map((entry) => entry.chat)]) {
 		if (chatKind(chat.id, chat.server) === "user") contactIds.add(chat.id);
 	}
-	if (backup !== null && want.has(GROUPS))
+	if (backup !== null)
 		for (const group of backup.groups(backupOnly)) {
+			for (const { id } of group.participants ?? []) contactIds.add(id);
+			if (!want.has(GROUPS)) continue;
 			const built = buildGroup(group, tally);
 			if (built.replaced === 0 && isStorable(GROUPS, built.record))
 				await ctx.emitRecord(GROUPS, built.record);
@@ -2352,7 +2385,7 @@ export async function collectWith(
 			cursor: {
 				version: CURSOR_VERSION,
 				chats: marks,
-				...(backupMark === null ? {} : { backup: backupMark }),
+				...(savedMark === null ? {} : { backup: savedMark }),
 			},
 		});
 	}
@@ -2393,7 +2426,7 @@ interface WalkState {
 	unsafe: Set<string>;
 	found: Set<string>;
 	/** The owner's own id, once a page answer named it. */
-	me?: string;
+	me?: string | undefined;
 }
 
 interface WalkOptions {
@@ -2540,7 +2573,8 @@ async function walkMessagesForChat(
 			);
 		}
 		assertWalkStatusIsPerChat(parsed.status);
-		if (parsed.me_id?.endsWith("@lid")) state.me = parsed.me_id;
+		if (parsed.me_id?.endsWith("@lid") || state.me === undefined)
+			state.me = parsed.me_id ?? undefined;
 		let fresh = 0;
 		for (const row of [...parsed.memory, ...parsed.messages]) {
 			if (read.has(row.id)) continue;
@@ -2626,7 +2660,7 @@ export type WhatsAppRunContext = Pick<
  * loaded only when a backup was given.
  */
 async function openGivenBackup(
-	ctx: Pick<WhatsAppRunContext, "progress" | "state">,
+	ctx: Pick<WhatsAppRunContext, "progress" | "requested" | "state">,
 ): Promise<BackupImport | null> {
 	const env = typeof process === "undefined" ? undefined : process.env;
 	const given = env?.WHATSAPP_BACKUP_DIR;
@@ -2646,6 +2680,7 @@ async function openGivenBackup(
 			file,
 			key,
 			parseBackupMark(ctx.state?.[CHATS]),
+			ctx.requested.has(GROUPS),
 		);
 	} catch (error) {
 		// Other errors can quote a path; only their kind is logged.

@@ -16,7 +16,7 @@
 
 import { createDecipheriv, createHmac } from "node:crypto";
 import { createReadStream, createWriteStream } from "node:fs";
-import { mkdtemp, open, rm } from "node:fs/promises";
+import { mkdtemp, open, readdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { Transform } from "node:stream";
@@ -155,6 +155,24 @@ export interface OpenedBackup {
 	close: () => Promise<void>;
 }
 
+const FOLDER_PREFIX = "pdpp-whatsapp-";
+const DAY_MS = 86_400_000;
+
+/** Deletes what a run that was killed while it opened a backup left behind. */
+async function removeLeftovers(): Promise<void> {
+	const names = await readdir(tmpdir()).catch(() => []);
+	await Promise.all(
+		names
+			.filter((name) => name.startsWith(FOLDER_PREFIX))
+			.map(async (name) => {
+				const folder = path.join(tmpdir(), name);
+				const { mtimeMs } = await stat(folder);
+				if (Date.now() - mtimeMs > DAY_MS)
+					await rm(folder, { recursive: true, force: true });
+			}),
+	).catch(() => undefined);
+}
+
 /**
  * Opens the backup. The database is only handed over once the whole file has
  * passed its integrity check; after a failure nothing is left behind.
@@ -165,7 +183,8 @@ export async function openBackup(
 ): Promise<OpenedBackup> {
 	const root = parseBackupKey(key);
 	const layout = await readLayout(file);
-	const dir = await mkdtemp(path.join(tmpdir(), "pdpp-whatsapp-"));
+	await removeLeftovers();
+	const dir = await mkdtemp(path.join(tmpdir(), FOLDER_PREFIX));
 	const close = () => rm(dir, { recursive: true, force: true, maxRetries: 3 });
 	try {
 		const database = path.join(dir, "messages.db");
@@ -225,6 +244,14 @@ export async function openBackup(
 				"damaged",
 				"The backup file is cut off or damaged. Copy it from the phone again.",
 			);
+		// The copy has no write-ahead file beside it: say so in its header (two
+		// bytes), so that it can be read after its folder is gone.
+		const handle = await open(database, "r+");
+		try {
+			await handle.write(Buffer.from([1, 1]), 0, 2, 18);
+		} finally {
+			await handle.close();
+		}
 		return { database, close };
 	} catch (error) {
 		await close();

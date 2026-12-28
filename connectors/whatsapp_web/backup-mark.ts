@@ -9,6 +9,8 @@
 /** What a finished import leaves in the saved position. */
 export interface BackupMark {
 	fingerprint: string;
+	/** False when the run that imported it did not ask for groups. */
+	groups: boolean;
 	/** Per chat, the time (seconds) up to which the backup holds its messages. */
 	to: Record<string, number>;
 }
@@ -22,7 +24,11 @@ export function parseBackupMark(cursor: unknown): BackupMark | null {
 	const to = Object.entries(mark.to ?? {}).filter(
 		([, time]) => typeof time === "number" && Number.isFinite(time),
 	);
-	return { fingerprint: mark.fingerprint, to: Object.fromEntries(to) };
+	return {
+		fingerprint: mark.fingerprint,
+		groups: mark.groups === true,
+		to: Object.fromEntries(to),
+	};
 }
 
 /** WhatsApp's own id of a message with its direction, without chat and author. */

@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { createCipheriv, createHmac } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -120,6 +120,20 @@ function database(name: string, ddl = DDL): string {
 	return file;
 }
 
+test("messages in a chat without an id, or in none, are counted one by one", () => {
+	const r = readAll(
+		database(
+			"orphans.db",
+			`${DDL} INSERT INTO message VALUES
+			(20,4,0,'J1',NULL,1700000001000,0,'x',0,0),(21,4,0,'J2',NULL,1700000001000,0,'x',0,0),
+			(22,4,0,'J3',NULL,1700000001000,7,NULL,0,0),(23,50,0,'J4',NULL,1700000001000,0,'x',0,0),
+			(24,3,0,'J5',NULL,1700000001000,0,'a status',0,0),(25,-1,0,'-1',NULL,0,-1,NULL,0,0);`,
+		),
+		"phone",
+	);
+	assert.equal(r.unreadable, 3);
+});
+
 function readAll(file: string, form: PersonForm) {
 	const reader = new BackupReader(file, form);
 	try {
@@ -208,7 +222,7 @@ test("messages carry the browser's ids, kinds, times and authors", () => {
 	assert.equal(r.records[4]?.quoted_id, "EEE");
 	assert.equal(r.records[5]?.media_filename, "x.pdf");
 	assert.deepEqual(r.left, { system: 1, unreadable: 1 });
-	assert.equal(r.unreadable, 1, "a chat without an id is counted");
+	assert.equal(r.unreadable, 0, "a chat without an id holds no messages here");
 	assert.deepEqual(
 		r.chats.map((c) => [c.chat.id, c.otherId]),
 		[
@@ -335,24 +349,31 @@ async function sync(
 	stores: WhatsAppWebStores,
 	backup: BackupImport | null,
 	state: Record<string, unknown> = {},
+	requested = ["chats", "messages", "groups"],
+	limits: Record<string, unknown> = {},
+	mayFail = false,
 ) {
+	let failed: string | null = null;
+	const progress: string[] = [];
 	const harness = makeRecordingEmit(validateRecord);
 	await collectWith(
 		{
 			emit: harness.emit,
 			emitRecord: harness.emitRecord,
-			requested: new Map([
-				["chats", {}],
-				["messages", {}],
-				["groups", {}],
-			]),
+			requested: new Map(requested.map((name) => [name, { ...limits, name }])),
+			progress: async (message) => {
+				progress.push(message);
+			},
 			backup,
 			state,
 		},
 		stores,
 		new TextTally(),
 		{ settleAttempts: 1, settleMs: 0, historyAttempts: 1, historyMs: 0 },
-	);
+	).catch((error: unknown) => {
+		if (!mayFail) throw error;
+		failed = String((error as Error).message);
+	});
 	await backup?.close();
 	const of = (type: string) =>
 		harness.protocolMessages.filter(
@@ -361,6 +382,8 @@ async function sync(
 	return {
 		records: (stream: string) =>
 			harness.emitted.filter((e) => e.stream === stream).map((e) => e.data),
+		progress,
+		failed: failed as string | null,
 		gaps: of("DETAIL_GAP"),
 		coverage: of("DETAIL_COVERAGE")[0],
 		cursor: of("STATE").find((m) => m.stream === "chats")?.cursor as {
@@ -369,9 +392,9 @@ async function sync(
 	};
 }
 
-async function givenBackup(name: string) {
+async function givenBackup(name: string, more = "") {
 	const folder = await mkdtemp(path.join(dir, `${name}-`));
-	const plain = readFileSync(database(`${name}.db`));
+	const plain = readFileSync(database(`${name}.db`, DDL + more));
 	await writeFile(
 		path.join(folder, "msgstore.db.crypt15"),
 		encrypt(deflateSync(plain)),
@@ -499,4 +522,206 @@ test("the page script writes one id for a message, whichever id it holds for the
 			["true_120@g.us_D", "777@lid"],
 		],
 	);
+});
+
+type Walked = Awaited<ReturnType<WhatsAppWebStores["readChatMessages"]>>;
+
+/** A browser with these chats, each holding these messages: [key, from me]. */
+function browserOf(
+	chats: Record<string, { title?: string; keys: Array<[string, boolean]> }>,
+): WhatsAppWebStores {
+	const { stores } = browser(1_700_000_003);
+	return {
+		...stores,
+		listChats: async () =>
+			Object.entries(chats).map(([id, { title }]) => ({
+				id,
+				server: id.split("@")[1],
+				title: title ?? "Synthetic",
+				t: 1_700_000_003,
+			})),
+		readChatMessages: async (chatId): Promise<Walked> => ({
+			chat_id: chatId,
+			status: 200,
+			me_id: "777@lid",
+			memory: (chats[chatId]?.keys ?? []).map(([key, fromMe]) => ({
+				id: `${String(fromMe)}_${chatId}_${key}`,
+				from_me: fromMe,
+				remote: chatId,
+				type: "chat",
+				body: "from the browser",
+				t: 1_700_000_003,
+			})),
+			messages: [],
+			complete: true,
+			more: false,
+			token: null,
+			stop: "short_page",
+		}),
+	};
+}
+
+const keysOf = (records: Array<Record<string, unknown>>) =>
+	records.map((m) => String(m.id).split("_").slice(0, 3).join("_"));
+const UNSAFE = "\u0001\u0002 not text \u0000";
+const sqlText = (text: string) =>
+	`CAST(x'${Buffer.from(text).toString("hex")}' AS TEXT)`;
+const NEVER_MAPPED =
+	"DELETE FROM jid_map; UPDATE chat SET jid_row_id = 1 WHERE _id = 1;";
+
+test("a chat only the backup has keeps its messages when its title cannot be stored", async () => {
+	const file = await givenBackup(
+		"title",
+		`UPDATE chat SET subject = ${sqlText(UNSAFE)} WHERE _id = 2;`,
+	);
+	const r = await sync(
+		browserOf({ [LID_CHAT]: { keys: [["CCC", false]] } }),
+		await BackupImport.open(file, KEY, null),
+	);
+	const group = r.records("chats").find((c) => c.id === "120@g.us");
+	assert.ok(group);
+	assert.equal(group.title, null);
+	assert.equal(
+		r.records("messages").filter((m) => m.chat_id === "120@g.us").length,
+		4,
+	);
+});
+
+test("a person the backup knows by another id is found by a shared message", async () => {
+	const file = await givenBackup("unmapped", NEVER_MAPPED);
+	const r = await sync(
+		browserOf({
+			[LID_CHAT]: {
+				keys: [
+					["AAA", false],
+					["CCC", false],
+				],
+			},
+		}),
+		await BackupImport.open(file, KEY, null),
+	);
+	const ids = r.records("messages").map((m) => String(m.id));
+	assert.equal(new Set(ids.map(messageKey)).size, ids.length);
+	assert.deepEqual(
+		r.records("chats").map((c) => c.id),
+		[LID_CHAT, "120@g.us"],
+	);
+	assert.ok(ids.includes(`true_${LID_CHAT}_BBB`));
+	assert.ok(r.cursor.backup?.to[LID_CHAT]);
+});
+
+test("a person the browser lists under both ids gets no message twice", async () => {
+	const file = await givenBackup("both");
+	const r = await sync(
+		browserOf({
+			"1555@c.us": { keys: [["AAA", false]] },
+			[LID_CHAT]: { keys: [["CCC", false]] },
+		}),
+		await BackupImport.open(file, KEY, null),
+	);
+	const ids = r.records("messages").map((m) => String(m.id));
+	assert.equal(new Set(ids.map(messageKey)).size, ids.length);
+	assert.equal(ids.length, 8);
+});
+
+test("an own message also found with another person is left out and counted", async () => {
+	const file = await givenBackup(
+		"doubt",
+		`${NEVER_MAPPED} DELETE FROM message WHERE _id IN (1,3,10);`,
+	);
+	const r = await sync(
+		browserOf({
+			"120@g.us": { keys: [["DDD", false]] },
+			[LID_CHAT]: { keys: [["BBB", true]] },
+		}),
+		await BackupImport.open(file, KEY, null, false),
+		{},
+		["chats", "messages"],
+	);
+	assert.equal(
+		keysOf(r.records("messages")).filter((id) => id.endsWith("_BBB")).length,
+		1,
+	);
+	// The doubtful one and the group message without an author.
+	assert.match(r.progress.at(-1) ?? "", /; 2 could not be added$/u);
+});
+
+test("a backup of another account is left alone", async () => {
+	const file = await givenBackup("foreign");
+	const r = await sync(
+		browserOf({ "555@lid": { keys: [["ZZZ", false]] } }),
+		await BackupImport.open(file, KEY, null),
+	);
+	assert.equal(r.records("messages").length, 1);
+	assert.equal(r.records("chats").length, 1);
+	assert.equal(r.records("groups").length, 0);
+	assert.equal(r.cursor.backup, undefined);
+	assert.match(r.progress.join("\n"), /shares no chat with this account/u);
+});
+
+test("the backup is not marked as taken while the browser withheld a chat it holds", async () => {
+	const file = await givenBackup("withheld");
+	const r = await sync(
+		browserOf({
+			[LID_CHAT]: { title: UNSAFE, keys: [["CCC", false]] },
+			"120@g.us": { keys: [["DDD", false]] },
+		}),
+		await BackupImport.open(file, KEY, null, false),
+		{},
+		["chats", "messages"],
+		{},
+		true,
+	);
+	assert.match(r.failed ?? "", /1 chats could not be imported/u);
+	assert.equal(r.cursor?.backup, undefined);
+	assert.ok(r.records("messages").every((m) => m.chat_id === "120@g.us"));
+});
+
+test("a backup taken without groups is read again when groups are asked for", async () => {
+	const file = await givenBackup("later-groups");
+	const world = browserOf({ [LID_CHAT]: { keys: [["CCC", false]] } });
+	const r = await sync(
+		world,
+		await BackupImport.open(file, KEY, null, false),
+		{},
+		["chats", "messages"],
+	);
+	const mark = r.cursor.backup ?? null;
+	assert.ok(mark);
+	assert.equal(await BackupImport.open(file, KEY, mark, false), null);
+	const again = await BackupImport.open(file, KEY, mark, true);
+	assert.ok(again);
+	await again.close();
+});
+
+test("a limited run says that it leaves the backup unread", async () => {
+	const file = await givenBackup("limited");
+	const r = await sync(
+		browserOf({ [LID_CHAT]: { keys: [["CCC", false]] } }),
+		await BackupImport.open(file, KEY, null),
+		{},
+		["chats", "messages"],
+		{ resources: [LID_CHAT] },
+	);
+	assert.equal(r.records("messages").length, 1);
+	assert.match(r.progress.join("\n"), /only read when all chats/u);
+});
+
+test("an opened backup leaves no readable copy for a killed run to leave behind", async () => {
+	const file = await givenBackup("killed", "PRAGMA journal_mode = WAL;");
+	const copies = async () =>
+		(await readdir(tmpdir())).filter((n) => /^pdpp-whatsapp-/u.test(n));
+	const before = await copies();
+	const old = await mkdtemp(path.join(tmpdir(), "pdpp-whatsapp-"));
+	await utimes(old, 1_600_000_000, 1_600_000_000);
+	const opened = await BackupImport.open(file, KEY, null);
+	assert.ok(opened);
+	try {
+		assert.equal(existsSync(old), false, "an old leftover is deleted");
+		if (process.platform !== "win32") assert.deepEqual(await copies(), before);
+		opened.matchChats(new Set());
+		assert.ok(opened.chats().length > 0);
+	} finally {
+		await opened.close();
+	}
 });

@@ -174,6 +174,15 @@ test("a phone that stops sending: what arrived is read, and a later run is named
 	assert.ok(w.reads() < 20, "it stops waiting for a phone that is not sending");
 });
 
+test("a browser linked earlier whose note never says done still asks the phone", async () => {
+	const w = world({ parts: 30, sends: 6 });
+	const r = await run(w.stores, false);
+	assert.equal(r.messages, 6);
+	assert.equal(w.asked(), 1);
+	assert.equal(r.gaps[0]?.last_error?.class, "history_not_offered");
+	assert.ok(w.reads() < 20);
+});
+
 test("a browser linked long ago without a note about its first history is not held up", async () => {
 	const w = world({ parts: 1, sends: 0, started: false });
 	const r = await run(w.stores, false);
