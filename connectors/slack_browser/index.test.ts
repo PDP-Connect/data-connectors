@@ -1435,8 +1435,10 @@ test("only a plain \"nobody is signed in\" asks for a sign-in", async () => {
 		{ throws: true },
 		{ answer: { ok: false, error: "internal_error" } },
 	]) {
-		assert.equal(await maySkipSlackSignIn(sessionPage(noAnswer)), true);
-		assert.equal(await probeSlackSession(sessionPage(noAnswer)), false);
+		const both = [maySkipSlackSignIn, probeSlackSession].map((ask) =>
+			ask(sessionPage(noAnswer)),
+		);
+		assert.deepEqual(await Promise.all(both), [true, false]);
 	}
 });
 

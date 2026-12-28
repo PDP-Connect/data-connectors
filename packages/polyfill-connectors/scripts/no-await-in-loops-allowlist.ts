@@ -13550,4 +13550,11 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the position that the sync before it saved.",
 		},
+		{
+			path: "connectors/slack_browser/index.test.ts",
+			line: 1441,
+			column: 20,
+			category: "test_assertion_sequencing",
+			note: "One invented answer at a time, so a failure names it.",
+		},
 	];
