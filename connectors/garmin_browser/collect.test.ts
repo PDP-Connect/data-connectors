@@ -1529,19 +1529,110 @@ test("collect: an activity synced and another deleted between two requests of on
 	for (const row of after) assert.ok(shipped.has(idOf(row)), idOf(row));
 });
 
-test("collect: a single day whose answer is full cannot be halved: activities skip as unreadable, the cursor before its window, and what its earlier pieces read still ships or is counted", async () => {
+// One forward window containing exactly one local day. No older replay is needed for this fixture.
+const ONE_DAY = { next_day: TODAY, floor: TODAY };
+const activityOffset = (path: string): number => Number(new URL(path, ORIGIN).searchParams.get("start"));
+const oneDayActivity = (path: string): boolean => path.startsWith(ACTIVITIES) &&
+	windowOf(path).from === TODAY && windowOf(path).to === TODAY;
+const oneDayOffsets = (fake: Fake): number[] => pathsOf(fake, "activities").filter(oneDayActivity).map(activityOffset);
+
+for (const [count, offsets] of [[100, [0, 100]], [101, [0, 100]], [250, [0, 100, 200]]] as const) {
+	test(`collect: single-day offset paging reads ${count} activities once, including the terminal short or empty page`, async () => {
+		const rows = manyActivities(count, TODAY);
+		const fake = fakeGarmin(site(data => { data.activities = rows; }));
+		const h = await collect(fake, { streams: ["activities"], state: { activities: ONE_DAY },
+			pacing: { maxWindowsPerRun: 1, requestDelayMs: 5 } });
+		assert.deepEqual(oneDayOffsets(fake), [...offsets]);
+		assert.deepEqual(idsOf(h, "activities"), rows.map(idOf));
+		assert.equal(new Set(idsOf(h, "activities")).size, count);
+		assert.deepEqual(messagesOf(h, "SKIP_RESULT").map(m => m.reason), ["garmin_browser_history_deferred"]);
+		assert.deepEqual(fake.log, ["read settings", ...offsets.flatMap(() => ["sleep 5", "read activities"])]);
+	});
+}
+
+test("collect: single-day offset paging restarts a shifted page once and delivers only the settled day", async () => {
+	const rows = manyActivities(150, TODAY);
+	const inserted = syncedOn(TODAY);
+	const after = [inserted, ...rows];
+	const fake = fakeGarmin(site(data => { data.activities = rows; },
+		once(path => oneDayActivity(path) && activityOffset(path) === 100, data => { data.activities = after; })));
+	const h = await collect(fake, { streams: ["activities"], state: { activities: ONE_DAY }, pacing: { maxWindowsPerRun: 1 } });
+	assert.deepEqual(oneDayOffsets(fake), [0, 100, 0, 100]);
+	assert.deepEqual(idsOf(h, "activities"), after.map(idOf));
+	assert.deepEqual(messagesOf(h, "SKIP_RESULT").map(m => m.reason), ["garmin_browser_history_deferred"]);
+});
+
+test("collect: single-day offset paging stops after a second overlapping page without shipping the unsettled day", async () => {
+	const rows = manyActivities(150, TODAY);
+	let shifted = 0;
+	const fake = fakeGarmin(site(data => { data.activities = rows; }, (data, path) => {
+		if (oneDayActivity(path) && activityOffset(path) === 100) {
+			data.activities = [syncedOn(TODAY, 41_299_990 + shifted++), ...data.activities];
+		}
+	}));
+	const h = await collect(fake, { streams: ["activities"], state: { activities: ONE_DAY }, pacing: { maxWindowsPerRun: 1 } });
+	assert.deepEqual(oneDayOffsets(fake), [0, 100, 0, 100]);
+	assert.deepEqual(idsOf(h, "activities"), []);
+	assertSkips(h, "source_unreadable", UPGRADE, ["activities"]);
+});
+
+test("collect: single-day offset paging rejects a repeated full page after one restart", async () => {
+	const rows = manyActivities(150, TODAY);
+	const base = site(data => { data.activities = rows; });
+	const fake = fakeGarmin(path => oneDayActivity(path) && activityOffset(path) === 100 ? json(rows.slice(0, 100)) : base(path));
+	const h = await collect(fake, { streams: ["activities"], state: { activities: ONE_DAY }, pacing: { maxWindowsPerRun: 1 } });
+	assert.deepEqual(oneDayOffsets(fake), [0, 100, 0, 100]);
+	assert.deepEqual(idsOf(h, "activities"), []);
+	assertSkips(h, "source_unreadable", UPGRADE, ["activities"]);
+});
+
+test("collect: single-day offset paging cannot make progress on a full page with no readable ids", async () => {
+	const rows = manyActivities(100, TODAY).map(row => ({ ...row, activityId: null }));
+	const fake = fakeGarmin(site(data => { data.activities = rows; }));
+	const h = await collect(fake, { streams: ["activities"], state: { activities: ONE_DAY }, pacing: { maxWindowsPerRun: 1 } });
+	assert.deepEqual(oneDayOffsets(fake), [0, 0]);
+	assert.deepEqual(idsOf(h, "activities"), []);
+	assertSkips(h, "source_unreadable", UPGRADE, ["activities"]);
+});
+
+test("collect: single-day offset paging charges the restart against the same request budget", async () => {
+	const rows = manyActivities(150, TODAY);
+	const base = site(data => { data.activities = rows; });
+	const fake = fakeGarmin(path => oneDayActivity(path) && activityOffset(path) === 100 ? json(rows.slice(0, 100)) : base(path));
+	const h = await collect(fake, { streams: ["activities"], state: { activities: ONE_DAY },
+		pacing: { maxWindowsPerRun: 1, maxRequestsPerWindow: 3 } });
+	assert.deepEqual(oneDayOffsets(fake), [0, 100, 0]);
+	assert.deepEqual(idsOf(h, "activities"), []);
+	assertSkips(h, "source_unreadable", UPGRADE, ["activities"]);
+	assert.equal(messagesOf(h, "SKIP_RESULT")[0]?.message, "Reading one day of activities reached the request limit for this window.");
+});
+
+test("collect: single-day offset paging shares the window request budget and does not ship an unfinished day", async () => {
+	const rows = manyActivities(250, TODAY);
+	const fake = fakeGarmin(site(data => { data.activities = rows; }));
+	const h = await collect(fake, { streams: ["activities"], state: { activities: ONE_DAY },
+		pacing: { maxWindowsPerRun: 1, maxRequestsPerWindow: 2 } });
+	assert.deepEqual(oneDayOffsets(fake), [0, 100]);
+	assert.deepEqual(idsOf(h, "activities"), []);
+	assertSkips(h, "source_unreadable", UPGRADE, ["activities"]);
+	assert.equal(messagesOf(h, "SKIP_RESULT")[0]?.message, "Reading one day of activities reached the request limit for this window.");
+});
+
+test("collect: a single day whose pages never settle skips as unreadable, while earlier pieces still ship or are counted", async () => {
 	// Of three activities on 25 July, the newest does not read.
 	const early = unreadableOn(
 		manyActivities(3, "2026-07-25", 41_100_000),
 		"2026-07-25",
 	);
-	const fake = fakeGarmin(
-		site((data) => {
-			data.activities = [...manyActivities(100, "2026-08-01"), ...early.rows];
-		}),
-	);
+	const dense = manyActivities(100, "2026-08-01");
+	const base = site(data => { data.activities = [...dense, ...early.rows]; });
+	const fake = fakeGarmin(path => path.startsWith(ACTIVITIES)
+		&& windowOf(path).from === "2026-08-01" && windowOf(path).to === "2026-08-01"
+		&& activityOffset(path) === 100 ? json(dense) : base(path));
 	const h = await collect(fake, { streams: ["activities"] });
-	assert.deepEqual(piecesOf(fake), [
+	assert.deepEqual(pathsOf(fake, "activities").filter(path => activityOffset(path) === 0).map(path => {
+		const {from,to} = windowOf(path); return [from,to];
+	}), [
 		[FLOOR, "2026-07-21"],
 		["2026-07-22", "2026-08-18"],
 		["2026-07-22", "2026-08-04"],
@@ -1551,11 +1642,13 @@ test("collect: a single day whose answer is full cannot be halved: activities sk
 		["2026-08-01", "2026-08-04"],
 		["2026-08-01", "2026-08-02"],
 		["2026-08-01", "2026-08-01"],
+		["2026-08-01", "2026-08-01"],
 	]);
+	assert.deepEqual(pathsOf(fake, "activities").filter(path => windowOf(path).from === "2026-08-01" && windowOf(path).to === "2026-08-01").map(activityOffset), [0,100,0,100]);
 	assertSkips(h, "source_unreadable", UPGRADE, ["activities"]);
 	assert.deepEqual(
 		messagesOf(h, "SKIP_RESULT").map(({ message }) => message),
-		["One day held more activities than one request returns."],
+		["One day's activity pages did not settle after a restart."],
 	);
 	assert.deepEqual(
 		idsOf(h, "activities"),

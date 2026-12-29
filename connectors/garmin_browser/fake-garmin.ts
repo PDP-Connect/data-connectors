@@ -214,7 +214,11 @@ export function garminApi(
 			const to = query.get("endDate") ?? "";
 			const start = Number(query.get("start"));
 			const limit = Number(query.get("limit"));
-			if (!DAY.test(from) || !DAY.test(to) || !(limit > 0) || !(start >= 0)) {
+			if (
+				!DAY.test(from) || !DAY.test(to) ||
+				!query.has("start") || !Number.isSafeInteger(start) || start < 0 ||
+				!Number.isSafeInteger(limit) || limit <= 0
+			) {
 				return BAD_RANGE;
 			}
 			const rows = data.activities.filter((row) => {
