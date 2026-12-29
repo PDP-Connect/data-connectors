@@ -1685,7 +1685,7 @@ async function pauseRun(
 	keys: string[],
 ): Promise<void> {
 	if (deps.scope.wantMessages) await finishMessages(ctx, keys, deps, 0);
-	await ctx.emit({ type: "STATE", stream: "chats", cursor: { resume, chat_count: pass.listed } });
+	await ctx.emit({ type: "STATE", stream: "chats", cursor: { resume, ...priorListCount(ctx) } });
 	const read = {
 		chats: pass.covered - (pass.before?.covered ?? 0),
 		messages: deps.tally.hydratedKeys.length,
@@ -1827,11 +1827,15 @@ async function finishRun(
 		);
 	}
 	await keepStoredChats(ctx, deps, pass);
-	// The list size is independent of which chats the dates selected.
+	// A named read goes straight to individual chats. Only the full list
+	// gives us a size to compare with the next inventory.
 	await ctx.emit({
 		type: "STATE",
 		stream: "chats",
-		cursor: { chat_count: pass.listed },
+		cursor: {
+			chat_count: pass.considered,
+			...(deps.scope.chatIds === null ? { list_count: pass.listed } : priorListCount(ctx)),
+		},
 	});
 }
 
@@ -1858,6 +1862,12 @@ async function collectNamedChats(
 			? await laterGaps(ctx, firstGaps, deps)
 			: [];
 	await finishRun(ctx, deps, pass, extra);
+}
+
+function priorListCount(ctx: BrowserCollectContext): { list_count?: number } {
+	const count = (ctx.state?.chats as { list_count?: unknown } | undefined)?.list_count;
+	return typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+		? { list_count: count } : {};
 }
 
 export async function collectCharacterAi(
@@ -1906,9 +1916,8 @@ export async function collectCharacterAi(
 	let walk = await fetchChats(ctx.page);
 	// A terminal empty page can hide the tail. Confirm a shrink once,
 	// before reading any turns. Two different short lists prove no end.
-	const previous = (ctx.state?.chats as { chat_count?: unknown } | undefined)?.chat_count;
-	if (walk.complete && walk.unkeyed === 0 && typeof previous === "number" &&
-		Number.isSafeInteger(previous) && walk.items.length < previous) {
+	const previous = priorListCount(ctx).list_count;
+	if (walk.complete && walk.unkeyed === 0 && previous !== undefined && walk.items.length < previous) {
 		const first = new Set(walk.items.map((row) => row.chatId));
 		walk = await fetchChats(ctx.page);
 		if (walk.complete && walk.items.length < previous &&

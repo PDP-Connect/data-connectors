@@ -700,7 +700,7 @@ test("full run: chats then their messages, coverage, STATE last; token stays in 
 	assert.equal(last.type, "STATE");
 	assert.equal(last.stream, "chats");
 	// The next run compares list sizes before it reads the turns.
-	assert.deepEqual(last.cursor, { chat_count: 3 });
+	assert.deepEqual(last.cursor, { chat_count: 3, list_count: 3 });
 	assert.deepEqual(h.failures, []);
 	assert.ok(!JSON.stringify(h.messages).includes(TOKEN));
 });
@@ -2746,7 +2746,7 @@ test("a shorter chat list is checked once before an empty last page can hide cha
 	const first = harness(fakePage(defaultRoute(), []), { streams: ["chats"] });
 	await collectCharacterAi(first.ctx);
 	const cursor = ofType(first.messages, "STATE")[0]?.cursor;
-	assert.deepEqual(cursor, { chat_count: 3 });
+	assert.deepEqual(cursor, { chat_count: 3, list_count: 3 });
 	let starts = 0;
 	const route = defaultRoute({
 		chats: (url) => {
@@ -2768,4 +2768,22 @@ test("a shorter chat list is checked once before an empty last page can hide cha
 	same.ctx.state = { chats: cursor };
 	await collectCharacterAi(same.ctx);
 	assert.equal(starts, 3);
+});
+
+test("a named chat and a pause preserve the full chat list count", async () => {
+	const all = harness(fakePage(defaultRoute(), []), { streams: ["chats"] });
+	await collectCharacterAi(all.ctx);
+	const named = harness(fakePage(defaultRoute(), []), {
+		streams: ["chats"], scope: { chats: { resources: [FIXTURE_CHAT_ID] } },
+	});
+	named.ctx.state = { chats: ofType(all.messages, "STATE")[0]?.cursor };
+	await collectCharacterAi(named.ctx);
+	const cursor = ofType(named.messages, "STATE")[0]?.cursor;
+	assert.deepEqual(cursor, { chat_count: 1, list_count: 3 });
+	const paused = harness(fakePage(defaultRoute(), []), { streams: ["chats"] });
+	paused.ctx.state = { chats: cursor };
+	await collectCharacterAi(paused.ctx, { shouldStop: () => paused.records.length > 0 });
+	const saved = ofType(paused.messages, "STATE")[0]?.cursor as { list_count: number; resume: unknown };
+	assert.equal(saved.list_count, 3);
+	assert.ok(saved.resume);
 });
