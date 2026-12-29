@@ -84,7 +84,8 @@ function madeUpOrders(): Order[] {
  * Amazon's list and detail pages for `source`. No browser and no account.
  * A `broken` order page never loads. A `signIn` one shows a sign-in page, and
  * a `check` one a character check, at the address that was asked. A `refused`
- * one loads, with an item name that no record may have.
+ * one loads, with an item name that no record may have. A `repeating` year
+ * says how many orders it has and shows its first ten at three places.
  */
 function site(
 	source: readonly Order[],
@@ -93,6 +94,7 @@ function site(
 	check: ReadonlySet<string>,
 	brokenYears: ReadonlySet<number>,
 	refused: ReadonlySet<string>,
+	repeating: ReadonlySet<number>,
 ) {
 	let html = "";
 	let blocked = false;
@@ -152,12 +154,17 @@ function site(
 			);
 			opened.push(`${year}/${start}`);
 			if (brokenYears.has(year)) throw new Error("fictional broken list");
-			const rows = source
+			const all = source
 				.filter((o) => o.year === year)
-				.sort((a, b) => b.day - a.day || b.id.localeCompare(a.id))
-				.slice(start, start + PAGE);
+				.sort((a, b) => b.day - a.day || b.id.localeCompare(a.id));
+			const again = repeating.has(year);
+			const from = again && start < 3 * PAGE ? 0 : start;
+			const rows = all.slice(from, from + PAGE);
 			shown = rows.length;
-			html = `<html><body><div id="ordersContainer">${rows.map(card).join("")}</div></body></html>`;
+			const stated = again
+				? `<span class="num-orders">${all.length} orders</span>`
+				: "";
+			html = `<html><body>${stated}<div id="ordersContainer">${rows.map(card).join("")}</div></body></html>`;
 			return null;
 		},
 		locator: (selector: string) => ({
@@ -190,6 +197,7 @@ function person(
 	const check = new Set<string>();
 	const brokenYears = new Set<number>();
 	const refused = new Set<string>();
+	const repeating = new Set<number>();
 	const stored = new Map<string, RecordData>();
 	/** Stored values that a later record of the same key no longer had. */
 	const lost: string[] = [];
@@ -214,6 +222,7 @@ function person(
 			check,
 			brokenYears,
 			refused,
+			repeating,
 		);
 		day += options.daysLater ?? 1;
 		const emittedAt = new Date(Date.parse(RUN_AT) + day * DAY_MS).toISOString();
@@ -392,6 +401,7 @@ function person(
 		lost,
 		positions,
 		refused,
+		repeating,
 		signIn,
 		sync,
 		orderIds: () => new Set(rows("orders").map((r) => String(r.id))),
@@ -1102,12 +1112,31 @@ test("published: never switched anything off, only the line is read", async () =
 	assert.deepEqual(p.lost, []);
 });
 
-test("published: an order Amazon no longer lists is looked for once", async () => {
+test("published: an order Amazon no longer lists is looked for once and stays said", async () => {
 	const place = structuredClone(PUBLISHED.orders_only_then_items);
 	(place.fingerprints as Record<string, string>)["126-0009999-0000001"] = "0";
-	const { last } = await fromPublished(place);
+	const { p, last } = await fromPublished(place);
 	assert.deepEqual(older(last.opened), []);
-	assert.equal(said(last.messages), "");
+	for (const streams of [ALL, ["profile", "order_items"]]) {
+		const { opened, messages } = await p.sync(streams, REAL_LIMIT);
+		assert.deepEqual(older(opened), [], "not looked for again");
+		assert.equal(
+			said(messages),
+			"Amazon: 1 order saved earlier has no items.",
+			`${streams}`,
+		);
+		const counts = messages.flatMap((m) =>
+			m.type === "DETAIL_COVERAGE" && m.stream === "order_items"
+				? [(m.considered ?? 0) - (m.covered ?? 0)]
+				: [],
+		);
+		// Without `orders` the shared code takes the count out: no claim at all.
+		assert.deepEqual(
+			counts,
+			streams === ALL ? [1] : [],
+			"the count does not say all is there",
+		);
+	}
 });
 
 test("published: looking goes on in later syncs when one sync's pages run out", async () => {
@@ -1182,6 +1211,55 @@ test("a page that loads and whose items are refused is not said to not load", as
 	assert.deepEqual(details, [bad]);
 	assert.match(said(messages), /1 order has items that could not be saved/);
 	assert.doesNotMatch(said(messages), /does not load|still lack/);
+});
+
+test("with orders left out a page that keeps failing is not promised for later", async () => {
+	const p = await ordersFirst(tenYears([30, 30, 30]));
+	p.broken.add(orderId(2024, 5));
+	p.refused.add(orderId(2024, 6));
+	await untilItems(p, 88, 30);
+	await p.sync(ALL, { ...REAL_LIMIT, daysLater: 20 });
+	await p.sync(ALL, { ...REAL_LIMIT, daysLater: 20 });
+	const { messages } = await p.sync(["profile", "order_items"], REAL_LIMIT);
+	assert.match(
+		said(messages),
+		/does not load; they are tried while orders are also on\./,
+	);
+	assert.match(
+		said(messages),
+		/could not be saved; they are tried while orders are also on\./,
+	);
+	assert.doesNotMatch(said(messages), /later syncs/);
+});
+
+// Amazon showing one page again must not stand for the pages behind it.
+test("a year whose pages repeat is counted by its orders and read again", async () => {
+	const p = person(SERVER, false, tenYears([1, 1, 23]));
+	p.repeating.add(2024);
+	for (let n = 0; n < 3; n += 1) {
+		const { messages, state } = await p.sync(ALL, REAL_LIMIT);
+		const year = state?.years?.["2024"];
+		assert.deepEqual(
+			[year?.order_count, year?.frozen, year?.short_pages],
+			[10, false, 13],
+			`sync ${n}`,
+		);
+		assert.match(
+			messages.map((m) => ("message" in m ? m.message : "")).join(" "),
+			/same orders on more than one page of 2024/,
+		);
+		const orders = messages.flatMap((m) =>
+			m.type === "DETAIL_COVERAGE" && m.stream === "orders"
+				? [(m.covered ?? 0) < (m.considered ?? 0)]
+				: [],
+		);
+		assert.deepEqual(orders, [true], "no full count");
+	}
+	p.repeating.clear();
+	const { state } = await p.sync(ALL, REAL_LIMIT);
+	assert.equal(state?.years?.["2024"]?.order_count, 23);
+	assert.equal(state?.years?.["2024"]?.short_pages, undefined);
+	assert.equal(p.orderIds().size, 25);
 });
 
 test("another store's order in the line is neither opened nor counted", async () => {

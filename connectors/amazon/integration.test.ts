@@ -779,7 +779,7 @@ test("the walk stops at its list-page budget, whatever the clock says, and keeps
 	assert.equal(flags.listPagesRead, 3);
 	assert.equal(
 		emitted.filter((r) => r.stream === "orders").length,
-		21,
+		7, // The stub shows one page at every place: each order is sent once.
 		"the orders on the pages read are emitted before the stop",
 	);
 	// The next year opens no page once the budget is spent.
