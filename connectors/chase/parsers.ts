@@ -1122,7 +1122,7 @@ function extractTransactions(
 function extractBalance(
 	stmt: OfxValue,
 	currency: string,
-): Pick<QfxExtracted, "balance" | "balanceDateUnreadable"> {
+): Pick<QfxExtracted, "balance" | "balanceUnreadable"> {
 	const ledgerBal = ofxGet(stmt, "LEDGERBAL");
 	const availBal = ofxGet(stmt, "AVAILBAL");
 	if (ledgerBal === undefined && availBal === undefined) {
@@ -1132,11 +1132,15 @@ function extractBalance(
 		ofxGet(ledgerBal, "DTASOF") ?? ofxGet(availBal, "DTASOF"),
 	);
 	if (!asOf || !parseIsoInstant(asOf)) {
-		return { balance: null, balanceDateUnreadable: true };
+		return { balance: null, balanceUnreadable: true };
 	}
 	const ledgerAmt = ofxNumber(ofxGet(ledgerBal, "BALAMT"));
 	const availAmt = ofxNumber(ofxGet(availBal, "BALAMT"));
+	const amountUnreadable =
+		(ledgerBal !== undefined && ledgerAmt === null) ||
+		(availBal !== undefined && availAmt === null);
 	return {
+		...(amountUnreadable ? { balanceUnreadable: true as const } : {}),
 		balance: {
 			as_of: asOf,
 			ledger_cents:
@@ -1162,6 +1166,7 @@ export function extractFromQfx(
 		return {
 			transactions: [],
 			balance: null,
+			balanceUnreadable: true,
 			integrity: {
 				rawCandidateCount: 0,
 				extractedCount: 0,
@@ -1189,6 +1194,7 @@ export function extractFromQfx(
 		return {
 			transactions: [],
 			balance: null,
+			balanceUnreadable: true,
 			integrity: {
 				rawCandidateCount: 0,
 				extractedCount: 0,
