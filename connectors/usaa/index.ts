@@ -158,6 +158,7 @@ const PDF_DOWNLOAD_SKIP_REASON: Record<DownloadFailReason, string> = {
 	options_click_failed: "pdf_download_options_click_failed",
 	persist_failed: "pdf_download_persist_failed",
 	row_missing: "pdf_download_row_missing",
+	row_unverified: "pdf_download_row_unverified",
 };
 
 const validateRecord = validateRecordRaw as ValidateRecord;
@@ -3864,7 +3865,9 @@ async function hydratePdfsForIndex(
 						type: "SKIP_RESULT",
 						stream: "statements",
 						reason: PDF_DOWNLOAD_SKIP_REASON[reason],
-						message: `Statement PDF download skipped at row ${statement.rowIndex + 1}: ${reason}`,
+						message: reason === "row_unverified"
+							? `We could not confirm which statement was at row ${statement.rowIndex + 1}, so we skipped the download.`
+							: `Statement PDF download skipped at row ${statement.rowIndex + 1}: ${reason}`,
 						diagnostics: diag,
 					})
 					.catch((): undefined => undefined);

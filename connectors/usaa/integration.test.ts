@@ -2081,13 +2081,13 @@ test("hydrateStatementPdfs: a row that now holds another statement is not downlo
 	});
 
 	assert.deepEqual(hydrated, []);
-	assert.deepEqual(skipped, ["row_missing"]);
+	assert.deepEqual(skipped, ["row_unverified"]);
 	assert.equal(clicks, 0);
 });
 
 test("hydrateStatementPdfs: a row whose date was not read is downloaded only for the same date text, once", async () => {
 	let clicks = 0;
-	const run = async (shownDate: string, listedDates: string[]) => {
+	const run = async (shownDate: string, listedDates: string[], present = true) => {
 		const cells = ["STATEMENT - CHECKING", shownDate, "CHECKING *1111"];
 		const locator = (count: number): Record<string, unknown> => ({
 			allInnerTexts: async (): Promise<string[]> => cells,
@@ -2103,7 +2103,7 @@ test("hydrateStatementPdfs: a row whose date was not read is downloaded only for
 		});
 		const page = {
 			keyboard: { press: async (): Promise<void> => undefined },
-			locator: (selector: string) => locator(selector === "tbody tr" ? 1 : 0),
+			locator: (selector: string) => locator(present && selector === "tbody tr" ? 1 : 0),
 			url: (): string => "https://www.usaa.com/my/documents",
 		} as never;
 		const skipped: string[] = [];
@@ -2125,11 +2125,12 @@ test("hydrateStatementPdfs: a row whose date was not read is downloaded only for
 		return skipped;
 	};
 
-	assert.deepEqual(await run("period B", ["period A"]), ["row_missing"]);
+	assert.deepEqual(await run("period A", ["period A"], false), ["row_missing"]);
+	assert.deepEqual(await run("period B", ["period A"]), ["row_unverified"]);
 	assert.deepEqual(await run("period A", ["period A", "period A"]), [
-		"row_missing",
-		"row_missing",
+		"row_unverified",
+		"row_unverified",
 	]);
 	assert.equal(clicks, 0);
-	assert.notDeepEqual(await run("period A", ["period A"]), ["row_missing"]);
+	assert.notDeepEqual(await run("period A", ["period A"]), ["row_unverified"]);
 });
