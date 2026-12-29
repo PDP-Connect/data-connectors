@@ -4412,6 +4412,8 @@ export async function runYear(
 	let statedOrders: number | null = null;
 	// The orders this year has shown, to tell a page that shows them again.
 	const shown = new Set(position.last_order_ids);
+	// Their cards as this walk read them, to tell one that comes again changed.
+	const cardsRead = new Set<string>();
 	// A page is counted short at most once in one sync, however often the
 	// walk opens it while finding its place or starting the year again.
 	const countedThisSync = options.countedShortPages ?? new Set<string>();
@@ -4483,6 +4485,7 @@ export async function runYear(
 					// stands further on because an order came back on a page already
 					// read. No later run opens this year, so read it from the top.
 					shown.clear();
+					cardsRead.clear();
 					fromTop = true;
 					position = {
 						last_order_ids: [],
@@ -4529,14 +4532,20 @@ export async function runYear(
 				return false;
 			}
 			for (let i = 0; i < unreadableCards; i += 1) recordUnreadOrder(deps, "");
-			// An order shown before is read once and counted once. The page
-			// opened to find the place holds orders read before by design.
-			const fresh = processedAll
-				? orders.filter((order) => !shown.has(order.orderId))
+			// An order shown before is counted once, and read again only when its
+			// card changed: the first one can lack a readable date or a status.
+			// The page opened to find the place holds such orders by design.
+			const repeated = processedAll
+				? orders.filter((order) => shown.has(order.orderId)).length
+				: 0;
+			const nothingNew = repeated > 0 && repeated === orders.length;
+			const toRead = processedAll
+				? orders.filter((order) => !cardsRead.has(JSON.stringify(order)))
 				: orders;
-			const repeated = orders.length - fresh.length;
-			const nothingNew = repeated > 0 && fresh.length === 0;
-			for (const order of listed.orders) shown.add(order.orderId);
+			for (const order of listed.orders) {
+				shown.add(order.orderId);
+				cardsRead.add(JSON.stringify(order));
+			}
 			const pageUndated =
 				unreadableCards +
 				(await processListedOrders(
@@ -4544,7 +4553,7 @@ export async function runYear(
 					deps,
 					flags,
 					year,
-					fresh,
+					toRead,
 					pageNumber,
 					pace,
 				));

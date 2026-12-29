@@ -53,7 +53,7 @@ interface Order {
 	id: string;
 	status: string;
 	/** A list card whose order date cannot be read. */
-	undated?: true;
+	undated?: boolean;
 	year: number;
 }
 
@@ -89,7 +89,8 @@ function madeUpOrders(): Order[] {
  * `lastPageAgain` year shows its last page for every place past its end, and
  * states the given number of orders, or none. A `stale` year shows its first
  * page again in place of its second, with the number of orders on it; the
- * value is the number its first page states.
+ * value is the number its first page states. An `again` order looks as given
+ * when a page past the end of its year shows it once more.
  */
 function site(
 	source: readonly Order[],
@@ -101,6 +102,7 @@ function site(
 	repeating: ReadonlySet<number>,
 	lastPageAgain: ReadonlyMap<number, number | null>,
 	stale: ReadonlyMap<number, number>,
+	again: ReadonlyMap<string, Partial<Order>>,
 ) {
 	let html = "";
 	let blocked = false;
@@ -163,14 +165,16 @@ function site(
 			const all = source
 				.filter((o) => o.year === year)
 				.sort((a, b) => b.day - a.day || b.id.localeCompare(a.id));
-			const again = repeating.has(year);
+			const sameTen = repeating.has(year);
 			const lastPage = Math.floor((all.length - 1) / PAGE) * PAGE;
-			let from = again && start < 3 * PAGE ? 0 : start;
+			let from = sameTen && start < 3 * PAGE ? 0 : start;
 			if (lastPageAgain.has(year)) from = Math.min(start, lastPage);
 			if (stale.has(year) && start === PAGE) from = 0;
-			const rows = all.slice(from, from + PAGE);
+			const rows = all
+				.slice(from, from + PAGE)
+				.map((o) => (start > lastPage ? { ...o, ...again.get(o.id) } : o));
 			shown = rows.length;
-			let count = again ? all.length : (lastPageAgain.get(year) ?? null);
+			let count = sameTen ? all.length : (lastPageAgain.get(year) ?? null);
 			if (stale.has(year)) {
 				count = start === 0 ? (stale.get(year) ?? null) : PAGE;
 			}
@@ -212,6 +216,7 @@ function person(
 	const repeating = new Set<number>();
 	const lastPageAgain = new Map<number, number | null>();
 	const stale = new Map<number, number>();
+	const again = new Map<string, Partial<Order>>();
 	const stored = new Map<string, RecordData>();
 	/** Stored values that a later record of the same key no longer had. */
 	const lost: string[] = [];
@@ -239,6 +244,7 @@ function person(
 			repeating,
 			lastPageAgain,
 			stale,
+			again,
 		);
 		day += options.daysLater ?? 1;
 		const emittedAt = new Date(Date.parse(RUN_AT) + day * DAY_MS).toISOString();
@@ -411,6 +417,7 @@ function person(
 		};
 	};
 	return {
+		again,
 		broken,
 		brokenYears,
 		check,
@@ -1314,6 +1321,38 @@ for (const [name, stated] of [
 		assert.equal(p.orderIds().size, 25, "what was shown is kept");
 	});
 }
+
+// The same order can look different on the page shown again.
+test("an order shown again with a readable date is stored", async () => {
+	const source = tenYears([1, 1, 3]);
+	const id = orderId(2024, 2);
+	const p = person(
+		SERVER,
+		false,
+		source.map((o) => (o.id === id ? { ...o, undated: true } : o)),
+	);
+	p.lastPageAgain.set(2024, 3);
+	p.again.set(id, { undated: false });
+	await p.sync(ALL, REAL_LIMIT);
+	assert.ok(p.orderIds().has(id));
+	assert.equal(p.orderIds().size, 5);
+});
+
+test("an order shown again with a new status is stored with it", async () => {
+	const id = orderId(2024, 2);
+	const p = person(SERVER, false, tenYears([1, 1, 3]));
+	p.lastPageAgain.set(2024, 3);
+	p.again.set(id, { status: "Delivered" });
+	const { details, state } = await p.sync(ALL, REAL_LIMIT);
+	const found = p.orderRecord(id);
+	assert.equal(found?.delivery_status, "Delivered");
+	assert.equal(state?.years?.["2024"]?.order_count, 3, "still counted once");
+	assert.equal(
+		details.filter((d) => d === orderId(2024, 1)).length,
+		1,
+		"an unchanged order is opened once",
+	);
+});
 
 test("a page shown again with a smaller number of orders does not end the year", async () => {
 	const p = person(SERVER, false, tenYears([1, 1, 20]));
