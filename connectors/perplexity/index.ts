@@ -2273,6 +2273,18 @@ export async function collectPerplexity(
 		connectorDiagnostic("perplexity", why.class, { thread: thread.id });
 	}
 
+	// A resumed walk sees the head and tail only. Count missing answers
+	// already noted between them, without counting a reread thread twice.
+	let carriedMissing = 0;
+	if (wantsMessages && storedEarly.listResume !== undefined) {
+		const seen = new Set(listed.map((thread) => thread.id));
+		for (const [id, known] of stored) {
+			if (!seen.has(id) && known.unreadable_entries && insideCutoff(known.update_time, cutoff)) {
+				carriedMissing += 1;
+				unreadableEntries += known.unreadable_entries;
+			}
+		}
+	}
 	const savesPlace =
 		inventoryWhole || walk.resume !== undefined || unreadablePrefix;
 	await reportUnreadable(ctx, unreadableEntries, threadsWithoutSlug, savesPlace);
@@ -2400,7 +2412,7 @@ export async function collectPerplexity(
 	// Beside short counts the phone drops the position, and so would a host that
 	// replaces the list. They got the notice of `reportUnreadable` instead.
 	const noticed =
-		unreadableKeys.length + slugless.length > 0 &&
+		unreadableKeys.length + slugless.length + carriedMissing > 0 &&
 		gapKeys.length === 0 &&
 		(ctx.collectionMode === undefined || ctx.replacesLists === true);
 	if (wantsMessages && !noticed) {
@@ -2418,7 +2430,7 @@ export async function collectPerplexity(
 			// did not change or lies outside the range.
 			hydratedKeys: [...hydrated, ...skippedUnchanged, ...outsideRange],
 			gapKeys,
-			considered: listed.length,
+			considered: listed.length + carriedMissing,
 			covered: hydrated.length + skippedUnchanged.length + outsideRange.length,
 		});
 	}

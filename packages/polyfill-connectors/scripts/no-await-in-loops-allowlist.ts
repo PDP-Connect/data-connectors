@@ -6118,14 +6118,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/perplexity/index.ts",
-			line: 2312,
+			line: 2324,
 			column: 7,
 			category: "ordered_protocol_emission",
 			note: "collectPerplexity(): pending gaps from later gap pages are acknowledged in page order after the walk, before coverage.",
 		},
 		{
 			path: "connectors/perplexity/index.ts",
-			line: 2370,
+			line: 2382,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "collectPerplexity(): each requested stream's retryable stop for a library longer than one run is reported in a fixed order before the run ends.",

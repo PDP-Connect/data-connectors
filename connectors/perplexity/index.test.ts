@@ -3729,3 +3729,25 @@ test("creation times from an older STATE outlive a run that does not read those 
 		assert.equal(createdAt(50), stamp(50));
 	});
 });
+
+test("a resumed library still counts a missing answer between the head and the saved place", async () => {
+	const library = countedLibrary(45);
+	await withBrowser(async (input, init) => {
+		if (String(input).includes(threadSlug(25))) {
+			return Response.json({ entries: entriesOf(1, () => 42), has_next_page: false });
+		}
+		return library.serve(input, init);
+	}, async () => {
+		const first = harness(ALL_STREAMS, page());
+		const options = { threadDelayMs: 0, listPageBudget: 2 };
+		await collectPerplexity(first.ctx, options);
+		const cursor = stateCursor(first.messages, "messages");
+		const synced = cursor.synced as Record<string, { unreadable_entries?: number }>;
+		assert.equal(synced[threadId(25)]?.unreadable_entries, 1);
+		const next = harness(ALL_STREAMS, page(), { messages: cursor });
+		Object.assign(next.ctx, { collectionMode: "incremental" });
+		await collectPerplexity(next.ctx, options);
+		const coverage = detailCoverage(next.messages, "messages");
+		assert.equal(Number(coverage.considered) - Number(coverage.covered), 1);
+	});
+});
