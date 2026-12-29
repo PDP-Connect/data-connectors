@@ -99,7 +99,7 @@ function main(): void {
 		rawArgs.find((arg) => arg !== "--fast") ??
 		(fast ? resolveFastBase() : undefined);
 	if (!baseRef) {
-		console.error("usage: pnpm test:related <base-ref>");
+		console.error("usage: npm run test:related -- <base-ref>");
 		process.exit(1);
 	}
 
