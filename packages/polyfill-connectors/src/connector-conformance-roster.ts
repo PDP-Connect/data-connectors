@@ -63,6 +63,7 @@ export const PRODUCTION_READY_CONNECTORS: Record<string, { testFile: string }> =
 		oura_browser: { testFile: "connectors/oura_browser/index.test.ts" },
 		strava_browser: { testFile: "connectors/strava_browser/index.test.ts" },
 		shopify: { testFile: "connectors/shopify/index.test.ts" },
+		perplexity: { testFile: "connectors/perplexity/index.test.ts" },
 	};
 /**
  * Connectors excluded from the publishable and owner-selectable sets. Loom is
@@ -123,7 +124,6 @@ export const REAL_UNLISTED_CONNECTORS: Record<string, { testFile: string }> = {
 	// genuine Netflix export rather than emitting a SKIP_RESULT placeholder.
 	netflix_export: { testFile: "connectors/netflix_export/integration.test.ts" },
 	oura: { testFile: "connectors/oura/schemas.test.ts" },
-	perplexity: { testFile: "connectors/perplexity/index.test.ts" },
 	// Tier development. Reads the signed-in flow.polar.com web app's own JSON;
 	// shapes are inferred from the web bundle until a seeded account confirms them.
 	polar_flow: { testFile: "connectors/polar_flow/index.test.ts" },
