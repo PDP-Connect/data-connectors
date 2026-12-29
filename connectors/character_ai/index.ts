@@ -1577,7 +1577,6 @@ interface ChatToRead {
 
 /** What a pass has read, with the runs before this one. */
 interface Pass {
-	listed: number;
 	/** Whether the time ended before the list did. */
 	stopped: boolean;
 	before: Resume | null;
@@ -1664,7 +1663,6 @@ async function readChats(
 	}
 	return {
 		...tally,
-		listed: chats.length,
 		before,
 		keys,
 		scope: before?.scope ?? scopeKey(deps.scope),
@@ -1685,7 +1683,7 @@ async function pauseRun(
 	keys: string[],
 ): Promise<void> {
 	if (deps.scope.wantMessages) await finishMessages(ctx, keys, deps, 0);
-	await ctx.emit({ type: "STATE", stream: "chats", cursor: { resume, ...priorListCount(ctx) } });
+	await ctx.emit({ type: "STATE", stream: "chats", cursor: { resume } });
 	const read = {
 		chats: pass.covered - (pass.before?.covered ?? 0),
 		messages: deps.tally.hydratedKeys.length,
@@ -1827,15 +1825,12 @@ async function finishRun(
 		);
 	}
 	await keepStoredChats(ctx, deps, pass);
-	// A named read goes straight to individual chats. Only the full list
-	// gives us a size to compare with the next inventory.
+	// No place: the next run reads every chat in scope again. The count marks
+	// the inventory as whole.
 	await ctx.emit({
 		type: "STATE",
 		stream: "chats",
-		cursor: {
-			chat_count: pass.considered,
-			...(deps.scope.chatIds === null ? { list_count: pass.listed } : priorListCount(ctx)),
-		},
+		cursor: { chat_count: pass.considered },
 	});
 }
 
@@ -1862,12 +1857,6 @@ async function collectNamedChats(
 			? await laterGaps(ctx, firstGaps, deps)
 			: [];
 	await finishRun(ctx, deps, pass, extra);
-}
-
-function priorListCount(ctx: BrowserCollectContext): { list_count?: number } {
-	const count = (ctx.state?.chats as { list_count?: unknown } | undefined)?.list_count;
-	return typeof count === "number" && Number.isSafeInteger(count) && count >= 0
-		? { list_count: count } : {};
 }
 
 export async function collectCharacterAi(
@@ -1913,18 +1902,7 @@ export async function collectCharacterAi(
 	}
 
 	await ctx.progress("Reading the Character.AI chat list", { stream: "chats" });
-	let walk = await fetchChats(ctx.page);
-	// A terminal empty page can hide the tail. Confirm a shrink once,
-	// before reading any turns. Two different short lists prove no end.
-	const previous = priorListCount(ctx).list_count;
-	if (walk.complete && walk.unkeyed === 0 && previous !== undefined && walk.items.length < previous) {
-		const first = new Set(walk.items.map((row) => row.chatId));
-		walk = await fetchChats(ctx.page);
-		if (walk.complete && walk.items.length < previous &&
-			(walk.items.length !== first.size || walk.items.some((row) => !first.has(row.chatId)))) {
-			walk = { ...walk, complete: false, reason: "the shorter lists disagreed" };
-		}
-	}
+	const walk = await fetchChats(ctx.page);
 	if (!walk.complete) {
 		// Nothing is emitted: a chat record built without its turns would
 		// overwrite what a previous run stored, and nothing is checkpointed. A
