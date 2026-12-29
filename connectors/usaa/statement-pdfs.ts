@@ -930,7 +930,7 @@ function runEraParsers(
 			continue;
 		}
 		const txns = a.fn(text, { closing });
-		if (txns.length > best.length) {
+		if (chosen === null || txns.length > best.length) {
 			best = txns;
 			chosen = a.era;
 		}
@@ -1057,7 +1057,7 @@ export async function parsePdfStatement({
 			},
 			reconciliation,
 			superseded: [],
-			unreadLines: 0,
+			unreadLines: best.rejected ?? 0,
 		};
 	}
 

@@ -3963,17 +3963,6 @@ async function readPdfStatement(
 				diagnostics: buildReconciliationDiagnostics(row.id, reconciliation),
 			});
 		}
-		if (!txns.length) {
-			counters.unknownTemplates += 1;
-			await deps.emit({
-				type: "SKIP_RESULT",
-				stream: "transactions",
-				reason: "pdf_template_unknown",
-				message: `PDF statement parse skipped at row ${row.rowIndex + 1}: no parser matched (era=${parseMeta.era})`,
-				diagnostics: buildPdfTemplateUnknownDiagnostics(row.id, parseMeta),
-			});
-			return nothing;
-		}
 		if (parsed.unreadLines > 0) {
 			await deps.emit({
 				type: "SKIP_RESULT",
@@ -3981,6 +3970,18 @@ async function readPdfStatement(
 				reason: "pdf_parse_failed",
 				message: `${parsed.unreadLines} line(s) of the statement at row ${row.rowIndex + 1} could not be read`,
 			});
+		} else if (!txns.length) {
+			await deps.emit({
+				type: "SKIP_RESULT",
+				stream: "transactions",
+				reason: "pdf_template_unknown",
+				message: `PDF statement parse skipped at row ${row.rowIndex + 1}: no parser matched (era=${parseMeta.era})`,
+				diagnostics: buildPdfTemplateUnknownDiagnostics(row.id, parseMeta),
+			});
+		}
+		if (!txns.length) {
+			counters.unknownTemplates += 1;
+			return nothing;
 		}
 		counters.pdfTxnCount += txns.length;
 		counters.parsedStatements += 1;
