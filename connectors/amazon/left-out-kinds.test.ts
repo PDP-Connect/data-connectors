@@ -85,7 +85,9 @@ function madeUpOrders(): Order[] {
  * A `broken` order page never loads. A `signIn` one shows a sign-in page, and
  * a `check` one a character check, at the address that was asked. A `refused`
  * one loads, with an item name that no record may have. A `repeating` year
- * says how many orders it has and shows its first ten at three places.
+ * says how many orders it has and shows its first ten at three places. A
+ * `lastPageAgain` year shows its last page for every place past its end, and
+ * states the given number of orders, or none.
  */
 function site(
 	source: readonly Order[],
@@ -95,6 +97,7 @@ function site(
 	brokenYears: ReadonlySet<number>,
 	refused: ReadonlySet<string>,
 	repeating: ReadonlySet<number>,
+	lastPageAgain: ReadonlyMap<number, number | null>,
 ) {
 	let html = "";
 	let blocked = false;
@@ -158,12 +161,14 @@ function site(
 				.filter((o) => o.year === year)
 				.sort((a, b) => b.day - a.day || b.id.localeCompare(a.id));
 			const again = repeating.has(year);
-			const from = again && start < 3 * PAGE ? 0 : start;
+			const lastPage = Math.floor((all.length - 1) / PAGE) * PAGE;
+			let from = again && start < 3 * PAGE ? 0 : start;
+			if (lastPageAgain.has(year)) from = Math.min(start, lastPage);
 			const rows = all.slice(from, from + PAGE);
 			shown = rows.length;
-			const stated = again
-				? `<span class="num-orders">${all.length} orders</span>`
-				: "";
+			const count = again ? all.length : (lastPageAgain.get(year) ?? null);
+			const stated =
+				count === null ? "" : `<span class="num-orders">${count} orders</span>`;
 			html = `<html><body>${stated}<div id="ordersContainer">${rows.map(card).join("")}</div></body></html>`;
 			return null;
 		},
@@ -198,6 +203,7 @@ function person(
 	const brokenYears = new Set<number>();
 	const refused = new Set<string>();
 	const repeating = new Set<number>();
+	const lastPageAgain = new Map<number, number | null>();
 	const stored = new Map<string, RecordData>();
 	/** Stored values that a later record of the same key no longer had. */
 	const lost: string[] = [];
@@ -223,6 +229,7 @@ function person(
 			brokenYears,
 			refused,
 			repeating,
+			lastPageAgain,
 		);
 		day += options.daysLater ?? 1;
 		const emittedAt = new Date(Date.parse(RUN_AT) + day * DAY_MS).toISOString();
@@ -401,6 +408,7 @@ function person(
 		lost,
 		positions,
 		refused,
+		lastPageAgain,
 		repeating,
 		signIn,
 		sync,
@@ -1261,6 +1269,41 @@ test("a year whose pages repeat is counted by its orders and read again", async 
 	assert.equal(state?.years?.["2024"]?.short_pages, undefined);
 	assert.equal(p.orderIds().size, 25);
 });
+
+// Past a year's end Amazon can show its last page again. Only its own count
+// tells that nothing is hidden behind that page.
+test("a last page shown again ends the year when all stated orders were read", async () => {
+	const p = person(SERVER, false, tenYears([1, 1, 23]));
+	p.lastPageAgain.set(2024, 23);
+	const { messages, opened, state } = await p.sync(ALL, REAL_LIMIT);
+	const year = state?.years?.["2024"];
+	assert.deepEqual([year?.order_count, year?.short_pages], [23, undefined]);
+	assert.notEqual(year?.last_scraped, "", "the year is finished");
+	assert.deepEqual(
+		opened.filter((place) => place.startsWith("2024/")),
+		["2024/0", "2024/10", "2024/20", "2024/30"],
+	);
+	assert.doesNotMatch(said(messages), /same orders on more than one page/);
+	assert.equal(p.orderIds().size, 25);
+});
+
+for (const [name, stated] of [
+	["Amazon states no number", null],
+	["Amazon states another number", 24],
+] as const) {
+	test(`a last page shown again leaves the year unfinished when ${name}`, async () => {
+		const p = person(SERVER, false, tenYears([1, 1, 23]));
+		p.lastPageAgain.set(2024, stated);
+		let state: Awaited<ReturnType<typeof p.sync>>["state"];
+		// Without an end the walk may stop at its page limit first.
+		for (let n = 0; n < 6; n += 1) {
+			({ state } = await p.sync(ALL, REAL_LIMIT));
+			const year = state?.years?.["2024"];
+			assert.ok(!year?.frozen && !year?.last_scraped, `sync ${n}`);
+		}
+		assert.equal(p.orderIds().size, 25, "what was shown is kept");
+	});
+}
 
 test("another store's order in the line is neither opened nor counted", async () => {
 	const p = person(SERVER, false, publishedOrders());

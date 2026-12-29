@@ -3614,7 +3614,8 @@ interface YearRunResult {
 	truncated: boolean;
 	unparseableDateCount: number;
 	/** A page showed only orders that earlier pages had shown, so the pages
-	 *  behind it may never have been shown. */
+	 *  behind it may never have been shown. Not set when the walk read as
+	 *  many different orders as Amazon states for the year. */
 	pageRepeated?: boolean;
 }
 
@@ -4391,6 +4392,8 @@ export async function runYear(
 	// A page is counted short at most once in one sync, however often the
 	// walk opens it while finding its place or starting the year again.
 	const countedThisSync = options.countedShortPages ?? new Set<string>();
+	// This walk itself read as many different orders as Amazon states.
+	let readAllStated = false;
 	const walk = await walkPagesWithCeiling({
 		maxPages: PAGE_LIMIT,
 		fetchPage: async () => {
@@ -4547,6 +4550,18 @@ export async function runYear(
 					? { page_repeated: true as const }
 					: {}),
 			};
+			// Amazon can show the last page again past the end of a year. That
+			// hides nothing when every order it states was read. `shown` holds
+			// only orders this walk saw, so a year continued from an earlier
+			// sync is not ended on a count that may hold one order twice.
+			if (
+				nothingNew &&
+				position.undated_rows === 0 &&
+				shown.size === statedOrders
+			) {
+				readAllStated = true;
+				return false;
+			}
 			await pace(POLITE_DELAY_MS);
 			return true;
 		},
@@ -4595,7 +4610,7 @@ export async function runYear(
 		statedOrders,
 		truncated: walk.truncated,
 		unparseableDateCount: position.undated_rows,
-		...(position.page_repeated ? { pageRepeated: true } : {}),
+		...(position.page_repeated && !readAllStated ? { pageRepeated: true } : {}),
 	};
 }
 
