@@ -2329,8 +2329,9 @@ export async function emitTransactionsStateIfAny(
  * Emit the per-run DETAIL_COVERAGE for the account -> balances detail
  * fan-out, using the same QFX pass as transactions. A readable file with
  * no balance block and a verified no-activity response both cover the account.
- * A rejected balance leaves it uncovered, even if all transactions were read.
- * An unavailable file also leaves it uncovered. Only transactions track
+ * A rejected or partially unread balance leaves it uncovered, even if all
+ * transactions were read. An unavailable file also leaves it uncovered.
+ * Only transactions track
  * account-level retries with pending detail gaps.
  *
  * Only emitted when balances and accounts are both in scope. Unlike
@@ -2350,13 +2351,13 @@ export async function emitBalancesDetailCoverage(
 	outcomes: readonly AccountDetailOutcome[],
 ): Promise<void> {
 	if (!deps.wantsBalances) return;
-	if (outcomes.some((outcome) => outcome.balanceDateUnreadable)) {
+	if (outcomes.some((outcome) => outcome.balanceUnreadable)) {
 		await deps.emit({
 			type: "SKIP_RESULT",
 			stream: "balances",
-			reason: "qfx_balance_date_unreadable",
+			reason: "qfx_balance_unreadable",
 			message:
-				"A balance in the bank download had no usable date, so it could not be saved.",
+				"An unreadable balance was not saved this time. Any earlier balance was kept.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	}
@@ -2366,11 +2367,10 @@ export async function emitBalancesDetailCoverage(
 			stream: "balances",
 			stateStream: "accounts",
 			outcomes: outcomes.map((outcome) => {
-				if (
-					outcome.balanceDateUnreadable ||
-					outcome.balanceEmitted === false ||
-					outcome.kind === "gap"
-				) {
+				if (outcome.balanceUnreadable || outcome.balanceEmitted === false) {
+					return { kind: "unaccounted", accountId: outcome.accountId } as const;
+				}
+				if (outcome.kind === "gap") {
 					return {
 						kind: outcome.balanceEmitted ? "hydrated" : "unaccounted",
 						accountId: outcome.accountId,
@@ -2519,7 +2519,7 @@ export type AccountDetailOutcome = {
 	accountId: string;
 	/** True if accepted, false if refused, undefined if no balance was offered. */
 	balanceEmitted?: boolean | undefined;
-	balanceDateUnreadable?: true | undefined;
+	balanceUnreadable?: true | undefined;
 } & (
 		| { kind: "hydrated" }
 		| { kind: "no_activity" }
@@ -2681,7 +2681,7 @@ export async function processParsedAccountQfx(
 	parsed: unknown,
 	progressLabel = "?/?",
 ): Promise<AccountDetailOutcome> {
-	const { transactions, balance, balanceDateUnreadable, integrity } =
+	const { transactions, balance, balanceUnreadable, integrity } =
 		extractFromQfx(parsed);
 	// Keep valid records, but never advance this account past a row that was
 	// not read (malformed) or not accepted (rejected by the stream schema).
@@ -2710,14 +2710,9 @@ export async function processParsedAccountQfx(
 	}
 
 	let balanceEmitted: boolean | undefined;
+	let selectedBalanceUnreadable = balanceUnreadable;
 	const balanceRange = deps.requested.get("balances")?.time_range;
-	// A balance has no saved position. Passing an excluded balance to the
-	// runtime would hold the unrelated transaction position at an until bound.
-	if (
-		deps.wantsBalances &&
-		balance &&
-		(!balanceRange || !isOutsideTimeRange(balanceRange, balance.as_of, "date-time"))
-	) {
+	if (deps.wantsBalances && balance) {
 		const record = {
 			id: `${account.internal_id}|${balance.as_of}`,
 			account_id: account.internal_id,
@@ -2726,7 +2721,14 @@ export async function processParsedAccountQfx(
 			available_balance_cents: balance.available_cents,
 			currency: balance.currency,
 		};
-		if (deps.isRecordSelected?.("balances", record) !== false) {
+		// Skip excluded balances before the runtime can hold the transaction position.
+		// The same balance key replaces its saved payload, so withhold unread balances.
+		if (
+			(balanceRange && isOutsideTimeRange(balanceRange, balance.as_of, "date-time")) ||
+			deps.isRecordSelected?.("balances", record) === false
+		) {
+			selectedBalanceUnreadable = undefined;
+		} else if (!balanceUnreadable) {
 			balanceEmitted = false;
 			await deps.emitRecord("balances", record, {
 				beforeEmit: async () => {
@@ -2757,7 +2759,7 @@ export async function processParsedAccountQfx(
 			reason: "temporary_unavailable",
 			errorClass: "qfx_partial_parse",
 			balanceEmitted,
-			balanceDateUnreadable,
+			balanceUnreadable: selectedBalanceUnreadable,
 		};
 	}
 	// Reached and parsed (even a 0-transaction QFX is real coverage of this
@@ -2766,7 +2768,7 @@ export async function processParsedAccountQfx(
 		kind: "hydrated",
 		accountId: account.internal_id,
 		balanceEmitted,
-		balanceDateUnreadable,
+		balanceUnreadable: selectedBalanceUnreadable,
 	};
 }
 

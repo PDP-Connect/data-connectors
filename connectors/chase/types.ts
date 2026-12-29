@@ -118,8 +118,8 @@ export interface QfxBalance {
 
 export interface QfxExtracted {
 	balance: QfxBalance | null;
-	/** A balance block was present but its measurement date was unreadable. */
-	balanceDateUnreadable?: true;
+	/** The statement was unreadable, or a balance block had a missing date or amount. */
+	balanceUnreadable?: true;
 	transactions: QfxTransaction[];
 }
 

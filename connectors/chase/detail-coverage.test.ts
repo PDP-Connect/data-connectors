@@ -1050,7 +1050,12 @@ test("a rejected balance leaves balance coverage partial while valid transaction
 	assert.equal(coverage.gap_keys, undefined);
 });
 
-function balanceQfx(balanceBlock: "missing-date" | "refused" | "valid"): unknown {
+const TEST_BALANCE_DATE = "20260422120000";
+
+function balanceQfxWithBlocks(
+	ledger?: Record<string, string>,
+	available?: Record<string, string>,
+): unknown {
 	return {
 		OFX: {
 			BANKMSGSRSV1: {
@@ -1064,10 +1069,8 @@ function balanceQfx(balanceBlock: "missing-date" | "refused" | "valid"): unknown
 								FITID: "valid-1",
 							},
 						},
-						LEDGERBAL: {
-							BALAMT: balanceBlock === "refused" ? "125000000.50" : "125.50",
-							...(balanceBlock === "missing-date" ? {} : { DTASOF: "20260422120000" }),
-						},
+						...(ledger ? { LEDGERBAL: ledger } : {}),
+						...(available ? { AVAILBAL: available } : {}),
 					},
 				},
 			},
@@ -1075,16 +1078,26 @@ function balanceQfx(balanceBlock: "missing-date" | "refused" | "valid"): unknown
 	};
 }
 
+function balanceQfx(balanceBlock: "missing-date" | "refused" | "valid"): unknown {
+	return balanceQfxWithBlocks({
+		BALAMT: balanceBlock === "refused" ? "125000000.50" : "125.50",
+		...(balanceBlock === "missing-date" ? {} : { DTASOF: TEST_BALANCE_DATE }),
+	});
+}
+
 async function balanceSync(
 	parsed: unknown,
 	balanceRange?: StreamScope["time_range"],
 	previous?: TransactionsStateShape,
+	wantsTransactions = true,
 ) {
 	const { deps, messages } = makeHarness({
 		wantsBalances: true,
+		wantsTransactions,
 		...(previous ? { txState: previous } : {}),
 		maxSeenByAccount: { ...previous?.per_account },
 	});
+	if (!wantsTransactions) deps.requested.delete("transactions");
 	deps.transactionsFingerprintCursor = openFingerprintCursor(previous, {
 		excludeFromFingerprint: ["source"],
 	});
@@ -1130,6 +1143,7 @@ async function balanceSync(
 		),
 		saved: position?.type === "STATE" ? position.cursor as TransactionsStateShape : undefined,
 		covered: coverage?.type === "DETAIL_COVERAGE" ? coverage.covered : undefined,
+		transactionPositions: deps.maxSeenByAccount,
 	};
 }
 
@@ -1140,7 +1154,7 @@ test("an undated balance is reported while the transactions and their place are 
 	assert.equal(sync.covered, 0);
 	assert.ok(sync.messages.some(
 		(message) => message.type === "SKIP_RESULT" && message.stream === "balances"
-			&& message.reason === "qfx_balance_date_unreadable",
+			&& message.reason === "qfx_balance_unreadable",
 	));
 });
 
@@ -1167,5 +1181,66 @@ test("a real balance schema refusal reports the balance and keeps the transactio
 	assert.ok(sync.messages.some(
 		(message) => message.type === "SKIP_RESULT" && message.stream === "balances"
 			&& message.reason === "shape_check_failed",
+	));
+});
+
+for (const amount of ["unreadable", "", undefined]) {
+	test(`an unreadable balance amount (${amount ?? "missing"}) preserves the previously saved snapshot`, async () => {
+		const ledger = { DTASOF: TEST_BALANCE_DATE, BALAMT: "125.50" };
+		const available = { DTASOF: TEST_BALANCE_DATE, BALAMT: "100.25" };
+		const badLedger = {
+			DTASOF: TEST_BALANCE_DATE,
+			...(amount === undefined ? {} : { BALAMT: amount }),
+		};
+		const complete = await balanceSync(balanceQfxWithBlocks(ledger, available));
+		assert.deepEqual(complete.records, ["transactions", "balances"]);
+		assert.ok(complete.saved);
+
+		const partial = await balanceSync(
+			balanceQfxWithBlocks(badLedger, available),
+			undefined,
+			complete.saved,
+		);
+		// DataConnect replaces the full payload when a record key repeats.
+		const stored = new Map<string, [unknown, unknown]>();
+		for (const message of [...complete.messages, ...partial.messages]) {
+			if (message.type === "RECORD" && message.stream === "balances") {
+				stored.set(JSON.stringify(message.key), [
+					message.data.ledger_balance_cents,
+					message.data.available_balance_cents,
+				]);
+			}
+		}
+		assert.deepEqual([...stored.values()], [[12_550, 10_025]]);
+		assert.deepEqual(partial.records, []);
+		assert.deepEqual(partial.saved, complete.saved);
+		assert.equal(partial.covered, 0);
+		const notice = partial.messages.find(
+			(message) => message.type === "SKIP_RESULT" && message.stream === "balances",
+		);
+		assert.ok(notice?.type === "SKIP_RESULT");
+		assert.equal(notice.reason, "qfx_balance_unreadable");
+		assert.match(notice.message ?? "", /not saved.*earlier balance/i);
+	});
+}
+
+test("a balance-only sync reports a missing statement without changing the transaction place", async () => {
+	const per_account = { [QFX_ACCOUNT.internal_id]: PRIOR_QFX_CURSOR };
+	const previous = { per_account };
+	const missing = await balanceSync({ OFX: {} }, undefined, previous, false);
+	assert.deepEqual(missing.records, []);
+	assert.equal(missing.saved, undefined);
+	assert.deepEqual(missing.transactionPositions, per_account);
+	assert.equal(missing.covered, 0);
+	assert.ok(missing.messages.some(
+		(message) => message.type === "SKIP_RESULT" && message.stream === "balances",
+	));
+
+	const empty = await balanceSync(balanceQfxWithBlocks(), undefined, previous, false);
+	assert.deepEqual(empty.records, []);
+	assert.deepEqual(empty.transactionPositions, per_account);
+	assert.equal(empty.covered, 1);
+	assert.ok(!empty.messages.some(
+		(message) => message.type === "SKIP_RESULT" && message.stream === "balances",
 	));
 });

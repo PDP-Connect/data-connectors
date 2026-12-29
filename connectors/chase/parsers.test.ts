@@ -441,6 +441,7 @@ test("extractFromQfx: unrecognized shape retains explicit incomplete evidence", 
 		assert.deepEqual(extractFromQfx(input), {
 			transactions: [],
 			balance: null,
+			balanceUnreadable: true,
 			integrity: {
 				rawCandidateCount: 0,
 				extractedCount: 0,
