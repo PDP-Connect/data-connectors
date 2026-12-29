@@ -80,7 +80,7 @@ export interface SpotifyCollectorDiagnostics {
 	hashesMissing: string[];
 	hashesFromPlayerRequests: string[];
 	/** Which source supplied each found hash. */
-	hashSources: Record<string, "requests" | "precache" | "scripts" | "sw-manifest">;
+	hashSources: Record<string, "requests" | "precache" | "scripts" | "sw-manifest" | "built-in">;
 	/** JS entries in the workbox precache; 0 on a first visit before the service worker installs. */
 	precacheEntries: number;
 	/** Bundles read per source in the last scan. */
@@ -800,7 +800,7 @@ export async function ensureSpotifySession(
 export const spotifyPageCollector = async (
 	requested: string[],
 	fetch: typeof globalThis.fetch = globalThis.fetch,
-	seededHashes: Record<string, string> = {},
+	seededHashes: Record<string, string> = {}, fallbackHashes: Record<string, string> = {},
 ): Promise<BrowserData> => {
 		const wanted = new Set(requested);
 		const result: BrowserData = {
@@ -1549,8 +1549,8 @@ export const spotifyPageCollector = async (
 					const file = url.slice(url.lastIndexOf("/") + 1);
 					return hints.some((hint) => file.includes(hint));
 				};
-				precacheUrls.sort(
-					(a, b) => Number(hinted(b)) - Number(hinted(a)),
+				precacheUrls.sort( // main player first: Spotify's mobile page does not load it
+					(a, b) => playerFirst(a) - playerFirst(b) || Number(hinted(b)) - Number(hinted(a)),
 				);
 				for (const url of precacheUrls) {
 					if (exhausted()) break;
@@ -1581,9 +1581,9 @@ export const spotifyPageCollector = async (
 				if (attempt < 2)
 					await new Promise((resolve) => setTimeout(resolve, 3000));
 			}
-			const missing = [...needed].filter(
-				(name) => typeof found[name] !== "string",
-			);
+			const builtIn = Object.entries(fallbackHashes).filter(([name]) => needed.has(name) && !found[name]);
+			for (const [name, hash] of builtIn) { found[name] = hash; (diagnostics.hashSources ??= {})[name] = "built-in"; }
+			const missing = [...needed].filter((name) => typeof found[name] !== "string");
 			if (missing.every((name) => optional.has(name))) {
 				for (const stream of ["top_artists", "top_tracks"] as const) {
 					if (wanted.has(stream)) {
