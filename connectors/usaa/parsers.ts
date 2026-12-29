@@ -833,18 +833,22 @@ export function parseCreditCardEra(
  *
  * `contested` rows also have an export row in reach, but it is or can be the
  * one of another statement row. Another statement can change which one pairs.
+ * `replacedBy` is the id of the export row of each paired row, if given.
  */
 export function pairWithExport<
 	T extends { amount: number; date: string; id: string },
 >(
 	statementRows: readonly T[],
-	exportRows: Iterable<readonly [date: string, amount: number]>,
+	exportRows: Iterable<readonly [date: string, amount: number, id?: string]>,
 	isCard: boolean,
-): { contested: Set<T>; paired: Set<T> } {
-	const byAmount = new Map<number, { amount: number; date: string }[]>();
-	for (const [date, amount] of exportRows) {
+): { contested: Set<T>; paired: Set<T>; replacedBy: Map<T, string> } {
+	const byAmount = new Map<
+		number,
+		{ amount: number; date: string; id: string | undefined }[]
+	>();
+	for (const [date, amount, id] of exportRows) {
 		const size = Math.abs(amount);
-		byAmount.set(size, [...(byAmount.get(size) ?? []), { amount, date }]);
+		byAmount.set(size, [...(byAmount.get(size) ?? []), { amount, date, id }]);
 	}
 	const candidates = statementRows.flatMap((row) =>
 		(byAmount.get(Math.abs(row.amount)) ?? [])
@@ -869,6 +873,7 @@ export function pairWithExport<
 			a.row.id.localeCompare(b.row.id),
 	);
 	const paired = new Set<T>();
+	const replacedBy = new Map<T, string>();
 	const taken = new Set<object>();
 	const reach = new Map<object, number>();
 	for (const { other } of candidates) {
@@ -878,6 +883,7 @@ export function pairWithExport<
 		if (!(paired.has(row) || taken.has(other))) {
 			paired.add(row);
 			taken.add(other);
+			if (other.id) replacedBy.set(row, other.id);
 		}
 	}
 	const contested = new Set(
@@ -885,7 +891,7 @@ export function pairWithExport<
 			.filter(({ other }) => (reach.get(other) ?? 0) > 1)
 			.map(({ row }) => row),
 	);
-	return { contested, paired };
+	return { contested, paired, replacedBy };
 }
 
 // ─── Check-number extraction (shared) ────────────────────────────────────

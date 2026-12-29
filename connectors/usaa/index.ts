@@ -1205,6 +1205,8 @@ export interface TransactionFingerprintCursor extends FingerprintCursor {
 	/** Whether the owner has this record after this run: the request covers its
 	 *  date, or an earlier run stored it. */
 	isKept: (id: string, date: string) => boolean;
+	/** Whether this record is stored now: sent in this run, or by an earlier one. */
+	holds: (id: string) => boolean;
 	markDeleted: (id: string) => void;
 	/** Whether to delete this record: the request covers its date, and no
 	 *  earlier run deleted it or `isResend`. */
@@ -1234,9 +1236,17 @@ export function openTransactionFingerprintCursor(
 		since !== undefined && String(date) < since;
 	const isStored = (id: string): boolean =>
 		cursor.priorFingerprint(id) !== undefined && !isDeleted(id);
+	const toState = () => ({
+		...cursor.toState(),
+		...Object.fromEntries([...deleted].map((id) => [id, DELETED])),
+	});
 	return {
 		...cursor,
 		isStored,
+		holds: (id) => {
+			const held = toState()[id];
+			return held !== undefined && held !== DELETED;
+		},
 		coversExportDate: date => !isWithheld(date) && (until === undefined || date < until),
 		isKept: (id, date) =>
 			isStored(id) ||
@@ -1253,29 +1263,35 @@ export function openTransactionFingerprintCursor(
 			const changed = cursor.shouldEmit(data);
 			return deleted.delete(String(data.id)) || changed;
 		},
-		toState: () => ({
-			...cursor.toState(),
-			...Object.fromEntries([...deleted].map((id) => [id, DELETED])),
-		}),
+		toState,
 	};
 }
 
-/** Delete a transaction, once unless `isResend`. */
+/** Delete a transaction, once unless `isResend`. `replacedBy` is the row that
+ *  takes its place: named only when it is stored, so that a host that checks
+ *  keeps the old one until then. */
 async function deleteTransaction(
 	deps: EmitDeps,
 	fingerprintCursor: TransactionFingerprintCursor | undefined,
 	record: { account_id: string; date: string; id: string },
 	isResend = false,
+	replacedBy?: string,
 ): Promise<void> {
 	if (!fingerprintCursor?.shouldDelete(record, isResend)) {
 		return;
 	}
-	await deps.emitRecord("transactions", {
-		id: record.id,
-		account_id: record.account_id,
-		date: record.date,
-		deleted: true,
-	});
+	await deps.emitRecord(
+		"transactions",
+		{
+			id: record.id,
+			account_id: record.account_id,
+			date: record.date,
+			deleted: true,
+		},
+		replacedBy && fingerprintCursor.holds(replacedBy)
+			? { replacedBy: [replacedBy] }
+			: {},
+	);
 	fingerprintCursor.markDeleted(record.id);
 }
 
@@ -3896,7 +3912,11 @@ async function readPdfStatement(
 	acct: StatementOwner | null,
 	counters: PdfParseCounters,
 	formerAccountId: string | null,
-): Promise<{ superseded: StatementTxnRecord[]; txns: StatementTxnRecord[] }> {
+): Promise<{
+	newIdOf?: Map<string, string> | undefined;
+	superseded: StatementTxnRecord[];
+	txns: StatementTxnRecord[];
+}> {
 	const nothing = { superseded: [], txns: [] };
 	if (!shouldParseStatementTitle(row.title || "")) {
 		return nothing;
@@ -3912,7 +3932,7 @@ async function readPdfStatement(
 			period,
 			formerAccountId,
 		});
-		const { superseded, txns, parseMeta, reconciliation } = parsed;
+		const { newIdOf, superseded, txns, parseMeta, reconciliation } = parsed;
 		if (parsed.isUndated) {
 			counters.unknownTemplates += 1;
 			await deps.emit({
@@ -3961,7 +3981,7 @@ async function readPdfStatement(
 		}
 		counters.pdfTxnCount += txns.length;
 		counters.parsedStatements += 1;
-		return { superseded, txns };
+		return { newIdOf, superseded, txns };
 	} catch (err) {
 		await deps.emit({
 			type: "SKIP_RESULT",
@@ -3994,6 +4014,7 @@ export async function emitPdfStatementTransactions(
 	// list the same record.
 	const rows = new Map<string, StatementTxnRecord>();
 	const superseded: StatementTxnRecord[] = [];
+	const newIdOf = new Map<string, string>();
 	const byAccount = new Map<string, Map<string, StatementTxnRecord>>();
 	const cards = new Set<string>();
 	const owners = rememberAccounts(position.accounts, accounts);
@@ -4014,6 +4035,9 @@ export async function emitPdfStatementTransactions(
 			ownId ? listed.account_reference : null,
 		);
 		superseded.push(...read.superseded);
+		for (const [old, next] of read.newIdOf ?? []) {
+			newIdOf.set(old, next);
+		}
 		const key = isProven && (account?.account_id_raw || account?.last_four);
 		if (key && statementKind(account) === "credit_card") {
 			cards.add(key);
@@ -4026,19 +4050,22 @@ export async function emitPdfStatementTransactions(
 		}
 	}
 	const inExport: StatementTxnRecord[] = [];
+	const exportIdOf = new Map<string, string>();
 	// A run that fails keeps what it stored and deleted, but not its position.
 	// So the position cannot say which one of several equal rows is stored, and
 	// these are sent every time.
 	const resend = new Set<string>();
 	for (const [key, own] of byAccount) {
-		const { contested, paired } = pairWithExport(
+		const { contested, paired, replacedBy } = pairWithExport(
 			[...own.values()],
 			Object.entries((position as TransactionsPriorState)[key]?.exported ?? {})
 				.filter(([id, [date]]) => fingerprintCursor?.isKept(id, date) ?? true)
-				.map(([, row]) => row),
+				.map(([id, [date, amount]]) => [date, amount, id] as const),
 			cards.has(key),
 		);
 		for (const t of paired) {
+			const exportId = replacedBy.get(t);
+			if (exportId) exportIdOf.set(t.id, exportId);
 			inExport.push(t);
 			rows.delete(t.id);
 		}
@@ -4066,11 +4093,15 @@ export async function emitPdfStatementTransactions(
 	];
 	for (const record of stale) {
 		if (!rows.has(record.id)) {
+			const next = newIdOf.get(record.id) ?? record.id;
 			await deleteTransaction(
 				deps,
 				fingerprintCursor,
 				record,
 				resend.has(record.id),
+				exportIdOf.get(record.id) ??
+					exportIdOf.get(next) ??
+					(next === record.id ? undefined : next),
 			);
 		}
 	}

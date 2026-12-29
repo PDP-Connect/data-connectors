@@ -1962,7 +1962,7 @@ function accountsInActivityList(
 
 /**
  * The days on which an earlier version stored a charge that is on the dashboard
- * now, by record id. That version stored pending charges, and gave a charge
+ * now, by record id, and the ids of the posted rows it is now. That version stored pending charges, and gave a charge
  * without a Chase id a new id on each day, with that day's date in it.
  */
 function findStoredPendingCopies(
@@ -1970,8 +1970,8 @@ function findStoredPendingCopies(
 	rows: readonly CurrentActivityRow[],
 	cursor: FingerprintCursor | undefined,
 	today: string,
-): Map<string, string> {
-	const found = new Map<string, string>();
+): Map<string, { day: string; postedIds: Set<string> }> {
+	const found = new Map<string, { day: string; postedIds: Set<string> }>();
 	for (const row of rows.filter((r) => !r.ui_transaction_id)) {
 		for (let back = 0; back <= RECENT_ACTIVITY_DAYS; back += 1) {
 			const day = addDays(today, -back);
@@ -1983,7 +1983,11 @@ function findStoredPendingCopies(
 				status: "pending",
 			});
 			if (cursor?.priorFingerprint(id)) {
-				found.set(id, day);
+				const copy = found.get(id) ?? { day, postedIds: new Set<string>() };
+				if (row.status !== "pending") {
+					copy.postedIds.add(currentActivityId(account.internal_id, row));
+				}
+				found.set(id, copy);
 			}
 		}
 	}
@@ -3125,7 +3129,8 @@ export async function runCurrentActivity(
 		fingerprintCursor,
 		today,
 	);
-	for (const [id, day] of copies) {
+	const stored = fingerprintCursor?.toState() ?? {};
+	for (const [id, { day, postedIds }] of copies) {
 		if (isOutsideTimeRange(range, day, "date")) {
 			// The runtime would withhold this delete. A later sync makes it.
 			continue;
@@ -3137,7 +3142,15 @@ export async function runCurrentActivity(
 		if (deps.isRecordSelected?.("current_activity", deletion) === false) {
 			continue;
 		}
-		await deps.emitRecord("current_activity", deletion);
+		// Named only when one posted row can be it, and that row is stored.
+		const [postedId, another] = postedIds;
+		await deps.emitRecord(
+			"current_activity",
+			deletion,
+			postedId && !another && stored[postedId]
+				? { replacedBy: [postedId] }
+				: {},
+		);
 		deletedIds.push(id);
 	}
 	if (rows.length === 0) {

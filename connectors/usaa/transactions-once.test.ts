@@ -206,8 +206,11 @@ interface Statement {
 /** One owner's store and saved position over several syncs. */
 function owner(accounts: DashboardAccount[] = [account()]) {
 	const store = new Map<string, Row>();
+	/** Each delete sent, with the rows it names. */
+	const deletes: [string, readonly string[] | undefined][] = [];
 	const saved: { transactions: Record<string, unknown> } = { transactions: {} };
 	return {
+		deletes,
 		saved,
 		store,
 		/** Store a record as an earlier version did, with its fingerprint. */
@@ -239,7 +242,11 @@ function owner(accounts: DashboardAccount[] = [account()]) {
 				emit: async (m: EmittedMessage) => {
 					messages.push(m);
 				},
-				emitRecord: async (_stream: string, data: Row) => {
+				emitRecord: async (
+					_stream: string,
+					data: Row,
+					options: { replacedBy?: readonly string[] } = {},
+				) => {
 					if (range.leftOut?.(data)) {
 						recordSkipped(data); // as the runtime does
 						return;
@@ -254,7 +261,12 @@ function owner(accounts: DashboardAccount[] = [account()]) {
 						return;
 					}
 					if (data.deleted === true) {
-						store.delete(data.id);
+						const by = options.replacedBy;
+						deletes.push([data.id, by]);
+						// As a host that checks the named rows does.
+						if (by?.every((id) => store.has(id)) ?? true) {
+							store.delete(data.id);
+						}
 					} else {
 						store.set(data.id, data);
 					}
@@ -1517,4 +1529,140 @@ test("a card statement line that cannot be read is reported, and the others are 
 		],
 	);
 	assert.equal(JSON.stringify(skips).includes("GROCER"), false);
+});
+
+// ─── Two real purchases that look the same ──────────────────────────────
+
+const TWICE_JULY = bankStatement(
+	"07/31/2026",
+	"07/03 COFFEE SHOP 0042 -$4.50",
+	"07/03 COFFEE SHOP 0042 -$4.50",
+);
+const ONCE_JULY = bankStatement("07/31/2026", "07/03 COFFEE SHOP 0042 -$4.50");
+
+for (const [name, inFile, statements] of [
+	["the export alone", 2, []],
+	["a statement alone", 0, [TWICE_JULY]],
+	["two in the export and two in a statement", 2, [TWICE_JULY]],
+	["two in the export and one in a statement", 2, [ONCE_JULY]],
+	["one in the export and two in a statement", 1, [TWICE_JULY]],
+] as const) {
+	const file = (count: number) => () =>
+		inFile === 0
+			? null
+			: csv(...Array<string>(count).fill(COFFEE_CSV), PAY_CSV, LATE_CSV);
+	const coffees = (one: ReturnType<typeof owner>) =>
+		one.rows().filter((row) => row.includes("COFFEE")).length;
+
+	test(`two equal purchases both stay: ${name}`, async () => {
+		const one = owner();
+		for (let i = 0; i < 3; i += 1) {
+			await one.sync(file(inFile), [...statements]);
+			assert.equal(coffees(one), 2, `sync ${i + 1}`);
+		}
+		// A saved place from before the list of exported rows.
+		delete (one.saved.transactions["acct-1"] as { exported?: unknown } | undefined)
+			?.exported;
+		for (let i = 0; i < 2; i += 1) {
+			await one.sync(file(inFile), [...statements]);
+			assert.equal(coffees(one), 2, `after the update, sync ${i + 1}`);
+		}
+	});
+
+	if (inFile > 0 && statements.length > 0) {
+		test(`two equal purchases both stay when the export comes later: ${name}`, async () => {
+			const one = owner();
+			await one.sync(() => null, [...statements]);
+			for (let i = 0; i < 2; i += 1) {
+				await one.sync(file(inFile), [...statements]);
+				assert.equal(coffees(one), 2, `sync ${i + 1}`);
+			}
+		});
+	}
+}
+
+// ─── A delete names the row that takes its place ────────────────────────
+
+/** The text of the rows each delete names, `undefined` for a plain delete. */
+const named = (one: ReturnType<typeof owner>) =>
+	one.deletes.map(([, by]) =>
+		by?.map((id) => one.store.get(id)?.original_description).join(),
+	);
+
+test("a statement copy of an export row is deleted in favour of that row", async () => {
+	for (const early of [null, () => csv(PAY_CSV)]) {
+		const one = owner();
+		await one.sync(early ?? (() => null), [ONCE_JULY]);
+		await one.sync(() => csv(COFFEE_CSV, PAY_CSV), [ONCE_JULY]);
+		assert.deepEqual(named(one), ["COFFEE SHOP 0042 AUSTIN"]);
+		assert.equal(one.rows().length, 2);
+	}
+	// The export row is from an earlier sync, and this one has no export.
+	const one = owner();
+	await one.sync(() => csv(COFFEE_CSV, PAY_CSV));
+	await one.sync(() => null, [ONCE_JULY]);
+	assert.deepEqual(named(one), ["COFFEE SHOP 0042 AUSTIN"]);
+});
+
+test("each of two equal statement rows names its own export row", async () => {
+	const one = owner();
+	await one.sync(() => null, [TWICE_JULY]);
+	await one.sync(() => csv(COFFEE_CSV, COFFEE_CSV, PAY_CSV), [TWICE_JULY]);
+	const ids = one.deletes.map(([, by]) => by?.join());
+	assert.equal(new Set(ids).size, 2);
+	assert.ok(ids.every((id) => id && one.store.has(id)));
+});
+
+test("an export row that was not chosen is not named", async () => {
+	const one = owner();
+	await one.sync(() => null, [ONCE_JULY]);
+	await one.sync(() => csv(COFFEE_CSV, PAY_CSV), [ONCE_JULY], {
+		leftOut: (row) => row.original_description === "COFFEE SHOP 0042 AUSTIN",
+	});
+	assert.deepEqual(named(one), [undefined]);
+});
+
+test("a row stored under an older id is deleted in favour of the new one", async () => {
+	const one = owner([card]);
+	one.had(
+		pdfRow("2024-04-03", 450, "COFFEE SHOP", "2024-04", "card-1", "Fixture Card"),
+	);
+	await one.sync(() => null, [CARD_BOTH]);
+	assert.deepEqual(named(one), ["COFFEE SHOP"]);
+
+	// Stored before the card was known, under the number on the statement.
+	const equal = cardStatement(
+		"PURCHASES",
+		"04/03 04/04 COFFEE SHOP 4.50",
+		"04/03 04/04 COFFEE SHOP 4.50",
+		"TOTAL PURCHASES 9.00",
+	);
+	const former = owner([card]);
+	const old = [0, 1].map((ord) => ({
+		...pdfRow("2024-04-03", -450, "COFFEE SHOP", "2024-04", equal.reference),
+		id: hashId(`${equal.reference}|2024-04-03|-450|COFFEE SHOP|#${ord}`),
+	}));
+	former.had(...old);
+	await former.sync(() => null, [equal]);
+	assert.deepEqual(named(former), ["COFFEE SHOP", "COFFEE SHOP"]);
+	assert.equal(new Set(former.deletes.map(([, by]) => by?.join())).size, 2);
+	assert.equal(former.store.size, 2);
+});
+
+test("a pending row and a charge the bank took back are deleted as before", async () => {
+	const pending = owner();
+	pending.had({
+		...pdfRow("2026-08-01", -100, "FUEL STOP HOLD", ""),
+		id: hashId("acct-1|2026-08-01|-1.00|FUEL STOP HOLD|#0"),
+		source: "csv_export",
+	});
+	await pending.sync(() => csv(PAY_CSV, HOLD));
+	assert.deepEqual(named(pending), [undefined]);
+
+	const corrected = owner();
+	const grocer = (amount: string) =>
+		`2026-08-01,Grocer,GROCER,Food,${amount},Posted`;
+	await corrected.sync(() => csv(PAY_CSV, grocer("-10.00"), LATE_CSV));
+	await corrected.sync(() => csv(PAY_CSV, grocer("-12.00"), LATE_CSV));
+	assert.deepEqual(named(corrected), [undefined]);
 });

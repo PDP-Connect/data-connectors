@@ -64,8 +64,12 @@ function overview(...rows: Row[]): string {
 function openStore(
 	state: Record<string, unknown> = {},
 	txState: TransactionsStateShape = {},
+	/** Whether the host checks the rows a delete names. */
+	conditionalRecords = true,
 ) {
 	const records = new Map<string, RecordData>();
+	/** Each delete sent, with the rows it names. */
+	const deletes: [string, readonly string[] | undefined][] = [];
 	const skips: [reason: string, message: string][] = [];
 	let writes = 0;
 	const sync = async (
@@ -87,8 +91,12 @@ function openStore(
 			if (message.type === "RECORD") {
 				writes += 1;
 				const key = String(message.key);
-				if (message.op === "delete") records.delete(key);
-				else records.set(key, message.data);
+				if (message.op === "delete") {
+					const by = (message as { replaced_by?: readonly string[] })
+						.replaced_by;
+					deletes.push([key, by]);
+					if (by?.every((id) => records.has(id)) ?? true) records.delete(key);
+				} else records.set(key, message.data);
 			}
 			if (message.type === "SKIP_RESULT") {
 				skips.push([message.reason, message.message]);
@@ -102,6 +110,7 @@ function openStore(
 			return Promise.resolve();
 		};
 		const runtime = makeEmitRecord({
+			conditionalRecords,
 			emit,
 			emittedAt,
 			isTombstone: (_stream, data) => data.deleted === true,
@@ -134,6 +143,7 @@ function openStore(
 		await runCurrentActivity(deps, html, [account], dashboard);
 	};
 	return {
+		deletes,
 		records,
 		skips,
 		sync,
@@ -297,14 +307,16 @@ test("one charge found twice in nested or repeated markup is one record", async 
 const storedId = (status: string, day: string, amount: number, text: string) =>
 	`1001|fallback:${shortHash([status, day, status === "posted" ? day : "", amount, text].join("|"))}`;
 
+const earlierState = (ids: readonly string[]) => ({
+	current_activity: {
+		fetched_at: "2026-05-16T18:00:00.000Z",
+		fingerprints: Object.fromEntries(ids.map((id) => [id, "earlier"])),
+	},
+});
+
 /** An owner with records from an earlier version. */
 function openEarlierStore(...ids: string[]) {
-	const store = openStore({
-		current_activity: {
-			fetched_at: "2026-05-16T18:00:00.000Z",
-			fingerprints: Object.fromEntries(ids.map((id) => [id, "earlier"])),
-		},
-	});
+	const store = openStore(earlierState(ids));
 	for (const id of ids) store.records.set(id, { id });
 	return store;
 }
@@ -412,4 +424,48 @@ test("activity of an account that the dashboard has not shown yet is not given t
 	assert.equal(missing.records.size, 0);
 	await missing.sync("2026-08-04", list, CARD, [CARD]);
 	assert.equal(missing.records.size, 1);
+});
+
+test("two equal pending charges, of which one posts first, both stay", async () => {
+	const store = openStore();
+	const pending: Row = ["Pending (2)", "TRANSIT FARE", "$3.00"];
+	const posted: Row = ["May 15, 2026", "TRANSIT FARE", "$3.00"];
+	await store.sync("2026-05-15", overview(pending, pending));
+	assert.equal(store.records.size, 0);
+	await store.sync("2026-05-16", overview(pending, posted));
+	await store.sync("2026-05-17", overview(pending, posted));
+	assert.equal(store.records.size, 1);
+	await store.sync("2026-05-18", overview(posted, posted));
+	await store.sync("2026-05-19", overview(posted, posted));
+	assert.equal(store.records.size, 2);
+});
+
+test("a pending copy is deleted in favour of the posted row it became", async () => {
+	const copy = storedId("pending", "2026-05-15", 5000, "fuel station");
+	const page = overview(["May 16, 2026", "FUEL STATION", "$50.00"]);
+	const store = openEarlierStore(copy);
+	await store.sync("2026-05-17", page);
+	const [postedId] = store.records.keys();
+	assert.deepEqual(store.deletes, [[copy, [postedId]]]);
+	assert.equal(store.records.size, 1);
+
+	// A host that does not check gets the plain delete.
+	const unchecked = openStore(earlierState([copy]), {}, false);
+	await unchecked.sync("2026-05-17", page);
+	assert.deepEqual(unchecked.deletes, [[copy, undefined]]);
+});
+
+test("a pending copy with no one posted row for it is deleted as before", async () => {
+	const copy = storedId("pending", "2026-05-15", 5000, "fuel station");
+	for (const rows of [
+		[["Pending (1)", "FUEL STATION", "$50.00"]],
+		[
+			["May 16, 2026", "FUEL STATION", "$50.00"],
+			["May 14, 2026", "FUEL STATION", "$50.00"],
+		],
+	] satisfies Row[][]) {
+		const store = openEarlierStore(copy);
+		await store.sync("2026-05-17", overview(...rows));
+		assert.deepEqual(store.deletes, [[copy, undefined]]);
+	}
 });

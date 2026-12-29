@@ -1018,6 +1018,9 @@ export async function parsePdfStatement({
 	/** Other records an earlier version can have made from the same rows. They
 	 *  can include a record of `txns`. */
 	superseded: StatementTxnRecord[];
+	/** By id of a `superseded` record: the record of `txns` that takes its
+	 *  place, where only one can. */
+	newIdOf?: Map<string, string>;
 	/** Card statement lines that look like transactions and were not read. */
 	unreadLines: number;
 	/** Neither the PDF nor the list gave a date, so no row has a known year. */
@@ -1061,16 +1064,28 @@ export async function parsePdfStatement({
 	const owner = { accountId, accountName, period };
 	const records = buildStatementRecords(best, owner);
 	const otherRows = supersededRows(text, closing, best);
+	const former = formerAccountId
+		? buildStatementRecords([...best, ...otherRows], {
+				...owner,
+				accountId: formerAccountId,
+			})
+		: [];
+	const superseded = [...buildStatementRecords(otherRows, owner), ...former];
+	const newIdOf = new Map<string, string>();
+	for (const old of superseded) {
+		const [only, another] = records.filter(
+			(r) => r.date === old.date && Math.abs(r.amount) === Math.abs(old.amount),
+		);
+		if (only && !another) newIdOf.set(old.id, only.id);
+	}
+	// The same line under the other account id, also among equal ones.
+	records.forEach((r, i) => {
+		const old = former[i];
+		if (old) newIdOf.set(old.id, r.id);
+	});
 	return {
-		superseded: [
-			...buildStatementRecords(otherRows, owner),
-			...(formerAccountId
-				? buildStatementRecords([...best, ...otherRows], {
-						...owner,
-						accountId: formerAccountId,
-					})
-				: []),
-		],
+		superseded,
+		newIdOf,
 		txns: records,
 		parseMeta: {
 			era: chosen ?? "unknown",
