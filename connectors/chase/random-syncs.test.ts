@@ -481,3 +481,19 @@ test("an unreadable account tile and a late file in one run are one report the s
 		[[2, 0]],
 	);
 });
+
+test("an unreadable new account is reported even without a saved account", async () => {
+	const sent: EmittedMessage[] = [];
+	const deps = depsFor({} as CollectContext, {}, {
+		wantsTransactions: true,
+		emit: async (message) => { sent.push(message); },
+	});
+	await forgetUnlistedAccounts(deps, Object.assign([accounts[0]!], { unreadable: 1 }));
+	await emitTransactionsDetailCoverage(deps, []);
+	const notice = sent.find((m) => m.type === "SKIP_RESULT" && m.reason === "account_unreadable_deferred");
+	assert.ok(notice?.type === "SKIP_RESULT");
+	const copy = "The next sync will recheck the account we could not read";
+	assert.equal(notice.message, copy);
+	assert.equal(JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8"))
+		.reason_display_messages.account_unreadable_deferred, copy);
+});

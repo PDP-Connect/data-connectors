@@ -1501,6 +1501,22 @@ test("a statement with no date that can be read gets no guessed year", async () 
 	);
 });
 
+test("a card statement with no readable lines reports their count", async () => {
+	const one = owner([card]);
+	const run = await one.sync(() => null, [cardStatement(
+		"TRANSACTIONS",
+		"07/03 07/04 COFFEE SHOP 0042 $4.5O",
+		"07/05 07/06 OLD GROCER $3I.O0",
+		"TOTAL TRANSACTIONS $35.50",
+	)]);
+	assert.equal(one.store.size, 0);
+	assert.deepEqual(
+		run.messages.flatMap((m) => m.type === "SKIP_RESULT" && m.reason.startsWith("pdf_")
+			? [[m.reason, m.message]] : []),
+		[["pdf_parse_failed", "2 line(s) of the statement at row 1 could not be read"]],
+	);
+});
+
 test("a card statement line that cannot be read is reported, and the others are kept", async () => {
 	const one = owner([card]);
 	const run = await one.sync(

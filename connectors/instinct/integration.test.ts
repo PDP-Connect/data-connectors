@@ -1228,6 +1228,7 @@ test("a rate-limited history read is a rate_limited gap, not a failed run", asyn
 		requested: new Set(["chats", "chat_events"]),
 	});
 	assert.deepEqual(failures.reports, []);
+	assert.equal(source.calls.filter((call) => call === "InstinctChatHistory").length, 1);
 	const gaps = wire(harness).filter((message) => message.type === "DETAIL_GAP");
 	assert.deepEqual(
 		gaps.map((gap) => [

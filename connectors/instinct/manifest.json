@@ -809,6 +809,7 @@
 		"instinct_request_rejected": "Instinct refused one of the requests, so collection stopped.",
 		"instinct_source_unreadable": "Instinct answered in a form this connector does not recognise. Instinct may have changed its app; please report this.",
 		"instinct_stream_incomplete": "Instinct did not show the end of this list, so it was not saved as complete.",
+		"instinct_chat_unavailable_deferred": "Some Instinct chats did not load. The next sync will try them again.",
 		"instinct_history_deferred": "Your Instinct chats are longer than one sync can read. The next sync goes on with the older part.",
 		"text_withheld_unsafe": "Some chat text was hidden because it contained unsafe content.",
 		"scope_not_supported": "This part of your Instinct data cannot be collected with the selection you made: account details have no date to limit by, and chat events are collected only together with your chats.",

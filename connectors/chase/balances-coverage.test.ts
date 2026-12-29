@@ -135,7 +135,7 @@ test("emitBalancesDetailCoverage: every account no_activity this run -> still co
 test("emitBalancesDetailCoverage: a hydrated account whose QFX carried no balance block still counts as hydrated", async () => {
 	const { deps, messages } = makeDeps();
 	const outcomes: AccountDetailOutcome[] = [
-		{ kind: "hydrated", accountId: "ACC-1", balanceEmitted: false },
+		{ kind: "hydrated", accountId: "ACC-1" },
 	];
 	await emitBalancesDetailCoverage(deps, outcomes);
 
@@ -149,7 +149,7 @@ test("emitBalancesDetailCoverage: a hydrated account whose QFX carried no balanc
 	assert.equal(coverage.covered, 1);
 });
 
-test("emitBalancesDetailCoverage: a transient QFX failure makes the balances pass partial via gap_keys", async () => {
+test("emitBalancesDetailCoverage: a transient QFX failure leaves balances partial without an unbacked gap key", async () => {
 	const { deps, messages } = makeDeps();
 	const outcomes: AccountDetailOutcome[] = [
 		{ kind: "hydrated", accountId: "ACC-1", balanceEmitted: true },
@@ -165,11 +165,8 @@ test("emitBalancesDetailCoverage: a transient QFX failure makes the balances pas
 	const coverage = balancesCoverage(messages);
 	assert.ok(coverage);
 	assert.deepEqual(coverage.hydrated_keys, ["ACC-1"]);
-	assert.deepEqual(
-		coverage.gap_keys,
-		["ACC-2"],
-		"the failed account is a gap, not silently complete",
-	);
+	assert.deepEqual(coverage.required_keys, ["ACC-1", "ACC-2"]);
+	assert.equal(coverage.gap_keys, undefined);
 	assert.equal(coverage.considered, 2);
 	assert.equal(coverage.covered, 1);
 });

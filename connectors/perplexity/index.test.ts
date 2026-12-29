@@ -3729,3 +3729,43 @@ test("creation times from an older STATE outlive a run that does not read those 
 		assert.equal(createdAt(50), stamp(50));
 	});
 });
+
+test("a resumed library still counts a missing answer between the head and the saved place", async () => {
+	let library = countedLibrary(45);
+	await withBrowser(async (input, init) => {
+		if (String(input).includes(threadSlug(25))) {
+			return Response.json({ entries: entriesOf(1, () => 42), has_next_page: false });
+		}
+		return library.serve(input, init);
+	}, async () => {
+		const first = harness(ALL_STREAMS, page());
+		const options = { threadDelayMs: 0, listPageBudget: 2 };
+		await collectPerplexity(first.ctx, options);
+		const cursor = stateCursor(first.messages, "messages");
+		const synced = cursor.synced as Record<string, { unreadable_entries?: number }>;
+		assert.equal(synced[threadId(25)]?.unreadable_entries, 1);
+		const next = harness(ALL_STREAMS, page(), { messages: cursor });
+		Object.assign(next.ctx, { collectionMode: "incremental" });
+		await collectPerplexity(next.ctx, options);
+		const coverage = detailCoverage(next.messages, "messages");
+		assert.equal(Number(coverage.considered) - Number(coverage.covered), 1);
+		const narrow = harness(ALL_STREAMS, page(), { messages: cursor }, {}, {
+			resources: { messages: ["a-different-message"] },
+		});
+		Object.assign(narrow.ctx, { collectionMode: "incremental" });
+		await collectPerplexity(narrow.ctx, options);
+		const selected = detailCoverage(narrow.messages, "messages");
+		assert.equal(selected.considered, selected.covered);
+
+		// The saved boundary and the unreadable thread are both gone. The
+		// restarted walk sees the entire current library.
+		library = countedLibrary(23);
+		const restarted = harness(ALL_STREAMS, page(), { messages: cursor });
+		Object.assign(restarted.ctx, { collectionMode: "incremental" });
+		await collectPerplexity(restarted.ctx, { threadDelayMs: 0 });
+		const full = detailCoverage(restarted.messages, "messages");
+		assert.deepEqual([full.considered, full.covered], [23, 23]);
+		const after = stateCursor(restarted.messages, "messages");
+		assert.ok(!Object.hasOwn(after.synced as object, threadId(25)));
+	});
+});

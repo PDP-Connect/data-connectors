@@ -1598,13 +1598,12 @@ export async function collectMessageInventory(
 	const placeCtx: typeof ctx = keepsList
 		? { ...ctx, emit: (m) => (m.type === "STATE" ? Promise.resolve() : ctx.emit(m)) }
 		: ctx;
+	const names = unreadServers > 0
+		? { one: "Discord server", many: "Discord servers" }
+		: { one: "Discord message", many: "Discord messages" };
 	const place = openPlace(placeCtx, {
 		deferredReason: "discord_run_limit_deferred",
-		// An unreadable server entry is owed beside the messages.
-		names:
-			unreadServers > 0
-				? { one: "Discord server or message", many: "Discord servers or messages" }
-				: { one: "Discord message", many: "Discord messages" },
+		names,
 		stream: MESSAGES,
 		timeField: { field: "timestamp", format: "date-time" },
 		unreadable: (message) =>
@@ -1820,6 +1819,7 @@ export async function collectMessageInventory(
 		listed += 1;
 	}
 	part.page(listed);
+	let breakdown = "";
 	if (unreadServers > 0) {
 		const message = `${plural(unreadServers, "server", "servers")} in your Discord list could not be read, so their messages were not searched.`;
 		await ctx.emit(
@@ -1873,7 +1873,10 @@ export async function collectMessageInventory(
 		connectorDiagnostic("discord_browser", "run_stopped", { stop });
 		const reached = stop;
 		endEarly(stopMessage(reached, saved), () =>
-			emitStop(ctx, MESSAGES, reached),
+			emitStop(breakdown ? {
+				emit: (m) => ctx.emit(m.type === "SKIP_RESULT"
+					? { ...m, message: `${m.message} We could not read ${breakdown}.` } : m),
+			} : ctx, MESSAGES, reached),
 		);
 	} else if (limitCutWork || unfinished > 0) {
 		const indexingNote =
@@ -1901,6 +1904,17 @@ export async function collectMessageInventory(
 			}),
 		);
 	} else part.done({ ...result, end: "whole" });
+
+	// done() drops entries no longer owed. Only now can the shared total
+	// be split into unreadable servers and messages.
+	if (unreadServers > 0) {
+		const { ids, more } = part.owed();
+		const unreadMessages = ids.length + more - unreadServers;
+		if (unreadMessages > 0) {
+			breakdown = `${plural(unreadServers, "server", "servers")} and ${plural(unreadMessages, "message", "messages")}`;
+			names.many = `Discord entries (${breakdown})`;
+		}
+	}
 
 	connectorDiagnostic("discord_browser", "coverage", {
 		s: MESSAGES,

@@ -1547,7 +1547,7 @@ export interface EmitDeps {
 	 *  Optional so legacy callers/tests emit unconditionally. */
 	transactionsFingerprintCursor?: FingerprintCursor | undefined;
 	txState: TransactionsStateShape;
-	/** Account tiles not read, while a saved account was not listed. */
+	/** Account tiles that could not be read, including new accounts. */
 	unreadAccounts?: number | undefined;
 	wantsAccounts: boolean;
 	wantsBalances: boolean;
@@ -2327,18 +2327,12 @@ export async function emitTransactionsStateIfAny(
 
 /**
  * Emit the per-run DETAIL_COVERAGE for the account -> balances detail
- * fan-out, using the same `AccountDetailOutcome[]` as
- * `emitTransactionsDetailCoverage` — both ride the same per-account QFX pass,
- * so a `hydrated` account (balance emitted, or QFX parsed with no balance
- * block per `extractBalance`'s null path — rare but possible) or a
- * `no_activity` account (Chase's no-activity confirmation page never serves a
- * QFX response, so there is no LEDGERBAL/AVAILBAL block to read this run,
- * regardless of prior runs) are both real coverage of this run's balance pass,
- * never a gap. A `gap` outcome with `balanceEmitted: true` (usable balance
- * emitted despite transaction debt) counts as `hydrated`, a `gap` with
- * `balanceEmitted: false` (parsed balance rejected at emit) stays
- * `unaccounted` without claiming a transport gap, and a transient QFX failure
- * (`balanceEmitted: undefined`) lands in `gap_keys`.
+ * fan-out, using the same QFX pass as transactions. A readable file with
+ * no balance block and a verified no-activity response both cover the account.
+ * A rejected or partially unread balance leaves it uncovered, even if all
+ * transactions were read. An unavailable file also leaves it uncovered.
+ * Only transactions track
+ * account-level retries with pending detail gaps.
  *
  * Only emitted when balances and accounts are both in scope. Unlike
  * `emitTransactionsDetailCoverage`, this does NOT require `wantsTransactions`:
@@ -2356,22 +2350,31 @@ export async function emitBalancesDetailCoverage(
 	deps: EmitDeps,
 	outcomes: readonly AccountDetailOutcome[],
 ): Promise<void> {
-	if (!(deps.wantsBalances && deps.wantsAccounts)) {
-		return;
+	if (!deps.wantsBalances) return;
+	if (outcomes.some((outcome) => outcome.balanceUnreadable)) {
+		await deps.emit({
+			type: "SKIP_RESULT",
+			stream: "balances",
+			reason: "qfx_balance_unreadable",
+			message:
+				"An unreadable balance was not saved this time. Any earlier balance was kept.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
 	}
-	// The transaction pass can return a usable balance despite transaction
-	// debt. A parsed but unaccepted balance owes coverage without a gap.
+	if (!deps.wantsAccounts) return;
 	await deps.emit(
 		buildKnownDetailCoverage({
 			stream: "balances",
 			stateStream: "accounts",
 			outcomes: outcomes.map((outcome) => {
-				if (outcome.kind !== "gap") return outcome;
-				if (outcome.balanceEmitted) {
-					return { kind: "hydrated", accountId: outcome.accountId } as const;
-				}
-				if (outcome.balanceEmitted === false) {
+				if (outcome.balanceUnreadable || outcome.balanceEmitted === false) {
 					return { kind: "unaccounted", accountId: outcome.accountId } as const;
+				}
+				if (outcome.kind === "gap") {
+					return {
+						kind: outcome.balanceEmitted ? "hydrated" : "unaccounted",
+						accountId: outcome.accountId,
+					} as const;
 				}
 				return outcome;
 			}),
@@ -2512,17 +2515,20 @@ function accountProgressDiagnostic(accountProgress?: {
  *     key lands in `gap_keys` — partial, not complete, and not silently
  *     dropped.
  */
-export type AccountDetailOutcome =
-	| { kind: "hydrated"; accountId: string; balanceEmitted?: boolean }
-	| { kind: "no_activity"; accountId: string; balanceEmitted?: boolean }
-	| {
-			kind: "gap";
-			accountId: string;
-			reason: DetailGapMessage["reason"];
-			errorClass: string;
-			/** Independent evidence from a parsed QFX despite transaction debt. */
-			balanceEmitted?: boolean;
-	  };
+export type AccountDetailOutcome = {
+	accountId: string;
+	/** True if accepted, false if refused, undefined if no balance was offered. */
+	balanceEmitted?: boolean | undefined;
+	balanceUnreadable?: true | undefined;
+} & (
+		| { kind: "hydrated" }
+		| { kind: "no_activity" }
+		| {
+				kind: "gap";
+				reason: DetailGapMessage["reason"];
+				errorClass: string;
+		  }
+	);
 
 /** Chase answered "no activity" instead of a file. */
 export async function processNoActivity(
@@ -2675,7 +2681,8 @@ export async function processParsedAccountQfx(
 	parsed: unknown,
 	progressLabel = "?/?",
 ): Promise<AccountDetailOutcome> {
-	const { transactions, balance, integrity } = extractFromQfx(parsed);
+	const { transactions, balance, balanceUnreadable, integrity } =
+		extractFromQfx(parsed);
 	// Keep valid records, but never advance this account past a row that was
 	// not read (malformed) or not accepted (rejected by the stream schema).
 	// Rows are emitted against an isolated cursor map that is copied back only
@@ -2702,24 +2709,33 @@ export async function processParsedAccountQfx(
 		deps.maxSeenByAccount[account.internal_id] = advancedCursor;
 	}
 
-	let balanceEmitted = false;
+	let balanceEmitted: boolean | undefined;
+	let selectedBalanceUnreadable = balanceUnreadable;
+	const balanceRange = deps.requested.get("balances")?.time_range;
 	if (deps.wantsBalances && balance) {
-		await deps.emitRecord(
-			"balances",
-			{
-				id: `${account.internal_id}|${balance.as_of}`,
-				account_id: account.internal_id,
-				as_of: balance.as_of,
-				ledger_balance_cents: balance.ledger_cents,
-				available_balance_cents: balance.available_cents,
-				currency: balance.currency,
-			},
-			{
+		const record = {
+			id: `${account.internal_id}|${balance.as_of}`,
+			account_id: account.internal_id,
+			as_of: balance.as_of,
+			ledger_balance_cents: balance.ledger_cents,
+			available_balance_cents: balance.available_cents,
+			currency: balance.currency,
+		};
+		// Skip excluded balances before the runtime can hold the transaction position.
+		// The same balance key replaces its saved payload, so withhold unread balances.
+		if (
+			(balanceRange && isOutsideTimeRange(balanceRange, balance.as_of, "date-time")) ||
+			deps.isRecordSelected?.("balances", record) === false
+		) {
+			selectedBalanceUnreadable = undefined;
+		} else if (!balanceUnreadable) {
+			balanceEmitted = false;
+			await deps.emitRecord("balances", record, {
 				beforeEmit: async () => {
 					balanceEmitted = true;
 				},
-			},
-		);
+			});
+		}
 	}
 
 	await deps.emit({
@@ -2743,11 +2759,17 @@ export async function processParsedAccountQfx(
 			reason: "temporary_unavailable",
 			errorClass: "qfx_partial_parse",
 			balanceEmitted,
+			balanceUnreadable: selectedBalanceUnreadable,
 		};
 	}
 	// Reached and parsed (even a 0-transaction QFX is real coverage of this
 	// account's ledger for the window).
-	return { kind: "hydrated", accountId: account.internal_id, balanceEmitted };
+	return {
+		kind: "hydrated",
+		accountId: account.internal_id,
+		balanceEmitted,
+		balanceUnreadable: selectedBalanceUnreadable,
+	};
 }
 
 /**
@@ -2824,7 +2846,7 @@ export async function emitTransactionsDetailCoverage(
 					...count,
 					reason: "account_unreadable_deferred",
 					message:
-						"Chase's account list could not be read in full, so some transactions were not read. A later sync asks again.",
+						"The next sync will recheck the account we could not read",
 				})
 			: notedMissing({
 					...count,
@@ -3433,17 +3455,17 @@ export async function forgetUnlistedAccounts(
 	deps: Pick<EmitDeps, "emit" | "maxSeenByAccount" | "unreadAccounts">,
 	accounts: readonly ChaseAccount[] & { readonly unreadable: number },
 ): Promise<void> {
+	// A tile could be new or belong to any saved account. Report it even
+	// on the first sync, and keep all saved places until the list is clear.
+	if (accounts.unreadable > 0) {
+		deps.unreadAccounts = accounts.unreadable;
+		return;
+	}
 	const { dropped } = prunePerAccountCursors(
 		deps.maxSeenByAccount,
 		new Set(accounts.map((a) => a.internal_id)),
 	);
 	if (dropped.length === 0) {
-		return;
-	}
-	// A tile Chase drew but we could not read may be any of them, so their
-	// places stay. The transactions report says so, with the other days missing.
-	if (accounts.unreadable > 0) {
-		deps.unreadAccounts = accounts.unreadable;
 		return;
 	}
 	// Surfaced, not swallowed: this may be a closed account (benign) or a

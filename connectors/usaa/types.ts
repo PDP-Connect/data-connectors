@@ -400,7 +400,8 @@ export type DownloadFailReason =
 	| "no_options_affordance"
 	| "options_click_failed"
 	| "persist_failed"
-	| "row_missing";
+	| "row_missing"
+	| "row_unverified";
 
 export interface DownloadFail {
 	diag?: StatementDownloadDiagnostic | null;

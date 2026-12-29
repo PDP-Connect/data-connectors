@@ -305,25 +305,12 @@ test("wiring: runInboxStream on a genuinely empty inbox proves verified-empty vi
 	});
 });
 
-test("wiring: runInboxStream emits a diagnostic SKIP_RESULT when every listed row fails to resolve a record (live regression: 0/13 covered, no diagnostic ever emitted)", async () => {
+test("wiring: runInboxStream reports the missing dates when no listed row resolves", async () => {
 	await withFastTimers(async () => {
 		const run = makeHarness();
-		// Every row is missing date_short — buildInboxMessageRecord returns null
-		// for all of them (parsers.ts:579-581), the same shape a column-index
-		// drift on the inbox table (an extra leading cell, or a re-ordered
-		// status/date/preview layout) would produce: rows are found (considered
-		// > 0) but none resolve into a record (covered === 0). Before this fix,
-		// the coverage math correctly read partial (0 < 13) but the run emitted
-		// NO SKIP_RESULT and NO diagnostic — the only other USAA streams that can
-		// silently degrade this way (statements' PDF download, transactions'
-		// export ladder) always emit a structural diagnostic on failure; inbox
-		// did not.
-		const rows: InboxRow[] = Array.from({ length: 13 }, (_unused, i) => ({
-			status: "Unread",
-			date_short: "",
-			preview: `message ${i}`,
-		}));
-		const page = makeInboxPage(rows);
+		const page = makeInboxPage([
+			{ status: "Unread", date_short: "", preview: "Missing date" },
+		]);
 		await runInboxStream(
 			run.deps,
 			FAKE_CONTEXT,
@@ -333,52 +320,91 @@ test("wiring: runInboxStream emits a diagnostic SKIP_RESULT when every listed ro
 			freshRunState(),
 		);
 
-		assert.equal(
-			run.emitted.filter((e) => e.stream === "inbox_messages").length,
-			0,
-			"no row resolved into a record",
+		assert.equal(run.emitted.length, 0);
+		assert.equal(coverageFor(run.messages, "inbox_messages"), undefined);
+		assert.deepEqual(
+			skipsFor(run.messages, "inbox_messages").map((skip) => skip.reason),
+			["inbox_rows_unresolved_deferred"],
 		);
-		const cov = coverageFor(run.messages, "inbox_messages");
-		assert.ok(cov, "coverage is still declared");
-		assert.equal(cov?.considered, 13);
-		assert.equal(cov?.covered, 0, "an honest partial, not a false complete");
-		const skips = skipsFor(run.messages, "inbox_messages");
 		assert.equal(
-			skips.length,
-			1,
-			"a total resolution failure (0 covered out of a nonzero considered) must emit a diagnostic SKIP_RESULT, mirroring statements/transactions' structural-drift diagnostics",
+			skipsFor(run.messages, "inbox_messages")[0]?.message,
+			"A later sync will check the USAA inbox again for dates we could not read",
 		);
-		assert.equal(skips[0]?.reason, "inbox_rows_unresolved");
 	});
 });
 
-test("wiring: runInboxStream does NOT emit a diagnostic SKIP_RESULT when only some rows fail to resolve", async () => {
-	await withFastTimers(async () => {
-		const run = makeHarness();
-		const rows: InboxRow[] = [
-			{ status: "Unread", date_short: "Jun 1", preview: "resolves fine" },
-			{ status: "Read", date_short: "", preview: "missing date" },
-		];
-		const page = makeInboxPage(rows);
-		await runInboxStream(
-			run.deps,
-			FAKE_CONTEXT,
-			page,
-			NEVER_CALLED_SEND_INTERACTION,
-			{},
-			freshRunState(),
-		);
+for (const collectionMode of ["incremental", undefined] as const) {
+	test(`wiring: runInboxStream reports a missing date and keeps its checkpoint (${collectionMode ?? "phone"})`, async () => {
+		await withFastTimers(async () => {
+			const run = makeHarness();
+			run.deps.host = { collectionMode };
+			const page = makeInboxPage([
+				{ status: "Unread", date_short: "Jun 1", preview: "Readable date" },
+				{ status: "Read", date_short: "", preview: "Missing date" },
+			]);
+			await runInboxStream(
+				run.deps,
+				FAKE_CONTEXT,
+				page,
+				NEVER_CALLED_SEND_INTERACTION,
+				{},
+				freshRunState(),
+			);
 
-		const cov = coverageFor(run.messages, "inbox_messages");
-		assert.equal(cov?.considered, 2);
-		assert.equal(cov?.covered, 1);
-		assert.equal(
-			skipsFor(run.messages, "inbox_messages").length,
-			0,
-			"a partial (not total) resolution gap is not a structural-drift signal — no diagnostic noise on ordinary per-row drops",
-		);
+			assert.equal(run.emitted.length, 1);
+			const position = run.messages.find(
+				(message) =>
+					message.type === "STATE" && message.stream === "inbox_messages",
+			);
+			assert.ok(position && position.type === "STATE");
+			if (collectionMode === undefined) {
+				assert.deepEqual(
+					skipsFor(run.messages, "inbox_messages").map((skip) => [
+						skip.reason,
+						skip.recovery_hint,
+					]),
+					[
+						[
+							"inbox_rows_unresolved_deferred",
+							{ action: "retry_by_runtime", retryable: true },
+						],
+					],
+				);
+				assert.equal(coverageFor(run.messages, "inbox_messages"), undefined);
+			} else {
+				const coverage = coverageFor(run.messages, "inbox_messages");
+				assert.deepEqual([coverage?.considered, coverage?.covered], [2, 1]);
+				assert.ok(
+					run.messages.some(
+						(message) =>
+							message.type === "PROGRESS" &&
+							message.stream === "inbox_messages" &&
+							message.message.includes("date"),
+					),
+				);
+				assert.deepEqual(skipsFor(run.messages, "inbox_messages"), []);
+			}
+
+			const next = makeHarness();
+			next.deps.host = { collectionMode };
+			await runInboxStream(
+				next.deps,
+				FAKE_CONTEXT,
+				makeInboxPage([
+					{ status: "Unread", date_short: "Jun 1", preview: "Readable date" },
+					{ status: "Read", date_short: "Jun 2", preview: "Missing date" },
+				]),
+				NEVER_CALLED_SEND_INTERACTION,
+				{ inbox_messages: position.cursor },
+				freshRunState(),
+			);
+			assert.equal(next.emitted.length, 1);
+			assert.deepEqual(skipsFor(next.messages, "inbox_messages"), []);
+			const coverage = coverageFor(next.messages, "inbox_messages");
+			assert.deepEqual([coverage?.considered, coverage?.covered], [2, 2]);
+		});
 	});
-});
+}
 
 // ─── credit_card_billing / credit_card_billing_stats wiring ────────────
 
