@@ -1185,35 +1185,42 @@ test("a real balance schema refusal reports the balance and keeps the transactio
 });
 
 for (const amount of ["unreadable", "", undefined]) {
-	test(`an unreadable balance amount (${amount ?? "missing"}) leaves the account uncovered and keeps the other amount`, async () => {
-		const valid = { DTASOF: TEST_BALANCE_DATE, BALAMT: "100.25" };
-		const bad = {
+	test(`an unreadable balance amount (${amount ?? "missing"}) preserves the previously saved snapshot`, async () => {
+		const ledger = { DTASOF: TEST_BALANCE_DATE, BALAMT: "125.50" };
+		const available = { DTASOF: TEST_BALANCE_DATE, BALAMT: "100.25" };
+		const badLedger = {
 			DTASOF: TEST_BALANCE_DATE,
 			...(amount === undefined ? {} : { BALAMT: amount }),
 		};
-		const complete = await balanceSync(balanceQfxWithBlocks(valid, valid));
+		const complete = await balanceSync(balanceQfxWithBlocks(ledger, available));
+		assert.deepEqual(complete.records, ["transactions", "balances"]);
+		assert.ok(complete.saved);
 
-		const partial = await balanceSync(balanceQfxWithBlocks(bad, valid));
-		assert.deepEqual(partial.saved, complete.saved);
-		assert.deepEqual(partial.records, ["transactions", "balances"]);
-		const amounts = partial.messages.flatMap((message) =>
-			message.type === "RECORD" && message.stream === "balances"
-				? [[message.data.ledger_balance_cents, message.data.available_balance_cents]]
-				: [],
+		const partial = await balanceSync(
+			balanceQfxWithBlocks(badLedger, available),
+			undefined,
+			complete.saved,
 		);
-		assert.deepEqual(amounts, [[null, 10_025]]);
+		// DataConnect replaces the full payload when a record key repeats.
+		const stored = new Map<string, [unknown, unknown]>();
+		for (const message of [...complete.messages, ...partial.messages]) {
+			if (message.type === "RECORD" && message.stream === "balances") {
+				stored.set(JSON.stringify(message.key), [
+					message.data.ledger_balance_cents,
+					message.data.available_balance_cents,
+				]);
+			}
+		}
+		assert.deepEqual([...stored.values()], [[12_550, 10_025]]);
+		assert.deepEqual(partial.records, []);
+		assert.deepEqual(partial.saved, complete.saved);
 		assert.equal(partial.covered, 0);
-		assert.ok(partial.messages.some(
+		const notice = partial.messages.find(
 			(message) => message.type === "SKIP_RESULT" && message.stream === "balances",
-		));
-
-		const unreadable = await balanceSync(balanceQfxWithBlocks(bad, bad));
-		assert.deepEqual(unreadable.saved, complete.saved);
-		assert.deepEqual(unreadable.records, ["transactions"]);
-		assert.equal(unreadable.covered, 0);
-		assert.ok(unreadable.messages.some(
-			(message) => message.type === "SKIP_RESULT" && message.stream === "balances",
-		));
+		);
+		assert.ok(notice?.type === "SKIP_RESULT");
+		assert.equal(notice.reason, "qfx_balance_unreadable");
+		assert.match(notice.message ?? "", /not saved.*earlier balance/i);
 	});
 }
 
