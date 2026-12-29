@@ -227,25 +227,12 @@ export function parseResumeCursor(state: unknown): string | null {
 	return typeof cursor === "string" && cursor.length > 0 ? cursor : null;
 }
 
-/** Ids of the newest rows the stopped run saw at the head of a list. A
- * resumed run may skip straight to its saved position only when the head
- * page still shows one of them: that proves no more than a page of new rows
- * arrived since, so the pages in between are unchanged. */
-/** Pages of the posts timeline that earlier runs read from the top. */
+/** Pages of the list that earlier runs read from the top. */
 export function parsePagesRead(state: unknown): number {
 	const pages = (state as { pages_read?: unknown } | null | undefined)?.pages_read;
 	return typeof pages === "number" && Number.isSafeInteger(pages) && pages > 0 ? pages : 0;
 }
 
-export function parseResumeHeadIds(state: unknown): string[] {
-	if (!state || typeof state !== "object") return [];
-	const ids = (state as { head_ids?: unknown }).head_ids;
-	return Array.isArray(ids)
-		? ids.filter((id): id is string => typeof id === "string" && id.length > 0)
-		: [];
-}
-
-const RESUME_HEAD_IDS = 5;
 const ADS_REQUIRED_SURFACES = [
 	"advertisers",
 	"ad_topics",
@@ -1570,14 +1557,16 @@ export async function fetchAllFollowing(
 	) => Promise<void>,
 	delay: (ms: number) => Promise<void> = politeDelay,
 	username = "",
-	resumeCursor: string | null = null,
-	resumeHeadIds: readonly string[] = [],
-): Promise<{ sourceEnd: boolean; truncated: boolean; users: InstagramFollowingUser[]; ownerBound: boolean; ownerConflict: boolean; nextCursor: string | null; resumed: boolean; headIds: string[]; unreadableRows: number }> {
+	position?: unknown,
+): Promise<{ sourceEnd: boolean; truncated: boolean; users: InstagramFollowingUser[]; ownerBound: boolean; ownerConflict: boolean; nextCursor: string | null; resumed: boolean; boundaryId: string | null; pagesRead: number; unreadableRows: number }> {
 	const users: InstagramFollowingUser[] = [];
 	let maxId: string | null = null;
 	let lastNextMaxId: string | null = null;
-	let seeked = false;
-	let headIds: string[] = [];
+	const boundary = (position as { boundary_id?: unknown } | undefined)?.boundary_id;
+	const priorPages = typeof boundary === "string" && boundary && parseResumeCursor(position)
+		? parsePagesRead(position) : 0;
+	let resumed = false;
+	let boundaryId: string | null = null;
 	let sourceEnd = false;
 	let ownerBound = true;
 	let ownerConflict = false;
@@ -1629,6 +1618,9 @@ export async function fetchAllFollowing(
 				try {
 					const record = user && typeof user === "object" ? followingRecord(user) : null;
 					if (record && followingSchema.safeParse(record).success) {
+						// A familiar first row cannot prove the middle is unchanged.
+						boundaryId = record.id;
+						if (record.id === boundary) resumed = true;
 						pageUsers.push(user);
 						continue;
 					}
@@ -1637,12 +1629,6 @@ export async function fetchAllFollowing(
 			}
 			// Preserve the readable subset of this page as well as earlier pages.
 			users.push(...pageUsers);
-			if (pageNumber === 1) {
-				headIds = pageUsers
-					.map((user) => followingRecord(user)?.id)
-					.filter((id): id is string => typeof id === "string" && id.length > 0)
-					.slice(0, RESUME_HEAD_IDS);
-			}
 			await progress?.("Fetched Instagram following page", {
 				item_count: pageUsers.length,
 				page_index: pageNumber,
@@ -1653,29 +1639,11 @@ export async function fetchAllFollowing(
 				return false;
 			}
 			lastNextMaxId = json.next_max_id;
-			// The head page is always read first (new follows arrive there).
-			// Seek straight to the saved position instead of re-walking the
-			// pages earlier syncs read only when the head page still shows a
-			// row the stopped run saw at the head; otherwise more than a page
-			// of new rows may sit in between, so walk on page by page.
 			maxId = json.next_max_id;
-			if (pageNumber === 1 && resumeCursor !== null) {
-				if (resumeCursor === json.next_max_id) {
-					seeked = true;
-				} else if (
-					pageUsers.some((user) => {
-						const id = followingRecord(user)?.id;
-						return id !== undefined && resumeHeadIds.includes(id);
-					})
-				) {
-					seeked = true;
-					maxId = resumeCursor;
-				}
-			}
 			await delay(800);
 			return true;
 		},
-		maxPages: FOLLOWING_MAX_PAGES,
+		maxPages: priorPages + FOLLOWING_MAX_PAGES,
 	}).catch((error: unknown) => {
 		// Pages read and validated before the failure are not thrown away.
 		throw users.length > 0
@@ -1683,7 +1651,10 @@ export async function fetchAllFollowing(
 			: error;
 	});
 
-	return { sourceEnd, truncated: walk.truncated, users: dedupeFollowingByUsername(users), ownerBound, ownerConflict, nextCursor: walk.truncated ? lastNextMaxId : null, resumed: seeked, headIds, unreadableRows };
+	return { sourceEnd, truncated: walk.truncated, users: dedupeFollowingByUsername(users), ownerBound, ownerConflict, nextCursor: walk.truncated ? lastNextMaxId : null, resumed, boundaryId,
+		// Seeing the same last account and cursor again is no progress.
+		pagesRead: boundaryId === boundary && lastNextMaxId === parseResumeCursor(position)
+			? priorPages : walk.pagesFetched, unreadableRows };
 }
 
 // ─── Ads (Accounts Center DOM scrape) ──────────────────────────────────────
@@ -3249,19 +3220,23 @@ export async function collectAllStreams(
 			let readable = true;
 			let followingFailedRead: string | null = null;
 			let followingUnprovenWalk: string | undefined;
-			let followingNextCursor: string | null = null;
+			let followingPosition: Record<string, unknown> | undefined;
 			let followingResumed = false;
-			let followingHeadIds: string[] = [];
 			let followingUnreadableRows = 0;
 			try {
-				const result = await fetchAllFollowing(page, identity.id, capture, progress, delay, identity.username, parseResumeCursor(followingPlace), parseResumeHeadIds(followingPlace));
+				const result = await fetchAllFollowing(page, identity.id, capture, progress, delay, identity.username, followingPlace);
 				users = result.users;
 				ownerBound = result.ownerBound;
 				ownerConflict = result.ownerConflict;
 				sourceEnd = result.sourceEnd;
-				followingNextCursor = result.nextCursor;
+				if (result.nextCursor !== null) {
+					followingPosition = {
+						resume_cursor: result.nextCursor,
+						boundary_id: result.boundaryId,
+						pages_read: result.pagesRead,
+					};
+				}
 				followingResumed = result.resumed;
-				followingHeadIds = result.headIds;
 				followingUnreadableRows = result.unreadableRows;
 			} catch (error) {
 				readable = false;
@@ -3273,11 +3248,9 @@ export async function collectAllStreams(
 			const followingRead = readable && !ownerConflict && followingUnreadableRows===0;
 			const followingComplete = followingRead && !followingResumed &&
 				sourceInventoryComplete(users.length, observedFollowingCount, sourceEnd && ownerBound);
-			// The pages between the head and the saved place were read by earlier runs.
+			// An old boundary alone cannot excuse a short total.
 			const followingResumedToEnd = followingRead && followingResumed && sourceEnd &&
-				(observedFollowingCount === null || users.length <= observedFollowingCount);
-			const followingPosition = followingNextCursor === null ? undefined
-				: { resume_cursor: followingNextCursor, ...(followingHeadIds.length > 0 ? { head_ids: followingHeadIds } : {}) };
+				(observedFollowingCount === null || users.length === observedFollowingCount);
 			await queueInventoryResult(ctx, "following", users.length,
 				followingComplete ? "proven"
 					: followingResumedToEnd ? "resumed_to_end"

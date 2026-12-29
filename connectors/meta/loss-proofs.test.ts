@@ -210,3 +210,22 @@ test("a single malformed following row on the first, middle or last page leaves 
 		assert.ok(next.emitted.some(record=>record.data.username==="repaired"));
 	}
 });
+
+test("a familiar following head does not hide a new entry before the old cursor", async () => {
+	const page = (id: string, next: string | null) => ({
+		status: 200,
+		json: {
+			status: "ok", owner: { id: "u1", username: "testuser" },
+			users: [{ pk: id, username: id }], has_more: next !== null, next_max_id: next,
+		},
+	});
+	const pages = new Map([
+		["", page("first", "middle")],
+		["middle", page("added", "tail")],
+		["tail", page("last", null)],
+	]);
+	const run = await ordinarySync(3, {
+		following: { resume_cursor: "tail", head_ids: ["first"] },
+	}, "following", pages);
+	assert.deepEqual(run.emitted.map((row) => row.data.id), ["first", "added", "last"]);
+});

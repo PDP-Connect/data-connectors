@@ -4447,7 +4447,7 @@ test("following over two runs: finished also when Instagram does not name the li
 		{},
 	);
 	const second = await run(
-		[followingPage([0, 1], "m0"), followingPage([201], null)],
+		[followingPage([0, 1], "m0"), followingPage([200, 201], null)],
 		first.state,
 	);
 	assert.deepEqual(
@@ -4455,7 +4455,7 @@ test("following over two runs: finished also when Instagram does not name the li
 		[],
 	);
 	assert.deepEqual(second.state, { following: {} });
-	// Three of 202 rows were read in this run: that is no count of the list.
+	// No owner or total was given, so the resumed read claims no count.
 	assert.ok(!second.messages.some((m) => m.type === "DETAIL_COVERAGE"));
 
 	const fresh = await run(
@@ -4509,19 +4509,16 @@ test("collectAllStreams: cap+1 following arrive over two runs with a new follow 
 	const saved = run1.harness.protocolMessages.find(
 		(m) => m.type === "STATE" && m.stream === "following",
 	) as { cursor?: unknown } | undefined;
-	assert.deepEqual(saved?.cursor, { resume_cursor: "m200", head_ids: ["f1"] });
-	// A new follow lands at the head between runs. Run 2 re-reads the head,
-	// still sees the follow it saw at the head last time, so it seeks
-	// straight to the saved cursor and reaches the 201st follow.
+	assert.deepEqual(saved?.cursor, { resume_cursor: "m200", boundary_id: "f200", pages_read: 200 });
+	// Even with the same first entry a new follow can appear in the middle.
 	const run2 = await run(
-		[followingPage(0, "m0", [1]), followingPage(201, null)],
+		[
+			...Array.from({ length: 200 }, (_, i) =>
+				followingPage(i + 1, `n${i + 1}`, i === 99 ? [0] : [])),
+			followingPage(201, null),
+		],
 		{ following: saved?.cursor },
 	);
-	assert.deepEqual(
-		run2.harness.emitted.filter((e) => e.stream === "following").map((f) => f.data.username),
-		["followed0", "followed1", "followed201"],
-	);
-	// Together the runs hold every follow: only the head shown again repeats.
 	const both = [run1, run2].flatMap((r) =>
 		r.harness.emitted.filter((e) => e.stream === "following").map((f) => f.data.username),
 	);
@@ -4529,10 +4526,10 @@ test("collectAllStreams: cap+1 following arrive over two runs with a new follow 
 		[...new Set(both)].sort(),
 		Array.from({ length: 202 }, (_, i) => `followed${i}`).sort(),
 	);
-	assert.equal(both.length, 203);
+	assert.equal(both.length, 402);
 	const followingCalls = run2.calls.filter((c) => c.includes("/following/"));
-	assert.equal(followingCalls.length, 2);
-	assert.ok(followingCalls[1]?.includes("max_id=m200"), String(followingCalls[1]));
+	assert.equal(followingCalls.length, 201);
+	assert.ok(followingCalls.at(-1)?.includes("max_id=n200"));
 	assert.equal(
 		run2.harness.protocolMessages.some((m) => m.type === "SKIP_RESULT" && m.stream === "following"),
 		false,
