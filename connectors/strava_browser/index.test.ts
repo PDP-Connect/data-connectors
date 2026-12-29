@@ -744,7 +744,7 @@ test("an older activity that took a deleted one's place is found when the last w
 	assert.deepEqual([next.pages, next.h.of("activities")], [1, []]);
 });
 
-test("a page Strava refuses holds back only the rest of the list, which goes on from there", async () => {
+test("a rate-limited list walk starts from the top on the next sync", async () => {
 	const {
 		list_total: _total,
 		list_walked_at: _at,
@@ -775,14 +775,14 @@ test("a page Strava refuses holds back only the rest of the list, which goes on 
 	assert.deepEqual(first.log, [1, 2, 3, 4, 5, 6]);
 	const skip = first.h.skips()[0] as { reason: string; message: string };
 	assert.equal(skip.reason, "strava_browser_list_deferred");
-	assert.match(skip.message, /goes on from page 6.*HTTP 429/);
+	assert.match(skip.message, /goes on from page 1.*HTTP 429/);
 
 	const second = await run(first.h.cursor(), true);
-	assert.deepEqual(second.log, [1, 6], "no page is read twice");
+	assert.deepEqual(second.log, [1, 2, 3, 4, 5, 6]);
 	assert.deepEqual(second.h.of("activities"), []);
 
 	const third = await run(second.h.cursor(), false);
-	assert.deepEqual(third.log, [1, 6, 7, 8]);
+	assert.deepEqual(third.log, [1, 2, 3, 4, 5, 6, 7, 8]);
 	const { list_walk, list_total } = third.h.cursor() as {
 		list_walk?: unknown;
 		list_total: number;
@@ -849,7 +849,7 @@ test("a page missed in a walk of the whole list is read by the next run", async 
 	assert.ok(next.log.includes(3), `pages read: ${next.log.join(",")}`);
 });
 
-test("a total that is always one too high is accepted after a second read from the top", async () => {
+test("a repeated short count still reports missing activities and restarts the walk", async () => {
 	const settled = (await settle(syntheticActivityPages(140))) as Record<
 		string,
 		unknown
@@ -877,11 +877,11 @@ test("a total that is always one too high is accepted after a second read from t
 	const first = await run(daysLater(settled, 31));
 	assert.equal(first.h.skips().length, 1);
 	const second = await run(first.cursor);
-	assert.deepEqual(second.h.skips(), []);
-	assert.equal(second.cursor.list_walk, undefined);
+	assert.equal(second.h.skips().length, 1);
+	assert.equal((second.cursor.list_walk as { page: number }).page, 1);
 	const third = await run(second.cursor);
-	assert.deepEqual(third.log, [1]);
-	assert.deepEqual(third.h.skips(), []);
+	assert.deepEqual(third.log, [1, 2, 3, 4, 5, 6, 7, 8]);
+	assert.equal(third.h.skips().length, 1);
 	assert.equal((third.cursor.known_ids as string[]).length, 140);
 });
 
@@ -2569,7 +2569,7 @@ test("an app that replaces its list does not take one empty answer for an emptie
 	assert.notEqual(refresh.skips().length, 0, "not shown as a complete empty list");
 });
 
-test("a list that ends early and then comes empty twice costs no owed details and no endless reading", async () => {
+test("a list that ends early and then comes empty twice keeps its owed details", async () => {
 	const good = syntheticActivityPages(45);
 	// One too many on every page, so the list ends before its total.
 	const oneHigh = Object.fromEntries(
@@ -2596,17 +2596,20 @@ test("a list that ends early and then comes empty twice costs no owed details an
 		seen.push([
 			log.map((query) => new URLSearchParams(query).get("page")).join(""),
 			owed(cursor).length,
-			h.skips().some((skip) => String(skip.message).includes("ended the activity list")),
+			h.messages.some((message) =>
+				message.type === "PROGRESS" &&
+				message.message.includes("ended the activity list"),
+			),
 		]);
 	}
 	// Pages read, details still owed (one is fetched per sync), missed-page notice.
 	assert.deepEqual(seen, [
 		["1234", 44, true],
-		["1234", 43, false], // short by the same again: normal from here on
+		["1234", 43, true], // the repeated short count is still reported
 		["11", 43, false], // empty twice: nothing fetched, nothing dropped
 		["1234", 42, true], // the list is back: read whole once more
-		["1234", 41, false],
-		["123", 40, false],
-		["12", 39, false], // only as far as the next owed detail
+		["1234", 41, true],
+		["1234", 40, true],
+		["1234", 39, true],
 	]);
 });
