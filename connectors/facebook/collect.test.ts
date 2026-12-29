@@ -344,6 +344,40 @@ describe("collectFacebook", () => {
 		assert.equal(h.calls.length, 0);
 	});
 
+	it("asks a second time for a last page that only repeats what was read", async () => {
+		const first = () =>
+			friendsPage(0, { end_cursor: "c1", has_next_page: true });
+		const again = () =>
+			friendsPage(0, { end_cursor: null, has_next_page: false });
+		const rest = () =>
+			friendsPage(1000, { end_cursor: null, has_next_page: false });
+		const run = async (replies: JsonRecord[]) => {
+			const h = harness({
+				streams: ["friends"],
+				pages: {
+					[ME]: meSnapshot,
+					[FRIENDS_URL]: {
+						landedUrl: FRIENDS_URL,
+						scripts: [preloaded("adp_f", { data: first().data })],
+					},
+				},
+				captured: [FRIENDS_OP],
+				replies: replies.map((reply) => response(reply)),
+			});
+			await collectFacebook(h.ctx, h.services);
+			assert.deepEqual(h.failures, []);
+			return h;
+		};
+		const whole = await run([rest()]);
+		assert.equal(whole.calls.length, 1);
+		const healed = await run([again(), rest()]);
+		assert.equal(healed.records.length, whole.records.length);
+		// A list that does end there is accepted on the same answer again.
+		const short = await run([again(), again()]);
+		assert.equal(short.calls.length, 2);
+		assert.ok(stateFor(short, "friends"));
+	});
+
 	it("does not claim completion when the cursor repeats", async () => {
 		const h = harness({
 			streams: ["friends"],
@@ -403,6 +437,77 @@ describe("collectFacebook", () => {
 		const types = h.emitted.map((entry) => entry.type);
 		assert.ok(types.includes("SKIP_RESULT"));
 		assert.ok(!types.includes("DETAIL_COVERAGE"));
+	});
+
+	it("keeps the place when a later page has no end signal", async () => {
+		const page = (n: number): JsonRecord =>
+			friendsPage(n * 1000, { end_cursor: `c${n + 1}`, has_next_page: true });
+		const noSignal = friendsPage(2000, {
+			end_cursor: "c1",
+			has_next_page: true,
+		});
+		const h = harness({
+			streams: ["friends"],
+			pages: {
+				[ME]: meSnapshot,
+				[FRIENDS_URL]: {
+					landedUrl: FRIENDS_URL,
+					scripts: [preloaded("adp_f", { data: page(0).data })],
+				},
+			},
+			captured: [FRIENDS_OP],
+			replies: [response(page(1)), response(noSignal)],
+		});
+		await collectFacebook(h.ctx, h.services);
+		assert.deepEqual(h.failures, []);
+		assert.equal(
+			(stateFor(h, "friends") as { cursor: { next_cursor: string } }).cursor
+				.next_cursor,
+			"c2",
+		);
+		assert.ok(h.emitted.some((entry) => entry.type === "SKIP_RESULT"));
+	});
+
+	it("reports a list whose page is broken every time, after one restart", async () => {
+		const page = (n: number): JsonRecord =>
+			friendsPage(n * 1000, { end_cursor: `c${n + 1}`, has_next_page: true });
+		const broken = response(
+			friendsPage(2000, { end_cursor: "c1", has_next_page: true }),
+		);
+		const fromTop = [response(page(1)), broken];
+		let state: unknown;
+		const failed: number[] = [];
+		for (let sync = 1; sync <= 5; sync++) {
+			const h = harness({
+				streams: ["friends"],
+				pages: {
+					[ME]: meSnapshot,
+					[FRIENDS_URL]: {
+						landedUrl: FRIENDS_URL,
+						scripts: [preloaded("adp_f", { data: page(0).data })],
+					},
+				},
+				captured: [FRIENDS_OP],
+				// From a saved place the broken page comes first, then the walk
+				// from the top meets it again.
+				replies:
+					(state as { next_cursor?: string } | undefined)?.next_cursor ===
+					undefined
+						? [...fromTop]
+						: [broken, ...fromTop],
+				state: { friends: state },
+			});
+			// A day apart, as with a daily sync.
+			Object.assign(h.ctx, {
+				emittedAt: new Date(Date.UTC(2026, 9, 25 + sync)).toISOString(),
+			});
+			await collectFacebook(h.ctx, h.services);
+			if (h.failures.length > 0) failed.push(sync);
+			state =
+				(stateFor(h, "friends") as { cursor?: unknown } | undefined)?.cursor ??
+				state;
+		}
+		assert.deepEqual(failed, [3, 4, 5]);
 	});
 
 	it("does not claim completion when a page lacks page_info", async () => {

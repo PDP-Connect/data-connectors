@@ -102,10 +102,47 @@ test("steam: owned_games for an account that owns nothing is a well-formed empty
 	assert.equal(coverage.covered, 0);
 });
 
-test("steam: owned_games with no list and no count (private game details) is still malformed", async () => {
+test("steam: no list and no count (private game details) is a refusal the person can act on", async () => {
 	globalThis.fetch = async () => jsonResponse({ response: {} });
-	const { ctx } = makeContext(["owned_games"]);
-	await assert.rejects(() => steamCollect(ctx), /steam_response_malformed/);
+	const { ctx, messages } = makeContext(["owned_games"]);
+	await assert.rejects(() => steamCollect(ctx), /steam_forbidden_auth_or_visibility/);
+	assert.deepEqual(messages.filter((message) => message.type === "STATE"), []);
+});
+
+test("steam: game details made private after a sync keep the saved games and say what to do", async () => {
+	const streams = ["owned_games", "recently_played_games", "steam_level"];
+	let visible = true;
+	globalThis.fetch = async (input) =>
+		jsonResponse(
+			String(input).includes("GetSteamLevel")
+				? { response: { player_level: 3, steamid: STEAM_ID } }
+				: visible
+					? { response: { game_count: 0, total_count: 0 } }
+					: { response: {} },
+		);
+	const first = makeContext(streams);
+	await steamCollect(first.ctx);
+	assert.deepEqual(first.messages.filter((message) => message.type === "SKIP_RESULT"), []);
+
+	visible = false;
+	const second = makeContext(streams);
+	await steamCollect(second.ctx);
+	const refused = { action: "manual_action_required", retryable: false };
+	assert.deepEqual(
+		second.messages.flatMap((message) =>
+			message.type === "SKIP_RESULT"
+				? [[message.stream, message.reason, message.recovery_hint]]
+				: [],
+		),
+		[
+			["recently_played_games", "steam_forbidden_auth_or_visibility", refused],
+			["owned_games", "steam_forbidden_auth_or_visibility", refused],
+		],
+	);
+	assert.deepEqual(
+		second.messages.flatMap((message) => (message.type === "STATE" ? [message.stream] : [])),
+		["steam_level"],
+	);
 });
 
 test("steam: recently_played_games with games entirely absent is a well-formed empty answer, not malformed", async () => {
@@ -440,4 +477,74 @@ test("Steam full refresh replays unchanged selected owned and recently played ga
 	const full = makeContext(streams);
 	await steamCollect({...full.ctx, state, collectionMode: "full_refresh"});
 	assert.deepEqual(full.emittedRecords, first.emittedRecords);
+});
+
+test("steam: one list that cannot be read does not stop the lists after it", async () => {
+	const originalFetch = globalThis.fetch;
+	const { ctx, messages } = makeContext(["owned_games", "steam_level"]);
+	globalThis.fetch = async (input) =>
+		jsonResponse(
+			String(input).includes("GetOwnedGames")
+				? { response: {} }
+				: { response: { player_level: 3, steamid: "76561198000000000" } },
+		);
+	try {
+		await steamCollect(ctx);
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+	assert.deepEqual(
+		messages.flatMap((message) =>
+			message.type === "SKIP_RESULT" ? [message.stream] : [],
+		),
+		["owned_games"],
+	);
+	assert.ok(
+		messages.some(
+			(message) => message.type === "STATE" && message.stream === "steam_level",
+		),
+	);
+});
+
+test("steam: a private list keeps its own reason and says what to do", async () => {
+	const originalFetch = globalThis.fetch;
+	const { ctx, messages } = makeContext(["owned_games", "steam_level"]);
+	globalThis.fetch = async (input) =>
+		String(input).includes("GetOwnedGames")
+			? new Response("", { status: 403 })
+			: jsonResponse({ response: { player_level: 3, steamid: "76561198000000000" } });
+	try {
+		await steamCollect(ctx);
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+	assert.deepEqual(
+		messages.flatMap((message) =>
+			message.type === "SKIP_RESULT"
+				? [[message.stream, message.reason, message.recovery_hint]]
+				: [],
+		),
+		[["owned_games", "steam_forbidden_auth_or_visibility", { action: "manual_action_required", retryable: false }]],
+	);
+});
+
+test("steam: an answer about another person ends the run", async () => {
+	const originalFetch = globalThis.fetch;
+	const { ctx, messages } = makeContext(["profile", "steam_level"]);
+	const asked: string[] = [];
+	globalThis.fetch = async (input) => {
+		asked.push(String(input));
+		return jsonResponse(
+			String(input).includes("GetPlayerSummaries")
+				? { response: { players: [{ steamid: "76561198000000009", personaname: "Invented" }] } }
+				: { response: { player_level: 3 } },
+		);
+	};
+	try {
+		await assert.rejects(steamCollect(ctx), /steam_profile_identity_not_found/);
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+	assert.equal(asked.length, 1, "nothing else is read");
+	assert.deepEqual(messages.filter((message) => message.type === "STATE"), []);
 });

@@ -7,7 +7,7 @@
  * receives.
  *
  * Every run is also checked for what must hold whatever the export:
- *   - the run succeeds, and no STATE is ever emitted;
+ *   - the run succeeds, and the only STATE is a stream's saved export time;
  *   - each requested data stream ends with exactly one coverage line, and an
  *     unrequested one with none, in a shape that holds only fixed tokens,
  *     the stream's own field names, counts and dates; a stream the runtime
@@ -128,6 +128,7 @@ const UPGRADE_HINT = { action: "retry_on_connector_upgrade", retryable: false };
  * and a changed layout carry one of two, by cause (#37).
  */
 const RECOVERY_HINTS: ReadonlyMap<string, readonly Message[]> = new Map([
+	["older_export", [OWNER_HINT]],
 	["awaiting_upload", [OWNER_HINT]],
 	["source_unreadable", [OWNER_HINT]],
 	["source_limit_reached", [OWNER_HINT, UPGRADE_HINT]],
@@ -389,6 +390,8 @@ interface RunOptions {
 	readonly resources?: Readonly<Record<string, readonly string[]>>;
 	readonly fullRefresh?: boolean;
 	readonly env?: Readonly<Record<string, string>>;
+	/** Saved positions by stream, as the host hands them back. */
+	readonly state?: Readonly<Record<string, unknown>>;
 }
 
 /** A `coverage` diagnostic, read back as `coverage key=value ...`. `none` reads as null or []. */
@@ -573,6 +576,7 @@ async function run(
 		},
 		start: {
 			type: "START",
+			...(options.state ? { state: options.state } : {}),
 			...(options.fullRefresh ? { collection_mode: "full_refresh" } : {}),
 			scope: {
 				streams: streams.map((name) => {
@@ -605,7 +609,40 @@ function checkInvariants(
 	const done = outcome.messages.at(-1);
 	assert.equal(done?.type, "DONE");
 	assert.equal(done?.status, "succeeded");
-	assert.deepEqual(outcome.ofType("STATE"), [], "no STATE, ever");
+	// The one saved place: each stream's last fully delivered export
+	// time, plus the delivered daily months on daily_summaries, at most
+	// one STATE per requested stream.
+	const stateStreams = outcome.ofType("STATE").map((m) => {
+		const cursor = m.cursor as Message;
+		assert.deepEqual(
+			Object.keys(cursor).sort(),
+			m.stream === "daily_summaries"
+				? ["daily_months", "exported_at"]
+				: ["exported_at"],
+		);
+		if (m.stream === "daily_summaries") {
+			for (const place of Object.values(
+				cursor.daily_months as Record<string, Record<string, number>>,
+			)) {
+				for (const [month, mask] of Object.entries(place)) {
+					assert.match(month, /^\d{4}-\d{2}$/);
+					assert.ok(Number.isInteger(mask) && mask > 0 && mask <= 0x7fffffff);
+				}
+			}
+		}
+		return String(m.stream);
+	});
+	assert.equal(
+		new Set(stateStreams).size,
+		stateStreams.length,
+		"one STATE per stream",
+	);
+	for (const stream of stateStreams) {
+		assert.ok(
+			(options.streams ?? DATA_STREAMS).includes(stream as never),
+			stream,
+		);
+	}
 	assertUserFacingProgress(outcome.messages);
 	const requested = options.streams ?? DATA_STREAMS;
 	const lines = outcome.coverageLines();
@@ -1939,6 +1976,16 @@ test("#27 every run reads the whole export: repeats and full_refresh deliver the
 	assert.deepEqual(refresh.outputSet(), first.outputSet());
 });
 
+test("an explicit full refresh accepts an older export even when the host supplies its saved cursor", async () => {
+	const dir = uploaded();
+	const refresh = await run(dir, {
+		fullRefresh: true, streams: ["activities"],
+		state: { activities: { exported_at: "2027-01-01T00:00:00.000Z" } },
+	});
+	assert.equal(refresh.records("activities").length, 4);
+	assertReason(refresh, "activities", "covered_in_full", "complete");
+});
+
 test("#29 an unreadable row counts against a stream's reason only when it could fall inside the requested scope", async () => {
 	const rows = canonicalRows();
 	const dir = uploaded(
@@ -2353,7 +2400,7 @@ test("#37 every SKIP_RESULT carries the recovery hint for its reason and cause",
 		dir: string,
 		reason: string,
 		hint: Message,
-		env?: Readonly<Record<string, string>>,
+		options?: RunOptions,
 	])[] = [
 		["no upload", "activities", importFolder(), "awaiting_upload", OWNER_HINT],
 		["not an export", "activities", csvOnly, "source_unreadable", OWNER_HINT],
@@ -2419,8 +2466,10 @@ test("#37 every SKIP_RESULT carries the recovery hint for its reason and cause",
 			"device_storage_unavailable",
 			noRetry,
 			{
-				TMPDIR: join(noScratch, "no-such-directory"),
-				TSX_DISABLE_CACHE: "1",
+				env: {
+					TMPDIR: join(noScratch, "no-such-directory"),
+					TSX_DISABLE_CACHE: "1",
+				},
 			},
 		],
 		[
@@ -2558,14 +2607,26 @@ test("#37 every SKIP_RESULT carries the recovery hint for its reason and cause",
 			"records_unreadable",
 			final,
 		],
+		[
+			"an export older than the one already imported",
+			"activities",
+			uploaded(),
+			"older_export",
+			OWNER_HINT,
+			{
+				state: {
+					activities: { exported_at: "2027-01-01T00:00:00.000Z" },
+				},
+			},
+		],
 	];
 	assert.deepEqual(
 		[...new Set(cases.map(([, , , reason]) => reason))].sort(),
 		[...SKIP_REASONS].sort(),
 		"a case for every skip reason",
 	);
-	for (const [label, stream, dir, reason, hint, env] of cases) {
-		const outcome = await run(dir, env === undefined ? {} : { env });
+	for (const [label, stream, dir, reason, hint, options] of cases) {
+		const outcome = await run(dir, options ?? {});
 		assert.deepEqual(
 			outcome.skips(stream).map((skip) => [skip.reason, skip.recovery_hint]),
 			[[reason, hint]],

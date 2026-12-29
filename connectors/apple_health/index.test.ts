@@ -18,9 +18,9 @@
  * one area must never carry another's readings, and every data stream gets
  * its own receipt.
  *
- * A second import must re-send every record under the same id. No cursor is
- * saved, so nothing an earlier import persisted can exclude a record from a
- * later one; the streams are mutable_state and the id is a hash of the
+ * A second import must re-send every record under the same id. Only the date
+ * of the export is saved, and it refuses an older export; it never excludes a
+ * record of the same or a later one; the streams are mutable_state and the id is a hash of the
  * stream's required fields, so a repeat is an upsert rather than a duplicate.
  *
  * Nothing that identifies a person may leave the connector. That is asserted
@@ -1140,11 +1140,18 @@ test("a second import of the same archive re-sends the same ids, so a repeat is 
 	await withImportDir({ "export.xml": EXPORT_XML }, async (dir) => {
 		const first = await run(dir);
 		assert.ok(readingIdsOf(first).length > 0);
-		assert.equal(
-			messagesOf(first, "STATE").length,
-			0,
-			"no cursor is saved, so none can exclude a record later",
-		);
+		// Each kind that was read whole and had records saves the date of the
+		// export and nothing else, so no record can be excluded by it later.
+		const saved = messagesOf(first, "STATE");
+		assert.ok(saved.length > 0);
+		for (const state of saved)
+			assert.deepEqual(Object.keys(state.cursor as object), ["exported_at"]);
+		const again = await run(dir, {
+			state: Object.fromEntries(
+				saved.map((state) => [state.stream, state.cursor]),
+			),
+		});
+		assert.deepEqual(readingIdsOf(again), readingIdsOf(first));
 
 		// Even a cursor version 0.1.0 saved, dated after every record in the
 		// archive, excludes nothing.
@@ -1166,7 +1173,7 @@ test("a second import of the same archive re-sends the same ids, so a repeat is 
 });
 
 test("full_refresh and incremental emit the same records", async () => {
-	// There is no cursor, so the collection mode changes nothing about what is
+	// Neither state holds an export date, so the mode changes nothing about what is
 	// emitted. An edit in Health reaches a reader either way, as a new record.
 	await withImportDir({ "export.xml": EXPORT_XML }, async (dir) => {
 		const incremental = await run(dir, {

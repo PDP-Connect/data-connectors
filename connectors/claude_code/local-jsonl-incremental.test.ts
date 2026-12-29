@@ -123,6 +123,7 @@ async function run(input: {
 	state?: Record<string, unknown>;
 	streams?: string[];
 	since?: string;
+	resources?: string[];
 	env?: Record<string, string>;
 }) {
 	const result = await runConnectorProtocolSubprocess({
@@ -139,6 +140,7 @@ async function run(input: {
 				streams: (input.streams ?? ["sessions", "messages"]).map((name) => ({
 					name,
 					...(input.since ? { time_range: { since: input.since } } : {}),
+					...(input.resources ? { resources: input.resources } : {}),
 				})),
 			},
 			...(input.state ? { state: input.state } : {}),
@@ -521,7 +523,7 @@ test("M17: matching legacy mtimes establish rich state without transcript replay
 	assert.equal(
 		(migrated.states.messages as { local_jsonl_cursor_version: number })
 			.local_jsonl_cursor_version,
-		5,
+		6,
 	);
 });
 
@@ -604,7 +606,7 @@ test("M17 live legacy shape: 11,378 mtime entries baseline matching sources whil
 		};
 		assert.equal(
 			cursor.local_jsonl_cursor_version,
-			5,
+			stream === "messages" ? 6 : 5,
 			`${stream} writes its current cursor version`,
 		);
 		assert.equal(
@@ -1045,7 +1047,7 @@ test("legacy baseline migration writes bounded private rich state", async () => 
 		file_cursors?: Record<string, unknown>;
 		session_aggregates?: Record<string, unknown>;
 	};
-	assert.equal(childCursor.local_jsonl_cursor_version, 5);
+	assert.equal(childCursor.local_jsonl_cursor_version, 6);
 	assert.equal(Object.keys(childCursor.file_cursors ?? {}).length, 2);
 	assert.equal(
 		Object.keys(sessionCursor.session_aggregates ?? {}).length,
@@ -1360,7 +1362,7 @@ test("M24: Claude mtime touch queues no transcript records while advancing its d
 		assert.equal(
 			(persistedState.messages as { local_jsonl_cursor_version?: number })
 				.local_jsonl_cursor_version,
-			5,
+			6,
 			"first migration commits the current child cursor",
 		);
 		assert.equal(
@@ -2327,7 +2329,7 @@ test("messages cursor v1 (before prose) forces one full re-read that emits prose
 	assert.equal(
 		(rerun.states.messages as { local_jsonl_cursor_version: number })
 			.local_jsonl_cursor_version,
-		5,
+		6,
 	);
 
 	// After the re-read the new cursor is steady again.
@@ -2603,7 +2605,7 @@ test("a cursor stored by an attachments-only run gives messages turned on later 
 		streams: ["messages", "attachments"],
 	});
 	assert.equal(steady.records.length, 0, "the debt is paid once");
-	assert.equal(stateVersion(both.states), 5);
+	assert.equal(stateVersion(both.states), 6);
 	for (const cursor of childCursors(both.states))
 		assert.deepEqual(
 			cursor.unemitted_streams,
@@ -2636,7 +2638,7 @@ test("a cursor stored by a messages-only run gives attachments turned on later e
 test("an old cursor keeps the stream it cannot vouch for owed when only the other stream runs", async () => {
 	const legacy = await materializeLegacy("attachments");
 	const attachmentsAgain = await run({ ...legacy, streams: ["attachments"] });
-	assert.equal(stateVersion(attachmentsAgain.states), 5);
+	assert.equal(stateVersion(attachmentsAgain.states), 6);
 	for (const cursor of childCursors(attachmentsAgain.states))
 		assert.deepEqual(cursor.unemitted_streams, ["messages"]);
 	const steady = await run({
@@ -3052,7 +3054,7 @@ function repeatTimes(states: Record<string, SavedMessages>): void {
 
 /** The positions an older version saves after it read the same files. */
 function savedBy(
-	version: "0.3.46" | "0.3.47",
+	version: "0.3.46" | "0.3.47" | "0.3.58" | "0.3.61",
 	states: Record<string, unknown>,
 ) {
 	const saved = structuredClone(states) as {
@@ -3061,6 +3063,10 @@ function savedBy(
 			session_aggregates: Record<string, Record<string, unknown>>;
 		};
 	};
+	if (version === "0.3.58" || version === "0.3.61") {
+		saved.messages.local_jsonl_cursor_version = 5;
+		return saved;
+	}
 	repeatTimes({ messages: saved.messages, sessions: saved.sessions });
 	const old = version === "0.3.46";
 	saved.messages.local_jsonl_cursor_version = old ? 3 : 4;
@@ -3641,6 +3647,284 @@ test("a question to the person and their answer are in the messages, with or wit
 		);
 		assert.equal(attachments.length > 0, streams.includes("attachments"));
 	}
+});
+
+// ── Cards that an earlier version sent without the person's words ───────
+
+const cardId = (n: number) =>
+	`00000000-0000-4000-8000-0000000006${String(n).padStart(2, "0")}`;
+
+/** The person's answer to a question. */
+const card = (n: number, sessionId = SESSION_ID) =>
+	`${transcriptLine(cardId(n), "2026-07-21T01:00:00Z", {
+		message: {
+			content: [
+				{ content: "for Claude", tool_use_id: `call-${n}`, type: "tool_result" },
+			],
+		},
+		sessionId,
+		toolUseResult: {
+			answers: { "Which name?": `Name ${n}` },
+			questions: [{ question: "Which name?" }],
+		},
+	})}\n`;
+
+/**
+ * Two project folders. In the first, the typed message of a session, a card in
+ * its main transcript, one in its sub-agent and one in another session.
+ */
+async function makeCardSource() {
+	const source = await makeAttachmentSource();
+	const typed = {
+		type: "attachment",
+		message: undefined,
+		attachment: { type: "queued_command", prompt: "stop" },
+	};
+	await appendFile(
+		source.top,
+		`${transcriptLine("top-2", "2026-07-21T00:00:30Z", typed)}\n${card(1)}`,
+	);
+	await appendFile(source.subagent, card(2));
+	const beside = join(dirname(source.top), `${COPY_SESSION}.jsonl`);
+	await writeFile(beside, card(3, COPY_SESSION));
+	const folder = join(source.projects, "-tmp-second");
+	await mkdir(folder);
+	const second = join(folder, `${THIRD_SESSION}.jsonl`);
+	await writeFile(second, card(4, THIRD_SESSION));
+	return { ...source, beside, second, streams: ["sessions", "messages", "attachments"] };
+}
+
+type Ran = Awaited<ReturnType<typeof run>>;
+const sentMessages = (result: Ran) => recordIds(result.records, "messages").sort();
+const cards = (...ns: number[]) => ns.map(cardId);
+const places = (states: Record<string, unknown>) =>
+	Object.entries((states.messages as SavedMessages).file_cursors).map(
+		([path, cursor]) => [path, cursor.committed_offset_bytes],
+	);
+const assertSettled = async (
+	source: Parameters<typeof run>[0],
+	states: Record<string, unknown>,
+) => {
+	assert.ok(!JSON.stringify(states).includes("answer_cards"));
+	assert.deepEqual((await run({ ...source, state: states })).records, []);
+};
+
+for (const version of ["0.3.46", "0.3.58", "0.3.61"] as const)
+	test(`after a sync by ${version}, only the cards are sent again, once and in their place`, async () => {
+		const source = await makeCardSource();
+		const first = await run(source);
+		const after = await run({ ...source, state: savedBy(version, first.states) });
+		assert.deepEqual(sentMessages(after), [
+			...(version === "0.3.46" ? [IDS["top-2"]] : []),
+			...cards(1, 2, 3, 4),
+		]);
+		assert.deepEqual(recordIds(after.records, "attachments"), []);
+		const same = (result: Ran) =>
+			result.records
+				.filter(({ data }) => cards(1, 2, 3, 4).includes(String(data.id)))
+				.filter(({ stream }) => stream === "messages")
+				.map(({ data }) => data);
+		assert.deepEqual(same(after), same(first));
+		assert.match(String(same(after)[0]?.prose), /Answer: Name \d/);
+		assert.deepEqual(places(after.states), places(first.states));
+		await assertSettled(source, after.states);
+	});
+
+test("a card that stands in two files stays where it is", async () => {
+	for (const where of ["beside", "second", "subagent"] as const) {
+		const source = await makeCardSource();
+		await appendFile(source[where], card(1, THIRD_SESSION));
+		const first = await run(source);
+		const after = await run({ ...source, state: savedBy("0.3.58", first.states) });
+		assert.deepEqual(sentMessages(after), cards(2, 3, 4), where);
+		await assertSettled(source, after.states);
+	}
+});
+
+test("the limit stops the search for cards, new messages come first, and no card is sent before every file was looked through", async () => {
+	const source = await makeCardSource();
+	const first = await run(source);
+	let state: Record<string, unknown> = savedBy("0.3.58", first.states);
+	const limited = { ...source, env: { PDPP_CLAUDE_CODE_RUN_LIMIT_BYTES: "1" } };
+	const sent: string[][] = [];
+	const waits: boolean[] = [];
+	for (let sync = 0; sync < 10; sync += 1) {
+		if (sync === 1)
+			await appendFile(
+				source.beside,
+				`${transcriptLine("top-3", "2026-07-21T02:00:00Z", { sessionId: COPY_SESSION })}\n`,
+			);
+		// A copy made while the search goes on: read by this version, not owed.
+		if (sync === 2) {
+			const copy = join(dirname(source.second), "copy.jsonl");
+			await writeFile(copy, card(4, SESSION_ID));
+		}
+		const part = await run({ ...limited, state });
+		sent.push(sentMessages(part).map(String));
+		waits.push(
+			part.messages.some(
+				(m) => m.type === "PROGRESS" && /older answers .* next syncs/.test(m.message),
+			),
+		);
+		// One app keeps the older place after this, and would begin again.
+		if (sync !== 1 && sync !== 2)
+			assert.ok(!part.messages.some(({ type }) => type === "SKIP_RESULT"), `${sync}`);
+		state = part.states;
+	}
+	// Four files to look through, two syncs with new lines, three cards to send.
+	assert.deepEqual(sent, [
+		[],
+		[IDS["top-3"]],
+		cards(4),
+		[],
+		[],
+		[],
+		cards(1),
+		cards(3),
+		cards(2),
+		[],
+	].map((ids) => ids.map(String)));
+	assert.deepEqual(waits.lastIndexOf(true), 7);
+	await assertSettled(source, state);
+});
+
+test("an unreadable file holds back the cards of its own folder only", {
+	skip: process.getuid?.() === 0,
+}, async (t) => {
+	const source = await makeCardSource();
+	t.after(() => chmod(source.beside, 0o600));
+	const first = await run(source);
+	await chmod(source.beside, 0o000);
+	const part = await run({ ...source, state: savedBy("0.3.58", first.states) });
+	assert.deepEqual(sentMessages(part), cards(4));
+	const again = await run({ ...source, state: part.states });
+	assert.deepEqual(again.records, []);
+	await chmod(source.beside, 0o600);
+	// A new file that cannot be read yet: nobody knows what stands in it.
+	const copy = join(dirname(source.top), "copy.jsonl");
+	await writeFile(copy, card(1, THIRD_SESSION));
+	await chmod(copy, 0o000);
+	const unknown = await run({ ...source, state: again.states });
+	assert.deepEqual(sentMessages(unknown), []);
+	await chmod(copy, 0o600);
+	const rest = await run({ ...source, state: unknown.states });
+	// Card 1 comes with the new file, and from nowhere else.
+	assert.deepEqual(sentMessages(rest), cards(1, 2, 3));
+	assert.equal(store(rest.records).get(cardId(1)), THIRD_SESSION);
+	await assertSettled(source, rest.states);
+});
+
+test("a card with a copy in another folder is not moved when that folder can be looked through later", {
+	skip: process.getuid?.() === 0,
+}, async (t) => {
+	const source = await makeCardSource();
+	await appendFile(source.second, card(1, THIRD_SESSION));
+	const closed = join(dirname(source.second), "closed.jsonl");
+	t.after(() => chmod(closed, 0o600));
+	await writeFile(closed, card(5, COPY_SESSION));
+	const first = await run(source);
+	const old = savedBy("0.3.58", first.states);
+
+	await chmod(closed, 0o000);
+	const part = await run({ ...source, state: old });
+	assert.deepEqual(sentMessages(part), cards(2, 3));
+	await chmod(closed, 0o600);
+	const rest = await run({ ...source, state: part.states });
+	assert.deepEqual(sentMessages(rest), cards(4, 5));
+	await assertSettled(source, rest.states);
+
+	// Nobody looks into a left-out folder, so card 1 comes, but only once.
+	const leftOut = await run({
+		...source,
+		env: { CLAUDE_CODE_PROJECT_EXCLUDE: "-tmp-second" },
+		state: old,
+	});
+	assert.deepEqual(sentMessages(leftOut), cards(1, 2, 3));
+	const back = await run({ ...source, state: leftOut.states });
+	assert.deepEqual(sentMessages(back), cards(4, 5));
+	await assertSettled(source, back.states);
+});
+
+test("a file that cannot be opened uses up none of the limit", {
+	skip: process.getuid?.() === 0,
+}, async (t) => {
+	const source = await makeCardSource();
+	t.after(() => chmod(source.beside, 0o600));
+	const first = await run(source);
+	await chmod(source.beside, 0o000);
+	let state: Record<string, unknown> = savedBy("0.3.58", first.states);
+	const sent: unknown[] = [];
+	for (let sync = 0; sync < 6; sync += 1) {
+		const part = await run({
+			...source,
+			env: { PDPP_CLAUDE_CODE_RUN_LIMIT_BYTES: "1" },
+			state,
+		});
+		sent.push(...sentMessages(part));
+		state = part.states;
+	}
+	assert.deepEqual(sent, cards(4));
+});
+
+test("a deleted file does not hold the cards back, and a left-out folder keeps its own for later", async () => {
+	const source = await makeCardSource();
+	// The place of a deleted file stays while it has a damaged line.
+	await appendFile(source.beside, "{damaged\n");
+	const first = await run(source);
+	await rm(source.beside);
+	const leftOut = { CLAUDE_CODE_PROJECT_EXCLUDE: "-tmp-second" };
+	const part = await run({
+		...source,
+		env: leftOut,
+		state: savedBy("0.3.58", first.states),
+	});
+	assert.deepEqual(sentMessages(part), cards(1, 2));
+	const again = await run({ ...source, env: leftOut, state: part.states });
+	assert.deepEqual(sentMessages(again), []);
+	const rest = await run({ ...source, state: again.states });
+	assert.deepEqual(sentMessages(rest), cards(4));
+	await assertSettled(source, rest.states);
+});
+
+test("cards of a file that grew, was cut short or was rewritten in between are sent once", async () => {
+	const source = await makeCardSource();
+	const first = await run(source);
+	await appendFile(source.top, card(5));
+	await writeFile(source.subagent, card(2));
+	await writeFile(source.beside, card(6, COPY_SESSION));
+	const after = await run({ ...source, state: savedBy("0.3.58", first.states) });
+	assert.deepEqual(sentMessages(after), cards(1, 2, 4, 5, 6));
+	await assertSettled(source, after.states);
+});
+
+test("a sync without all messages leaves the cards for later", async () => {
+	const source = await makeCardSource();
+	const first = await run(source);
+	const old = savedBy("0.3.58", first.states);
+	for (const only of [
+		{ streams: ["sessions"] },
+		{ streams: ["sessions", "attachments"] },
+		{ since: "2026-07-01T00:00:00Z" },
+		{ resources: cards(1) },
+	]) {
+		const part = await run({ ...source, ...only, state: old });
+		assert.deepEqual(sentMessages(part), [], JSON.stringify(only));
+		const rest = await run({ ...source, state: { ...old, ...part.states } });
+		const owed = sentMessages(rest).filter((id) => cards(1, 2, 3, 4).includes(String(id)));
+		assert.deepEqual(owed, cards(1, 2, 3, 4), JSON.stringify(only));
+	}
+});
+
+test("a file that owes all its messages owes no cards besides", async () => {
+	const source = await makeCardSource();
+	const only = await run({ ...source, streams: ["attachments"] });
+	const state = { messages: structuredClone(only.states.attachments) as SavedMessages };
+	state.messages.local_jsonl_cursor_version = 5;
+	const after = await run({ ...source, state });
+	const sent = sentMessages(after);
+	assert.equal(new Set(sent).size, sent.length);
+	for (const id of cards(1, 2, 3, 4)) assert.ok(sent.includes(id));
+	await assertSettled(source, after.states);
 });
 
 test("an attachments-only sync saves its place under its own name, and a later sync of both goes on from it", async () => {

@@ -3880,6 +3880,13 @@ export async function runDmReadStatesStream(
 		return;
 	}
 	const states = await fetchDmReadStates(token, cookie, dmChannelIds);
+	const leftOut = dmChannelIds.length - states.length;
+	if (leftOut > 0) {
+		deps.progress(
+			`Slack gave no read state for ${String(leftOut)} of ${String(dmChannelIds.length)} conversations, because it no longer shows them to this account`,
+			{ stream: "dm_read_states" },
+		);
+	}
 	for (const state of states) {
 		await deps.emitRecord(
 			"dm_read_states",
@@ -3905,6 +3912,7 @@ export interface StateEmitDeps {
 	owedReactions: ReadonlySet<string>;
 	readChunkIds: Record<string, number>;
 	readSince: ReadSince;
+	readWith?: MessagesState["read_with"];
 	requested: CollectContext["requested"];
 	scopedArchiveResumedAt: Record<string, string>;
 }
@@ -3944,6 +3952,7 @@ export function emitStateCheckpoints(deps: StateEmitDeps): void {
 					: {}),
 				deep_checked_at: deps.deepCheckedAt,
 				read_chunk_ids: deps.readChunkIds,
+				...(deps.readWith === undefined ? {} : { read_with: deps.readWith }),
 				...deps.readSince,
 				scoped_archive_resumed_at: deps.scopedArchiveResumedAt,
 				fetched_at: nowIso(),
@@ -4149,6 +4158,127 @@ export async function runOptionalStream(
 	}
 }
 
+const MESSAGE_DETAIL_STREAMS = ["reactions", "message_attachments"] as const;
+
+/** The channels this run reads a detail stream for; null for all of them. */
+function detailChannels(
+	requested: CollectContext["requested"],
+	stream: string,
+): string[] | null {
+	const messages = [
+		...(resourceSet(requested.get("messages")) ?? []),
+		...readSlackOptions().CHANNEL_ALLOWLIST,
+	];
+	const own = resourceSet(requested.get(stream));
+	if (own === null) return messages.length > 0 ? messages.sort() : null;
+	return [...own]
+		.filter((id) => messages.length === 0 || messages.includes(id))
+		.sort();
+}
+
+/**
+ * The requested detail streams that were not read for the messages up to the
+ * saved position: a person chose them later, or for more channels.
+ */
+function detailStreamsOwed(
+	requested: CollectContext["requested"],
+	position: MessagesState | undefined,
+): string[] {
+	return MESSAGE_DETAIL_STREAMS.filter((stream) => {
+		if (!requested.has(stream)) return false;
+		const read = position?.read_with?.[stream];
+		if (read === undefined) return true;
+		const wanted = detailChannels(requested, stream);
+		return (
+			read !== null &&
+			(wanted === null || wanted.some((id) => !read.includes(id)))
+		);
+	});
+}
+
+/**
+ * The `read_with` to save after a run. With `messages` the position moves, so a
+ * detail stream that this run did not read is no longer covered. Without
+ * `messages` the position stays, and what was covered stays covered.
+ */
+export function readWithAfter(
+	requested: CollectContext["requested"],
+	position: MessagesState | undefined,
+	everyArchiveRead: boolean,
+): Record<string, string[] | null> {
+	const saved = position?.read_with ?? {};
+	const owed = detailStreamsOwed(requested, position);
+	const next = requested.has("messages") ? {} : { ...saved };
+	for (const stream of MESSAGE_DETAIL_STREAMS) {
+		if (!requested.has(stream)) continue;
+		const wanted = detailChannels(requested, stream);
+		if (!owed.includes(stream)) {
+			// Channels outside this run kept their position, and their details,
+			// unless the messages went on in more channels than the details.
+			const narrower = resourceSet(requested.get(stream)) !== null;
+			next[stream] =
+				requested.has("messages") && narrower
+					? wanted
+					: (saved[stream] ?? null);
+		} else if (everyArchiveRead) {
+			next[stream] = wanted;
+		}
+	}
+	return next;
+}
+
+/**
+ * One pass for messages, reactions and message_attachments. A detail stream
+ * that is owed is read from the start of the archive, once and on its own, so
+ * the messages are not sent again. The archive holds the details of every
+ * message; Slack is asked only for reaction lists it shortened.
+ */
+async function runMessageFamily(
+	deps: StreamDeps,
+	thresholds: MessageCursorThresholds,
+	position: MessagesState | undefined,
+): Promise<MessagesPassResult> {
+	const readsFromTheStart =
+		Object.keys(thresholds.channelLastTs).length === 0 &&
+		!thresholds.legacyLastTs;
+	const owed = readsFromTheStart
+		? []
+		: detailStreamsOwed(deps.requested, position);
+	if (owed.length === 0) return runMessagesUnifiedPass(deps, thresholds);
+	deps.progress(
+		"Reading the reactions and attachments of all saved messages once",
+		{ stream: owed[0] as string },
+	);
+	const only = (keep: (stream: string) => boolean) =>
+		new Map([...deps.requested].filter(([stream]) => keep(stream)));
+	const details = await runMessagesUnifiedPass(
+		{ ...deps, requested: only((stream) => owed.includes(stream)) },
+		{
+			channelLastTs: {},
+			legacyLastTs: null,
+			...(thresholds.onlyChannelIds === undefined
+				? {}
+				: { onlyChannelIds: thresholds.onlyChannelIds }),
+			sinceTs: thresholds.sinceTs,
+		},
+	);
+	const rest = only((stream) => !owed.includes(stream));
+	if (messageFamilyRequestedOnly(rest).size === 0) return details;
+	const result = await runMessagesUnifiedPass(
+		{ ...deps, requested: rest },
+		thresholds,
+	);
+	return {
+		...result,
+		...(owed.includes("reactions")
+			? { reactionCoverage: details.reactionCoverage }
+			: {}),
+		...(owed.includes("message_attachments")
+			? { messageAttachmentCoverage: details.messageAttachmentCoverage }
+			: {}),
+	};
+}
+
 /**
  * Run every requested record stream against the open sqlite DB in emit
  * order. Returns the max message TS for the post-loop STATE checkpoint.
@@ -4219,7 +4349,7 @@ export async function runRequestedStreams(
 			messageProgressLabel(Object.keys(channelLastTs).length, priorTs),
 			{ stream: "messages" },
 		);
-		result = await runMessagesUnifiedPass(deps, {
+		const thresholds: MessageCursorThresholds = {
 			...(options.afterChunkId === undefined
 				? {}
 				: { afterChunkId: options.afterChunkId }),
@@ -4232,7 +4362,8 @@ export async function runRequestedStreams(
 				? [...(deps.owedReactions ?? [])]
 				: [],
 			sinceTs: options.sinceTs ?? null,
-		});
+		};
+		result = await runMessageFamily(deps, thresholds, messagesState);
 		// The messages/reactions/message_attachments DETAIL_COVERAGE is NOT
 		// emitted here: a scoped-archive fold calls this function once per
 		// archive (mergeScopedMessageArchivePasses), and the runtime rejects a
@@ -4749,6 +4880,11 @@ if (isMainModule(import.meta.url)) {
 					(messagesState?.read_since === undefined
 						? {}
 						: { read_since: messagesState.read_since }),
+				readWith: readWithAfter(
+					requested,
+					readPosition,
+					unreadableArchives.size === 0,
+				),
 				requested,
 				scopedArchiveResumedAt: reconciledSourceCache.scopedArchiveResumedAt,
 			});

@@ -293,6 +293,13 @@ test("account_plan matches the chatgpt account_plan fields and omits payment dat
 	});
 	await collectAnthropicLive(again.ctx);
 	assert.deepEqual(again.of("account_plan"), []);
+	const refresh = harness([], {
+		streams: ["account_plan"],
+		state: { account_plan: h.states("account_plan")[0] },
+		collectionMode: "full_refresh",
+	});
+	await collectAnthropicLive(refresh.ctx);
+	assert.deepEqual(refresh.of("account_plan"), h.of("account_plan"));
 });
 
 test("account_plan is skipped, not nulled, when subscription_details fails transiently", async () => {

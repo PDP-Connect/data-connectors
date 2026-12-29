@@ -425,6 +425,41 @@ test("messages added after a conversations-only history are backfilled", async (
 		uuid(2001),
 		uuid(2002),
 	]);
+	// The counts that a history without messages could not have.
+	assert.deepEqual(
+		next.of("conversations").map((r) => r.message_count),
+		[2, 2],
+	);
+});
+
+test("messages taken in again bring back the message count of a chat that changed while they were left out", async () => {
+	const chat = conv(1, 10);
+	const both = harness([chat], { streams: CHAT });
+	await collectAnthropicLive(both.ctx);
+
+	chat.updated_at = at(20);
+	chat.chat_messages.push({
+		...chat.chat_messages[1],
+		uuid: uuid(1003),
+		created_at: at(20),
+		updated_at: at(20),
+		parent_message_uuid: uuid(1002),
+	});
+	const without = harness([chat], {
+		streams: ["conversations"],
+		state: both.nextState(),
+	});
+	await collectAnthropicLive(without.ctx);
+	assert.equal(without.of("conversations")[0]?.message_count, null);
+	assert.deepEqual(without.detailReads(), []);
+
+	const again = harness([chat], { streams: CHAT, state: without.nextState() });
+	await collectAnthropicLive(again.ctx);
+	assert.deepEqual(again.ids("messages"), [uuid(1003)]);
+	assert.deepEqual(
+		again.of("conversations").map((r) => r.message_count),
+		[3],
+	);
 });
 
 test("a wider resource or field selection is read again, not skipped by the checkpoint", async () => {
@@ -503,6 +538,35 @@ test("a different chat organization does not reuse the previous organization's c
 	assert.deepEqual(next.ids("conversations"), [uuid(2)]);
 	assert.deepEqual(next.ids("messages"), [uuid(2001), uuid(2002)]);
 	assert.equal(next.states("conversations").at(-1)?.organization_id, orgB);
+});
+
+test("the workspace read before stays the one read when Claude lists another first", async () => {
+	const orgB = "00000000-0000-4000-8000-0000000000f2";
+	const a = conv(1, 30);
+	const b = conv(2, 10);
+	b.org = orgB;
+	const team = { uuid: orgB, capabilities: ["chat", "raven"] };
+	const first = harness([a, b], { streams: CHAT, orgs: [...ORGS, team] });
+	await collectAnthropicLive(first.ctx);
+	assert.deepEqual(first.ids("conversations"), [uuid(1)]);
+
+	const said: string[] = [];
+	const next = harness([a, b], {
+		streams: CHAT,
+		orgs: [team, ...ORGS],
+		state: first.nextState(),
+	});
+	next.ctx.progress = async (message) => {
+		said.push(message);
+	};
+	await collectAnthropicLive(next.ctx);
+	assert.deepEqual(next.ids("conversations"), []);
+	assert.equal(next.states("conversations").at(-1)?.organization_id, ORG);
+	assert.ok(
+		said.includes(
+			"Your Claude account has 2 workspaces with chats. This sync copies one of them. The other one is not copied.",
+		),
+	);
 });
 
 test("a changed conversation emits only its new messages, keeping the model already collected", async () => {

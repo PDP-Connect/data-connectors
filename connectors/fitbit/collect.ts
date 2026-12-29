@@ -79,6 +79,7 @@ import {
 	LocalDayClock,
 	type MemberTaint,
 	MinuteWindow,
+	taintCovers,
 	WHOLE_HISTORY,
 } from "./days.ts";
 import {
@@ -112,6 +113,7 @@ import {
 	type DailyField,
 	type DataStream,
 	type FitbitRecord,
+	ISO_DT_RE,
 	OPTIONAL_READING_FIELDS,
 	validateRecord,
 } from "./schemas.ts";
@@ -122,6 +124,7 @@ const TIME_GATE_MESSAGE =
 
 /** The reasons a SKIP_RESULT states: each says the stream skipped something. */
 type SkipReason =
+	| "older_export"
 	| "awaiting_upload"
 	| "source_unreadable"
 	| "source_limit_reached"
@@ -161,6 +164,7 @@ interface RecoveryHint {
  * the scan does not read.
  */
 const SKIP_REASON: Readonly<Record<SkipReason, string>> = {
+	older_export: "older_export",
 	awaiting_upload: "awaiting_upload",
 	source_unreadable: "source_unreadable",
 	source_limit_reached: "source_limit_reached",
@@ -172,6 +176,8 @@ const SKIP_REASON: Readonly<Record<SkipReason, string>> = {
 
 /** Constant per reason, so a message can never carry a path, a member name, a record value or an error's text. */
 export const SKIP_MESSAGE: Readonly<Record<SkipReason, string>> = {
+	older_export:
+		"This export is older than the newest export already imported, so nothing was imported from it. Upload the newest export, or a newer export, instead.",
 	awaiting_upload:
 		"No Fitbit export has been uploaded yet. Upload the ZIP files from Google Takeout, or place them in the Fitbit import folder (FITBIT_EXPORT_DIR).",
 	source_unreadable:
@@ -225,6 +231,7 @@ function recoveryHint(
 		retryable: false,
 	};
 	switch (reason) {
+		case "older_export":
 		case "awaiting_upload":
 		case "source_unreadable":
 		case "collection_interrupted":
@@ -422,6 +429,18 @@ export class StreamRead {
 	zoneUnusable = false;
 	/** sleep: score rows read, joined or not. */
 	scores = 0;
+	/**
+	 * daily_summaries: months of a kind an earlier import delivered that
+	 * this export does not carry, by field and month. Those days are
+	 * withheld, so the stored fuller days stay.
+	 */
+	readonly missingMonths: { readonly field: string; readonly month: string }[] =
+		[];
+
+	/** Whether a delivered month of some daily kind is missing here. */
+	get memberMissing(): boolean {
+		return this.missingMonths.length > 0;
+	}
 
 	constructor(names: readonly FamilyName[]) {
 		this.families = new Map(names.map((name) => [name, new FamilyTally()]));
@@ -478,6 +497,7 @@ export class StreamRead {
 		return (
 			this.googleEra ||
 			this.zoneMissing ||
+			this.memberMissing ||
 			[...this.families.values()].some(
 				(family) => familyFormatChanged(family) || family.headerUnknown,
 			)
@@ -492,7 +512,7 @@ export class StreamRead {
 	 * another layout, not an absence.
 	 */
 	get fileMissing(): boolean {
-		return this.googleEra || this.profileAbsent;
+		return this.googleEra || this.profileAbsent || this.memberMissing;
 	}
 
 	/**
@@ -612,6 +632,26 @@ export class StreamCollector {
 				family.unplaceable += 1;
 			}
 			this.countUnreadable(built.id, built.timeKey);
+		}
+	}
+
+	/** Whether a daily record for `date` could be delivered in this scope. */
+	dayInScope(date: string): boolean {
+		return (
+			!isOutsideWindow(this.stream, date, this.range) &&
+			(this.resources === null || this.resources.has(date))
+		);
+	}
+
+	/** No window and no resource filter: the whole stream was asked for. */
+	get unrestricted(): boolean {
+		return this.range === undefined && this.resources === null;
+	}
+
+	/** Names fields withheld because a member is missing, on the coverage line. */
+	noteMissingMember(fields: readonly string[]): void {
+		for (const field of fields) {
+			this.tally.unreadableFields.add(field);
 		}
 	}
 
@@ -1288,8 +1328,14 @@ async function readDailyFamily(
 	upload: Upload,
 	members: readonly MemberRef[],
 	{ place, window, cap }: DailyPlan,
-): Promise<{ readonly walk: WalkResult; readonly taints: MemberTaint[] }> {
+): Promise<{
+	readonly walk: WalkResult;
+	readonly taints: MemberTaint[];
+	/** Every day a row reached. */
+	readonly placed: ReadonlySet<string>;
+}> {
 	const taints: MemberTaint[] = [];
+	const placed = new Set<string>();
 	let days = new Set<string>();
 	let unplaceable = 0;
 	const walk = await walkJsonFamily(upload.io, members, cap, {
@@ -1299,6 +1345,7 @@ async function readDailyFamily(
 				unplaceable += 1;
 			} else if (day !== undefined) {
 				days.add(day);
+				placed.add(day);
 			}
 			return Promise.resolve();
 		},
@@ -1317,7 +1364,7 @@ async function readDailyFamily(
 			unplaceable = 0;
 		},
 	});
-	return { walk, taints };
+	return { walk, taints, placed };
 }
 
 /** A member no row was read from (not walked, or duplicated across parts): tainted, placing nothing. */
@@ -1362,7 +1409,8 @@ async function collectDaily(
 	upload: Upload,
 	collector: StreamCollector,
 	read: StreamRead,
-): Promise<void> {
+	saved: SavedDaily,
+): Promise<{ place: SavedDaily; missingOnly: boolean; quietHeld: boolean }> {
 	const hasMembers = (key: DailyFamily): boolean =>
 		membersOf(upload, key).length + duplicatedOf(upload, key).length > 0;
 	let clock: LocalDayClock | null = null;
@@ -1372,6 +1420,7 @@ async function collectDaily(
 	}
 	const book = new DayBook();
 	const families = new Map<DailyFamily, readonly MemberTaint[]>();
+	const placedByFamily = new Map<DailyFamily, ReadonlySet<string>>();
 	// A device error stops the stream: every later member needs the same disk.
 	let stopped = read.profile.walk.deviceError;
 	for (const key of STREAM_FAMILIES.daily_summaries.filter(isDailyFamily)) {
@@ -1385,19 +1434,221 @@ async function collectDaily(
 		let taints: MemberTaint[];
 		if (plan === null) {
 			taints = members.map((member) => unreadTaint(member.nameDate));
+			placedByFamily.set(key, NO_DAYS);
 		} else {
 			const done = await readDailyFamily(upload, members, plan);
 			family.walk = done.walk;
 			taints = done.taints;
+			placedByFamily.set(key, done.placed);
 			stopped = done.walk.deviceError;
 		}
 		families.set(key, [...taints, ...duplicated.map(unreadTaint)]);
 		familyLine("daily_summaries", key, family);
 	}
 	const taint = dailyTaint(families, clock !== null, upload.io.exportedAt);
+	const missing = missingDeliveredDays(saved, placedByFamily, taint);
+	const counts = new Map<DailyField, number>();
+	for (const [date, fields] of missing) {
+		if (!collector.dayInScope(date)) continue;
+		for (const field of fields) counts.set(field, (counts.get(field) ?? 0) + 1);
+	}
 	for (const built of book.days(upload.io.exportedAt, taint)) {
+		const date = built.kind === "record" ? built.timeKey : null;
+		if (built.kind === "record" && date !== null && missing.has(date) && collector.dayInScope(date)) {
+			// Withhold the entire day, so a missing kind cannot replace its
+			// stored reading with null. A few shifted days are not a warning.
+			// Unreadable values in the held record still count as unreadable.
+			collector.noteMissingMember(built.unreadable);
+			continue;
+		}
 		await collector.take(built);
 	}
+	// Determine the read's independent outcome before adding missing-day
+	// notices. A missing-only cursor may be staged; an unreadable or stopped
+	// import never advances it.
+	const beforeMissing = reasonFor(read, collector.tally);
+	for (const [date, fields] of missing) {
+		if (!collector.dayInScope(date)) continue;
+		for (const field of fields) {
+			if ((counts.get(field) ?? 0) < 7) continue;
+			noteMissingMonth(read, field, date.slice(0, 7));
+			collector.noteMissingMember([field]);
+		}
+	}
+	return {
+		place: mergeDailyPlace(saved, placedByFamily),
+		missingOnly:
+			read.memberMissing &&
+			(beforeMissing === "covered_in_full" || beforeMissing === "nothing_in_range"),
+		quietHeld: counts.size > 0 && !read.memberMissing,
+	};
+}
+
+/** Names a missing delivered month once, however many of its days were withheld. */
+function noteMissingMonth(
+	read: StreamRead,
+	field: string,
+	month: string,
+): void {
+	if (
+		!read.missingMonths.some(
+			(entry) => entry.field === field && entry.month === month,
+		)
+	) {
+		read.missingMonths.push({ field, month });
+	}
+}
+
+/** One number for each delivered month: bit 0 is day 1, bit 30 day 31. */
+type DailyPlace = Readonly<Record<string, number>>;
+
+/** The saved daily place, by family. Empty when there is none. */
+type SavedDaily = Readonly<Partial<Record<DailyFamily, DailyPlace>>>;
+
+const MONTH_RE = /^\d{4}-(?:0[1-9]|1[0-2])$/;
+const MAX_DAY_MASK = 0x7fffffff;
+
+/** Only a day previously present in this kind can now be missing. A tainted
+ * day is a member that was present but unread, not an absent reading. */
+function missingDeliveredDays(
+	saved: SavedDaily,
+	placedByFamily: ReadonlyMap<DailyFamily, ReadonlySet<string>>,
+	taint: ReadonlyMap<DailyField, DayTaint>,
+): Map<string, DailyField[]> {
+	const missing = new Map<string, DailyField[]>();
+	for (const [key, place] of Object.entries(saved)) {
+		const family = key as DailyFamily;
+		const field = DAILY_FIELD[family];
+		const placed = placedByFamily.get(family) ?? NO_DAYS;
+		for (const [month, mask] of Object.entries(place)) {
+			for (let d = 1; d <= 31; d += 1) {
+				if ((mask & (1 << (d - 1))) === 0) continue;
+				const day = `${month}-${String(d).padStart(2, "0")}`;
+				if (placed.has(day) || taintCovers(taint.get(field), day)) continue;
+				const fields = missing.get(day) ?? [];
+				fields.push(field);
+				missing.set(day, fields);
+			}
+		}
+	}
+	return missing;
+}
+
+/** Add this export's placed days, without forgetting any earlier day. */
+function mergeDailyPlace(
+	saved: SavedDaily,
+	placedByFamily: ReadonlyMap<DailyFamily, ReadonlySet<string>>,
+): SavedDaily {
+	const merged: Partial<Record<DailyFamily, DailyPlace>> = { ...saved };
+	for (const [family, placed] of placedByFamily) {
+		if (placed.size === 0) continue;
+		const months = { ...merged[family] };
+		for (const day of placed) {
+			const month = day.slice(0, 7);
+			const bit = 1 << (Number(day.slice(8, 10)) - 1);
+			months[month] = (months[month] ?? 0) | bit;
+		}
+		merged[family] = months;
+	}
+	return merged;
+}
+
+/** One stream's saved place: the newest export time delivered, and for daily_summaries the delivered months. */
+interface SavedPlace {
+	readonly exportedAt: string | null;
+	readonly daily: SavedDaily;
+}
+
+/**
+ * The saved place this stream was handed, or an empty one: no place yet (a
+ * first import or an explicit full refresh), one a host
+ * did not keep, or one in a shape this import never wrote. Without a place
+ * the import works as it always has.
+ */
+function savedPlace(ctx: CollectContext, stream: DataStream): SavedPlace {
+	const cursor: unknown = ctx.collectionMode === "full_refresh" ? undefined : ctx.state?.[stream];
+	if (typeof cursor !== "object" || cursor === null) {
+		return { exportedAt: null, daily: {} };
+	}
+	const record = cursor as Record<string, unknown>;
+	const exportedAt: unknown = record.exported_at;
+	const daily: Partial<Record<DailyFamily, DailyPlace>> = {};
+	const rawDaily: unknown = record.daily_months;
+	if (typeof rawDaily === "object" && rawDaily !== null) {
+		for (const [key, value] of Object.entries(rawDaily)) {
+			if (!isDailyFamily(key as FamilyKey)) {
+				continue;
+			}
+			if (typeof value !== "object" || value === null) {
+				continue;
+			}
+			const months = Object.entries(value);
+			if (months.every(([month, mask]) =>
+				MONTH_RE.test(month) && typeof mask === "number" &&
+				Number.isInteger(mask) && mask > 0 && mask <= MAX_DAY_MASK
+			)) {
+				daily[key as DailyFamily] = Object.fromEntries(months) as DailyPlace;
+			}
+		}
+	}
+	return {
+		exportedAt:
+			typeof exportedAt === "string" &&
+			ISO_DT_RE.test(exportedAt) &&
+			Number.isFinite(Date.parse(exportedAt))
+				? exportedAt
+				: null,
+		daily,
+	};
+}
+
+/** What the owner calls each daily kind. */
+const DAILY_KIND_NOUN: Readonly<Record<string, string>> = {
+	steps: "steps",
+	distance_m: "distance",
+	lightly_active_minutes: "lightly active minutes",
+	moderately_active_minutes: "moderately active minutes",
+	very_active_minutes: "very active minutes",
+	resting_heart_rate_bpm: "resting heart rate",
+};
+
+const MONTH_NAME = [
+	"January",
+	"February",
+	"March",
+	"April",
+	"May",
+	"June",
+	"July",
+	"August",
+	"September",
+	"October",
+	"November",
+	"December",
+];
+
+/**
+ * The skip message for a stream: the reason's constant words, except a
+ * missing delivered month, which names the month and the kind so the owner
+ * can tell which part of the export to upload again. Only a month and a
+ * kind are named, never a member, a path or a value.
+ */
+function skipMessage(reason: SkipReason, read: StreamRead | null): string {
+	if (
+		reason !== "export_format_changed" ||
+		read === null ||
+		read.missingMonths.length === 0
+	) {
+		return SKIP_MESSAGE[reason];
+	}
+	const named = [...read.missingMonths]
+		.sort((a, b) => a.month.localeCompare(b.month))
+		.map(({ field, month }) => {
+			const name = MONTH_NAME[Number(month.slice(5, 7)) - 1] ?? month;
+			return `${DAILY_KIND_NOUN[field] ?? field} for ${name} ${month.slice(0, 4)}`;
+		})
+		.join("; ");
+	return `This export is missing ${named}, which an earlier import delivered. Those days were not imported, so the stored days stay. Upload every ZIP file from the export together.`;
 }
 
 /** Reads one stream's families and states what it covered. */
@@ -1406,6 +1657,29 @@ async function collectStream(
 	stream: DataStream,
 	upload: Upload,
 ): Promise<void> {
+	const exportedAt = upload.io.exportedAt;
+	const place = savedPlace(ctx, stream);
+	const saved = place.exportedAt;
+	if (
+		exportedAt !== null &&
+		saved !== null &&
+		Date.parse(exportedAt) < Date.parse(saved)
+	) {
+		// An older export after a newer one would turn corrected records
+		// back, record for record, with no word. Refuse it whole: nothing
+		// is read or stored from it. The same export again, and any newer
+		// one, stays allowed; two exports of one day compare by full time.
+		await ctx.emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: "older_export",
+			recovery_hint: recoveryHint("older_export", null),
+			message: SKIP_MESSAGE.older_export,
+			diagnostics: { code: null, failure: null },
+		});
+		await emitCoverage(ctx, stream, nothingCovered("older_export"));
+		return;
+	}
 	const names = STREAM_READ_ORDER[stream];
 	const read = new StreamRead(names);
 	read.googleEra = upload.inspection.googleEra[stream];
@@ -1420,10 +1694,16 @@ async function collectStream(
 		message: `Reading Fitbit ${STREAM_NOUN[stream]}.`,
 	});
 	const collector = new StreamCollector(ctx, stream);
+	let dailyPlace: SavedDaily = place.daily;
+	let missingOnly = false;
+	let quietHeld = false;
 	if (stream === "activities") {
 		await collectActivities(upload, collector, read);
 	} else if (stream === "daily_summaries") {
-		await collectDaily(upload, collector, read);
+		const daily = await collectDaily(upload, collector, read, place.daily);
+		dailyPlace = daily.place;
+		missingOnly = daily.missingOnly;
+		quietHeld = daily.quietHeld;
 	} else {
 		await collectSleep(upload, collector, read);
 	}
@@ -1435,7 +1715,7 @@ async function collectStream(
 			stream,
 			reason: SKIP_REASON[reason],
 			recovery_hint: recoveryHint(reason, read),
-			message: SKIP_MESSAGE[reason],
+			message: skipMessage(reason, read),
 			diagnostics: {
 				files: read.files,
 				unreadable: tally.unreadable,
@@ -1458,6 +1738,32 @@ async function collectStream(
 		coveredFrom: tally.coveredFrom,
 		coveredTo: tally.coveredTo,
 	});
+	if (
+		((reason === "covered_in_full" && tally.delivered > 0) ||
+			(reason === "nothing_in_range" && quietHeld) || missingOnly) &&
+		exportedAt !== null &&
+		collector.unrestricted &&
+		// The runtime saves no position from a run that withheld a record
+		// at or after some stream's `until`, and says so in its own words;
+		// do not ask it to.
+		![...ctx.requested.values()].some(
+			(scope) => scope.time_range?.until !== undefined,
+		)
+	) {
+		// Written last, only after the records and notices. For an otherwise
+		// readable export with missing days this is a proposed union cursor;
+		// hosts that discard a skipped stream's position retain the previous
+		// cursor, rather than claiming that the incomplete import committed.
+
+		await ctx.emit({
+			type: "STATE",
+			stream,
+			cursor:
+				stream === "daily_summaries"
+					? { exported_at: exportedAt, daily_months: dailyPlace }
+					: { exported_at: exportedAt },
+		});
+	}
 	doneLine(stream, read, tally);
 }
 
@@ -1500,7 +1806,7 @@ async function collectParts(
 	parts: readonly OpenPart[],
 	exportedAt: string | null,
 ): Promise<void> {
-	const inspection = inspectExport(parts);
+	const inspection = inspectExport(parts, streams);
 	if (!inspection.ok) {
 		const { failure, code } = inspection;
 		return failAll(
@@ -1542,9 +1848,10 @@ async function collectParts(
 }
 
 /**
- * The collector `runConnector` runs. No STATE is ever emitted, and
- * `full_refresh` changes nothing: every export is a full-history snapshot,
- * so every run already reads the whole of it.
+ * The collector `runConnector` runs. `full_refresh` changes nothing about
+ * what is read: every export is a full-history snapshot, so every run
+ * already reads the whole of it. The one saved position is each stream's
+ * last fully delivered export time, kept only to refuse an older export.
  */
 export async function collectFitbit(ctx: CollectContext): Promise<void> {
 	const streams = DATA_STREAMS.filter((stream) => ctx.requested.has(stream));

@@ -192,12 +192,15 @@ export function archiveFiles(importDir: string, name: string): string[] {
 		.map(({ file }) => join(dataDir, file));
 }
 
-/**
- * The names of the data files that an archive lists in `data/manifest.js` as
- * having entries. Empty when there is no readable list.
- */
-async function listedFiles(importDir: string): Promise<string[]> {
-	const names: string[] = [];
+interface ListedArchivePart {
+	fileName: string;
+	hasEntries: boolean;
+	count: number | undefined;
+}
+
+/** The file list and top-level entry counts declared by the archive itself. */
+export async function listedArchiveParts(importDir: string): Promise<ListedArchivePart[]> {
+	const parts: ListedArchivePart[] = [];
 	try {
 		for await (const entry of streamAssignedJson(
 			join(importDir, "data", "manifest.js"),
@@ -205,14 +208,21 @@ async function listedFiles(importDir: string): Promise<string[]> {
 			"$.dataTypes.*.files.*",
 		)) {
 			const file = entry as { count?: unknown; fileName?: unknown } | null;
-			if (typeof file?.fileName === "string" && Number(file.count) !== 0) {
-				names.push(basename(file.fileName));
+			if (typeof file?.fileName === "string") {
+				const count = typeof file.count === "number" ||
+					(typeof file.count === "string" && /^\d+$/.test(file.count))
+					? Number(file.count) : Number.NaN;
+				parts.push({
+					fileName: basename(file.fileName),
+					hasEntries: Number(file.count) !== 0,
+					count: Number.isSafeInteger(count) && count >= 0 ? count : undefined,
+				});
 			}
 		}
 	} catch {
 		return [];
 	}
-	return names;
+	return parts;
 }
 
 /**
@@ -222,8 +232,10 @@ async function listedFiles(importDir: string): Promise<string[]> {
 export async function missingArchiveFiles(
 	importDir: string,
 	names: readonly string[],
+	parts?: readonly ListedArchivePart[],
 ): Promise<string[]> {
-	const listed = await listedFiles(importDir);
+	const listed = (parts ?? await listedArchiveParts(importDir))
+		.filter(part => part.hasEntries).map(part => part.fileName);
 	return names.flatMap((name) => {
 		const present = new Set(
 			archiveFiles(importDir, name).map((path) => basename(path)),

@@ -31,6 +31,7 @@ import { homedir } from "node:os";
 import { basename, join } from "node:path";
 import { createInterface } from "node:readline";
 import { makeBlobUploadGapReporter } from "../../packages/polyfill-connectors/src/blob-upload-gap.ts";
+import { ZipPolicyViolationError } from "../../packages/polyfill-connectors/src/bounded-zip-archive.ts";
 import {
 	buildDetailCoverageMessage,
 	type CollectContext,
@@ -38,12 +39,18 @@ import {
 	type ProgressExtra,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	decodeSenders,
+	resolveSenders,
+	type SenderIdentity,
+} from "./sender-identity.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	makeReferenceBlobUploader,
 	type ReferenceBlobRef,
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
+import { UnchangedUploads } from "../../packages/polyfill-connectors/src/unchanged-uploads.ts";
 import {
 	attachmentNamesIn,
 	type ChatEvidence,
@@ -59,6 +66,7 @@ import {
 	type SampledMessage,
 	type SavedChats,
 	sampleUniform,
+	scanSenderEvidence,
 	scanWhatsAppChatIdentity,
 	scanWhatsAppChatIdentityStream,
 	streamWhatsAppChatMessagesAsync,
@@ -370,6 +378,7 @@ async function emitMessageRecords(
 	progress: EmitProgress,
 	exportOrdinal: number,
 	exportTotal: number,
+	senderNames: ReadonlyMap<string, string>,
 ): Promise<MessageStreamSummary> {
 	let emitted = 0;
 	let processed = 0;
@@ -421,6 +430,7 @@ async function emitMessageRecords(
 				);
 			}
 		},
+		senderNames,
 	);
 	replacedRecords.endFile();
 
@@ -685,6 +695,7 @@ async function parseTxtExportFile(
 			return { kind: "unsupported" };
 		}
 		const identitySnapshot = txtFileIdentitySnapshot(fd);
+		let firstReadAfterScan = true;
 		return {
 			kind: "parsed",
 			source: {
@@ -692,7 +703,10 @@ async function parseTxtExportFile(
 				closeSource,
 				fileTitle: basename(fileName),
 				linesForPass: () => {
-					testOnlyTxtToctouBarrier();
+					if (firstReadAfterScan) {
+						testOnlyTxtToctouBarrier();
+						firstReadAfterScan = false;
+					}
 					const current = txtFileIdentitySnapshot(fd);
 					if (
 						current.size !== identitySnapshot.size ||
@@ -958,8 +972,66 @@ function attachmentRecordId(
 }
 
 /**
- * Reads, uploads, and builds the record for ONE attachment. Returns `null`
- * if the attachment's data() throws (oversized per policy, or corrupt) —
+ * Which media files are stored, so that importing a chat again uploads only what
+ * is new or changed. An import need not hold every chat: what is saved for files
+ * that are not in this one stays, because the server keeps those files too.
+ */
+class StoredMedia {
+	readonly #isRecordSelected: CollectContext["isRecordSelected"];
+	readonly #met = new Set<string>();
+	readonly #saved: Record<string, unknown>;
+	readonly #uploads: UnchangedUploads;
+
+	constructor(
+		state: Record<string, unknown>,
+		isRecordSelected: CollectContext["isRecordSelected"],
+		collectionMode: string | undefined,
+	) {
+		const saved = (state.attachments as { uploads?: unknown } | undefined)
+			?.uploads;
+		this.#isRecordSelected = isRecordSelected;
+		this.#saved = { ...(saved && typeof saved === "object" ? saved : {}) };
+		this.#uploads = new UnchangedUploads(saved, collectionMode);
+	}
+
+	isUnchanged(id: string, said: Record<string, unknown>): boolean {
+		const key = mediaKey(id);
+		this.#met.add(key);
+		return this.#uploads.isUnchanged(key, said);
+	}
+
+	/** After the record was sent, or was found to be the stored one. */
+	remember(
+		record: Record<string, unknown>,
+		said: Record<string, unknown>,
+	): void {
+		if (
+			record.blob_ref &&
+			(this.#isRecordSelected?.("attachments", record) ?? true) &&
+			// A record that fails its check was reported, not stored.
+			validateRecord("attachments", record).ok
+		) {
+			this.#uploads.remember(mediaKey(String(record.id)), said);
+		}
+	}
+
+	toState(): Record<string, unknown> {
+		const notMet = Object.entries(this.#saved).filter(
+			([key]) => !this.#met.has(key),
+		);
+		return { ...Object.fromEntries(notMet), ...this.#uploads.toState() };
+	}
+}
+
+/** `UnchangedUploads` tells files apart by the first 16 characters. In a record
+ *  id those are the chat, so all files of a chat would be one. */
+function mediaKey(id: string): string {
+	return createHash("sha256").update(id).digest("hex").slice(0, 16);
+}
+
+/**
+ * Reads, uploads, and builds the record for ONE attachment. Returns why not
+ * if the attachment's data() throws (oversized per policy, or damaged) —
  * that is a per-attachment skip, not a whole-export failure. Bytes are read
  * here and go out of scope once this function returns; attachments are
  * handled strictly one at a time, so memory use is bounded by the largest
@@ -969,17 +1041,34 @@ async function buildAttachmentRecord(
 	chatId: string,
 	attachment: ParsedWhatsAppAttachment,
 	attachmentLinkIndex: AttachmentMessageLinkIndex,
+	storedMedia: StoredMedia,
 	reportBlobUploadGap: () => Promise<void>,
-): Promise<Record<string, unknown> | null> {
+): Promise<
+	| { record: Record<string, unknown>; said: Record<string, unknown> }
+	| "damaged"
+	| "too_large"
+	| "unchanged"
+> {
 	let bytes: Buffer;
 	try {
 		bytes = attachment.data();
-	} catch {
-		return null;
+	} catch (err) {
+		return err instanceof ZipPolicyViolationError ? "too_large" : "damaged";
 	}
 	const id = attachmentRecordId(chatId, attachment.filename, bytes);
 	const contentType = contentTypeForFileName(attachment.filename);
-	const contentSha256 = createHash("sha256").update(bytes).digest("hex");
+	const said = {
+		id,
+		chat_id: chatId,
+		content_sha256: createHash("sha256").update(bytes).digest("hex"),
+		content_type: contentType,
+		filename: attachment.filename,
+		message_id: attachmentLinkIndex.messageIdFor(attachment.filename),
+		size_bytes: bytes.byteLength,
+	};
+	if (storedMedia.isUnchanged(id, said)) {
+		return "unchanged";
+	}
 	let blobRef: ReferenceBlobRef | null = null;
 	let hydrationStatus: "deferred" | "failed" | "hydrated" = "deferred";
 	let hydrationError: string | null = null;
@@ -1000,18 +1089,16 @@ async function buildAttachmentRecord(
 		hydrationError =
 			err instanceof Error ? err.message : "Attachment blob upload failed.";
 	}
-	return {
-		id,
+	const record = {
+		...said,
 		blob_ref: blobRef,
-		chat_id: chatId,
-		content_sha256: blobRef?.sha256 ?? contentSha256,
+		content_sha256: blobRef?.sha256 ?? said.content_sha256,
 		content_type: blobRef?.mime_type ?? contentType,
-		filename: attachment.filename,
 		hydration_error: hydrationError,
 		hydration_status: hydrationStatus,
-		message_id: attachmentLinkIndex.messageIdFor(attachment.filename),
 		size_bytes: blobRef?.size_bytes ?? bytes.byteLength,
 	};
+	return { record, said };
 }
 
 async function emitAttachmentRecords(
@@ -1019,6 +1106,7 @@ async function emitAttachmentRecords(
 	attachments: readonly ParsedWhatsAppAttachment[],
 	attachmentLinkIndex: AttachmentMessageLinkIndex,
 	attachmentsCursor: FingerprintCursor,
+	storedMedia: StoredMedia,
 	emitRecord: EmitRecord,
 	progress: EmitProgress,
 	exportOrdinal: number,
@@ -1028,28 +1116,33 @@ async function emitAttachmentRecords(
 ): Promise<{ covered: number; emitted: number; processed: number }> {
 	let emitted = 0;
 	let refused = 0;
-	let skipped = 0;
+	const skipped = { damaged: 0, too_large: 0 };
 	for (let index = 0; index < attachments.length; index += 1) {
 		const attachment = attachments[index];
 		if (!attachment) {
 			continue;
 		}
-		const record = await buildAttachmentRecord(
+		const built = await buildAttachmentRecord(
 			chatId,
 			attachment,
 			attachmentLinkIndex,
+			storedMedia,
 			reportBlobUploadGap,
 		);
-		if (!record) {
-			skipped += 1;
+		if (built === "damaged" || built === "too_large") {
+			skipped[built] += 1;
 			continue;
 		}
-		if (record.hydration_status === "failed") {
-			refused += 1;
-		}
-		if (attachmentsCursor.shouldEmit(record)) {
-			await emitRecord("attachments", record);
-			emitted += 1;
+		if (built !== "unchanged") {
+			const { record, said } = built;
+			if (record.hydration_status === "failed") {
+				refused += 1;
+			}
+			if (attachmentsCursor.shouldEmit(record)) {
+				await emitRecord("attachments", record);
+				emitted += 1;
+			}
+			storedMedia.remember(record, said);
 		}
 		const processed = index + 1;
 		if (
@@ -1066,21 +1159,30 @@ async function emitAttachmentRecords(
 			);
 		}
 	}
-	if (skipped > 0) {
+	if (skipped.damaged > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "attachments",
+			reason: "media_damaged",
+			message: `${skipped.damaged} media file(s) in WhatsApp export ${exportOrdinal} of ${exportTotal} are damaged and were not imported.`,
+		});
+	}
+	if (skipped.too_large > 0) {
 		await emit({
 			type: "SKIP_RESULT",
 			stream: "attachments",
 			reason: "media_exceeds_bounded_read_policy",
-			message: `${skipped} media file(s) in WhatsApp export ${exportOrdinal} of ${exportTotal} exceeded the archive read policy and were not imported.`,
+			message: `${skipped.too_large} media file(s) in WhatsApp export ${exportOrdinal} of ${exportTotal} exceeded the archive read policy and were not imported.`,
 		});
 	}
-	// `covered` excludes media the read policy dropped. The runtime's coverage
+	// `covered` excludes media that could not be read. The runtime's coverage
 	// contract is explicit that a weighed-but-dropped item belongs to neither the
 	// collected nor the covered count, so counting the raw discovered length here
 	// would report a chat with skipped media as fully covered. The same goes for a
 	// file whose upload was refused.
 	return {
-		covered: attachments.length - skipped - refused,
+		covered:
+			attachments.length - skipped.damaged - skipped.too_large - refused,
 		emitted,
 		processed: attachments.length,
 	};
@@ -1385,12 +1487,43 @@ export interface ChatIdentityResolution {
 
 export interface ChatIdentityCursor extends SavedChats {
 	resolve: (summary: DatedChatSummary) => ChatIdentityResolution;
-	toState: () => { aliases: Record<string, unknown>; synced_at: string };
+	senderState: (chatId: string) => readonly SenderIdentity[];
+	saveSenders: (chatId: string, senders: SenderIdentity[]) => void;
+	toState: () => {
+		aliases: Record<string, unknown>;
+		synced_at: string;
+		senders?: Record<string, SenderIdentity[]>;
+	};
 }
 export function openChatIdentityCursor(
 	state: Record<string, unknown>,
 ): ChatIdentityCursor {
 	const aliasesByKey = decodeAliasesByIdentityKey(state);
+	const sendersByChat = new Map<string, SenderIdentity[]>();
+	const senderTimes = new Map<string, string>();
+	// A newer completed cursor carries the latest current-name assignment.
+	for (const stream of STREAM_PRIORITY) {
+		const cursor = (state[stream] as { chat_identity?: unknown } | undefined)
+			?.chat_identity;
+		if (!cursor || typeof cursor !== "object") continue;
+		const { senders, synced_at } = cursor as {
+			senders?: unknown;
+			synced_at?: unknown;
+		};
+		if (
+			!senders ||
+			typeof senders !== "object" ||
+			typeof synced_at !== "string"
+		)
+			continue;
+		for (const [chatId, raw] of Object.entries(senders)) {
+			if ((senderTimes.get(chatId) ?? "") > synced_at) continue;
+			const decoded = decodeSenders(raw);
+			if (decoded.length === 0) continue;
+			sendersByChat.set(chatId, decoded);
+			senderTimes.set(chatId, synced_at);
+		}
+	}
 
 	/** How many messages a file shares with a saved chat, or 0 when that does not
 	 *  prove they are one chat. */
@@ -1453,6 +1586,16 @@ export function openChatIdentityCursor(
 	}
 
 	return {
+		senderState: (chatId) => sendersByChat.get(chatId) ?? [],
+		saveSenders: (chatId, senders) => {
+			if (
+				senders.length &&
+				[...aliasesByKey.values()].some((list) =>
+					list.some((alias) => alias.chatId === chatId),
+				)
+			)
+				sendersByChat.set(chatId, senders);
+		},
 		// The dates of the shared messages are written alike in both exports, or
 		// their fingerprints would differ, so both have the same order.
 		dateOrderOf: (chat) => findMatch(chat)?.alias.dateOrder ?? null,
@@ -1546,7 +1689,13 @@ export function openChatIdentityCursor(
 					),
 				}));
 			}
-			return { aliases, synced_at: nowIso() };
+			return {
+				aliases,
+				synced_at: nowIso(),
+				...(sendersByChat.size && {
+					senders: Object.fromEntries(sendersByChat),
+				}),
+			};
 		},
 	};
 }
@@ -1585,6 +1734,7 @@ async function emitParsedExport(
 	source: ParsedExportSource,
 	requested: RequestedStreams,
 	cursors: WhatsAppCursors,
+	storedMedia: StoredMedia,
 	replacedRecords: ReplacedRecords,
 	isRecordSelected: CollectContext["isRecordSelected"],
 	emit: EmitEvent,
@@ -1593,6 +1743,7 @@ async function emitParsedExport(
 	exportOrdinal: number,
 	exportTotal: number,
 	reportBlobUploadGap: () => Promise<void>,
+	senderNames: ReadonlyMap<string, string>,
 ): Promise<{
 	attachments: number;
 	attachmentsCovered: number;
@@ -1619,6 +1770,7 @@ async function emitParsedExport(
 			progress,
 			exportOrdinal,
 			exportTotal,
+			senderNames,
 		);
 		records += messageSummary.emitted;
 
@@ -1628,6 +1780,7 @@ async function emitParsedExport(
 				source.attachments,
 				messageSummary.attachmentLinkIndex,
 				cursors.attachments,
+				storedMedia,
 				emitRecord,
 				progress,
 				exportOrdinal,
@@ -1709,6 +1862,7 @@ async function emitRequestedState(
 	requested: RequestedStreams,
 	chatsNamed: boolean,
 	cursors: WhatsAppCursors,
+	storedMedia: StoredMedia,
 	identityCursor: ChatIdentityCursor,
 	identityWasInChats: boolean,
 	deletedMessages: ReadonlyMap<string, string>,
@@ -1725,10 +1879,13 @@ async function emitRequestedState(
 			stream,
 			cursor,
 			emit,
-			stream === identityStream ||
-				(stream === "chats" && identityWasInChats)
-				? { chat_identity: identityCursor.toState() }
-				: {},
+			{
+				...((stream === identityStream ||
+					(stream === "chats" && identityWasInChats)) && {
+					chat_identity: identityCursor.toState(),
+				}),
+				...(stream === "attachments" && { uploads: storedMedia.toState() }),
+			},
 			stream === "messages" ? deletedMessages : undefined,
 		);
 	}
@@ -1743,6 +1900,7 @@ function hasChatIdentity(cursorState: unknown): boolean {
 /** Trying again does not help: only another export does. */
 const NEEDS_ANOTHER_EXPORT: ReadonlySet<string> = new Set([
 	"date_order_unknown",
+	"media_damaged",
 	"media_exceeds_bounded_read_policy",
 	"several_chats_in_export",
 ]);
@@ -1785,6 +1943,7 @@ export async function collectWhatsApp(
 		// not changed and carries unchanged fingerprints forward into the next
 		// STATE write so they are not re-emitted on the following run either.
 		const cursors = openWhatsAppCursors(state, isRecordSelected, collectionMode);
+		const storedMedia = new StoredMedia(state, isRecordSelected, collectionMode);
 		const identityCursor = openChatIdentityCursor(state);
 		const skipStream = firstRequestedStream(requested);
 		// One gap per run, across every chat export, not one per attachment.
@@ -1876,6 +2035,25 @@ export async function collectWhatsApp(
 					});
 				}
 				const summary = { ...chatSummary, chatId };
+				const priorSenders = identityCursor.senderState(chatId);
+				const candidates = summary.senderSamples ?? new Map();
+				const evidence = await scanSenderEvidence(
+					source.linesForPass(),
+					summary.dateOrder,
+					[
+						...priorSenders.flatMap((sender) => sender.sample),
+						...[...candidates.values()].flat(),
+					],
+				);
+				const resolvedSenders = resolveSenders(
+					chatId,
+					priorSenders,
+					new Set(summary.participants),
+					candidates,
+					evidence,
+					{ first: summary.firstSentAt, last: summary.lastSentAt },
+				);
+				identityCursor.saveSenders(chatId, resolvedSenders.entries);
 				const sameChat = chats.get(chatId);
 				chats.set(
 					chatId,
@@ -1887,6 +2065,7 @@ export async function collectWhatsApp(
 					source,
 					requested,
 					cursors,
+					storedMedia,
 					replacedRecords,
 					isRecordSelected,
 					emitForExport,
@@ -1895,6 +2074,7 @@ export async function collectWhatsApp(
 					exportOrdinal,
 					files.length,
 					reportBlobUploadGap,
+					resolvedSenders.names,
 				);
 				importedExports += 1;
 				totalAttachments += emitSummary.attachments;
@@ -1985,6 +2165,7 @@ export async function collectWhatsApp(
 			requested,
 			chatsNamed,
 			cursors,
+			storedMedia,
 			identityCursor,
 			hasChatIdentity(state.chats),
 			deletedMessages,

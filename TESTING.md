@@ -12,7 +12,9 @@ Run `npm run test:fast` while you edit, `npm run verify` and `npm test` before y
 | Before a PR | `npm test` (root) | Every lane in turn (below). | about 28 min, 16 of them PageShim |
 | Connector review | `npm --silent run conformance -- <key> --json` (root) | Full report; required gaps fail conformance. [Base/head review](AUTHORING.md#review-an-existing-connector-with-inherited-gaps) handles unchanged inherited maintenance gaps without calling them a pass. Static CI summaries cannot replace it. | connector-dependent |
 
-The selector for `test:fast` follows the static import graph and adds every test in the same `connectors/<name>/` directory. Namespace tests run in their own lane. The selector runs the whole sandboxed lane when it cannot trust the graph, for example after a change under `packages/polyfill-connectors/scripts/related-tests/` or a deleted file.
+The selector for `test:fast` follows the static import graph and adds every test in the same `connectors/<name>/` directory. Run it first after scaffolding a connector, while its files are still new and untracked. Namespace tests run in their own lane. The selector runs the whole sandboxed lane when it cannot trust the graph, for example after a change under `packages/polyfill-connectors/scripts/related-tests/` or a deleted file.
+
+After the final checks and commit, rerun the full connector conformance report on that clean commit; the earlier development report does not establish the final revision.
 
 A PR into `main` runs these workflows in `.github/workflows/`. A PR into any other branch runs no CI. Each CI job is its own VM.
 

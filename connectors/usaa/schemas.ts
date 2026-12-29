@@ -98,12 +98,13 @@ export const transactionSchema = z.object({
 		.regex(/^\d{1,8}$/, "must be 1-8 digit number")
 		.nullable(),
 	balance_after_cents: cents.nullable(),
-	// source is either "csv_export" or "pdf_statement_YYYY-MM"
+	// source is "csv_export", or "pdf_statement_" with the statement's month,
+	// or "unknown" when its date was not read
 	source: z
 		.string()
 		.regex(
-			/^(csv_export|pdf_statement_\d{4}-\d{2})$/,
-			"must be csv_export or pdf_statement_YYYY-MM",
+			/^(csv_export|pdf_statement_(\d{4}-\d{2}|unknown))$/,
+			"must be csv_export, pdf_statement_YYYY-MM or pdf_statement_unknown",
 		),
 });
 

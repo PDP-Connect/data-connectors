@@ -828,7 +828,9 @@ async function runCollectOrders(
 	{
 		isRecordSelected,
 		state = {},
+		collectionMode,
 	}: {
+		collectionMode?: BrowserCollectContext["collectionMode"];
 		isRecordSelected?: (stream: string) => boolean;
 		state?: Record<string, unknown>;
 	} = {},
@@ -892,6 +894,7 @@ async function runCollectOrders(
 		},
 		requested: new Map(requested.map((stream) => [stream, {}])) as never,
 		state,
+		collectionMode,
 	} as unknown as BrowserCollectContext);
 	return { failures, harness };
 }
@@ -2094,6 +2097,19 @@ test("collectOrders emits the nutrition row when the lookup reads the core panel
 	assert.equal(rows[0]?.data.calories, 52);
 	assert.equal(rows[0]?.data.upc, "012345678905");
 	assert.equal(rows[0]?.data.source, "amazon_product_page");
+});
+
+test("full refresh replays unchanged complete orders and nutrition", async () => {
+	const read = (state?: Record<string, unknown>, collectionMode?: BrowserCollectContext["collectionMode"]) =>
+		runCollectOrders(nutritionSite([ONE_ROW_SEARCH], AMAZON_UPC_PANEL_PAGE), ["orders", "nutrition"], { state: state ?? {}, collectionMode });
+	const first = await read();
+	const state = Object.fromEntries(first.harness.protocolMessages.flatMap(m => m.type === "STATE" ? [[m.stream, m.cursor]] : []));
+	const records = (run: Awaited<ReturnType<typeof read>>) => run.harness.emitted.map(r => [r.stream, r.data]);
+	assert.equal(records(first).length, 2);
+	const ordinary = await read(state);
+	assert.deepEqual(records(ordinary), []);
+	const refresh = await read(state, "full_refresh");
+	assert.deepEqual(records(refresh), records(first));
 });
 
 // ─── Round 2: degraded refreshes ─────────────────────────────────────────
@@ -3835,4 +3851,35 @@ test("a robot check in a full refresh does not empty the nutrition list of the d
 		}, { positions: {}, gaps: new Map() }, true));
 	assert.deepEqual((await refresh(fortyProducts[2])).replaced, []);
 	assert.deepEqual((await refresh()).replaced, ["nutrition"]);
+});
+
+test("an order page the browser cannot hand over does not stop the orders after it", async () => {
+	const visited: string[] = [];
+	const site = ordersSiteByOrder(
+		[
+			searchPage(
+				1,
+				[
+					[ORDER_A, "B012345678"],
+					[ORDER_B, "B012345678"],
+				],
+				false,
+			),
+		],
+		{ [ORDER_A]: DETAIL_HTML, [ORDER_B]: DETAIL_HTML },
+		visited,
+	);
+	const read = site.content.bind(site);
+	site.content = () =>
+		site.url().includes(ORDER_A)
+			? Promise.reject(new Error("page is navigating"))
+			: read();
+	const { harness } = await withoutPacing(() =>
+		runCollectOrders(site, ["orders", "order_items"]),
+	);
+	assert.deepEqual(visited, [ORDER_A, ORDER_B]);
+	assert.equal(
+		harness.emitted.find((r) => r.stream === "orders")?.data.id,
+		ORDER_B,
+	);
 });

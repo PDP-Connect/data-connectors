@@ -8,7 +8,7 @@ import { fetchAllFollowing, fetchWebInfoUser } from "./index.ts";
 import { fetchMobileProfileUser } from "./mobile.ts";
 
 type Answer =
-	| { body?: unknown; retryAfter?: string; status: number }
+	| { body?: unknown; retryAfter?: string; status: number; url?: string }
 	| "dropped";
 
 const ORIGIN = "https://www.instagram.com";
@@ -36,7 +36,7 @@ function instagram(t: TestContext, answers: Answer[]) {
 		const answer = answers.shift();
 		assert.ok(answer, `unexpected request ${url}`);
 		if (answer === "dropped") throw new TypeError("Failed to fetch");
-		return new Response(
+		const response = new Response(
 			typeof answer.body === "string"
 				? answer.body
 				: JSON.stringify(answer.body ?? {}),
@@ -47,6 +47,9 @@ function instagram(t: TestContext, answers: Answer[]) {
 					: {}),
 			},
 		);
+		// Where the answer came from in the end, after Instagram sent it on.
+		if (answer.url) Object.defineProperty(response, "url", { value: answer.url });
+		return response;
 	});
 	stub(
 		"DOMParser",
@@ -173,6 +176,32 @@ test("account lookup: a refused or signed-out answer is asked for only once", as
 	assert.equal(await fetchWebInfoUser(page, true, delay), null);
 	assert.equal(await fetchWebInfoUser(page, true, delay), null);
 	assert.equal(requests.length, 2);
+});
+
+test("account lookup: tells a lost answer from a refusal and a login page", async (t) => {
+	const { delay, page } = instagram(t, [
+		"dropped",
+		"dropped",
+		"dropped",
+		{ body: "", status: 200 },
+		{ body: viewer, status: 200 },
+		{ status: 403 },
+		{ body: "a login form", status: 200 },
+		{ body: "", status: 200, url: `${ORIGIN}/accounts/login/?next=%2Faccounts%2Fweb_info%2F` },
+	]);
+	const look = async () => {
+		let signedOut = false;
+		const user = await fetchWebInfoUser(page, true, delay, () => {
+			signedOut = true;
+		});
+		return [user?.username, signedOut];
+	};
+	assert.deepEqual(await look(), [undefined, false], "no answer");
+	assert.deepEqual(await look(), [undefined, false], "a page without an account");
+	assert.deepEqual(await look(), ["made_up", false]);
+	assert.deepEqual(await look(), [undefined, true], "refused");
+	assert.deepEqual(await look(), [undefined, true], "a login form");
+	assert.deepEqual(await look(), [undefined, true], "sent on to the login page");
 });
 
 test("phone profile: a rate limit is waited out and only the last answer is judged", async (t) => {

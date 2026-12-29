@@ -30,6 +30,7 @@ export class IdentityTable {
 	readonly #key = Buffer.alloc(KEY_BYTES);
 	readonly #slotCount: number;
 	readonly #slots: Buffer;
+	readonly #measurementHashes: Buffer;
 	readonly #weights: readonly number[];
 	#size = 0;
 
@@ -38,6 +39,8 @@ export class IdentityTable {
 		this.#budget = budget;
 		this.#slotCount = 2 * budget;
 		this.#slots = Buffer.alloc(this.#slotCount * SLOT_BYTES);
+		// A fixed-size digest of the first retained measurement, not its raw value.
+		this.#measurementHashes = Buffer.alloc(this.#slotCount * KEY_BYTES);
 		this.#weights =
 			weights ?? Array.from({ length: KEY_WORDS }, () => randomInt(PRIME));
 	}
@@ -48,7 +51,7 @@ export class IdentityTable {
 	}
 
 	/** Remember `id` for the stream tagged `tag`; false, with nothing remembered, once the budget is spent. */
-	add(tag: number, id: string): boolean {
+	add(tag: number, id: string, measurementHash?: string): boolean {
 		const at = this.#probe(tag, id);
 		if (this.#slots[at] !== 0) {
 			return true;
@@ -58,8 +61,27 @@ export class IdentityTable {
 		}
 		this.#slots[at] = tag;
 		this.#key.copy(this.#slots, at + 1);
+		if (measurementHash)
+			this.#measurementHashes.write(
+				measurementHash,
+				(at / SLOT_BYTES) * KEY_BYTES,
+				KEY_BYTES,
+				"hex",
+			);
 		this.#size += 1;
 		return true;
+	}
+
+	/** Compare a duplicate with the measurement of the retained first row. */
+	differs(tag: number, id: string, measurementHash: string): boolean {
+		const at = this.#probe(tag, id);
+		const offset = (at / SLOT_BYTES) * KEY_BYTES;
+		return (
+			this.#slots[at] !== 0 &&
+			!this.#measurementHashes
+				.subarray(offset, offset + KEY_BYTES)
+				.equals(Buffer.from(measurementHash, "hex"))
+		);
 	}
 
 	/** The offset of the slot holding `id` for `tag`, or of the empty slot where it would go. */

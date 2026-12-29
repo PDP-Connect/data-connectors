@@ -478,12 +478,20 @@ test("Google Maps Data Portability checkpoints each job before a later group fai
 	}
 	const failedClient = new FailingSecondClient();
 	const env = { GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "synthetic-test-token" };
-	await assert.rejects(
-		collectGoogleMapsDataPortability(first.ctx, {
-			clientFactory: () => failedClient,
-			env,
-		}),
-		(error: unknown) => error === failure,
+	// The run ends well: a host drops every position of a run that fails, and
+	// with it the number of the export asked for above.
+	await collectGoogleMapsDataPortability(first.ctx, {
+		clientFactory: () => failedClient,
+		env,
+	});
+	assert.ok(
+		first.messages.some(
+			(message) =>
+				message.type === "PROGRESS" &&
+				message.message ===
+					"The Google Maps export for myactivity.maps could not be read or asked for; the next sync tries again",
+		),
+		"the person is told which group is missing",
 	);
 	const checkpoint = first.messages.find((message) => message.type === "STATE");
 	assert.ok(checkpoint);
@@ -509,10 +517,11 @@ test("Google Maps Data Portability checkpoints each job before a later group fai
 		undefined,
 	);
 	assert.equal(typeof cursor.google_maps_data_portability.fetched_at, "string");
-	assert.equal(
-		first.messages.some((message) => message.type === "DETAIL_COVERAGE"),
-		false,
+	const coverage = first.messages.find(
+		(message) => message.type === "DETAIL_COVERAGE",
 	);
+	assert.equal(coverage?.considered, 2);
+	assert.equal(coverage?.covered, 0);
 
 	const retry = makeContext({ streams, cursor: structuredClone(cursor) });
 	const resumedClient = new FakeGoogleDataPortabilityClient();

@@ -20,9 +20,12 @@
  * and writes no STATE. An item that cannot be read is counted and named in one
  * notice; it fails the stream only when no item could be read.
  *
- * A list may be longer than one run reads (MAX_PAGES). Such a run saves its
- * place. For posts, reactions and comments the next run reads what is new at
- * the top and then goes on from there. Friends and groups carry no date, so
+ * A list may be longer than one run reads (MAX_PAGES), and Facebook may stop
+ * answering partway through one. Such a run saves its place, at the first page
+ * it did not read, when that is further than the place it began with; a stop
+ * that got no further fails the stream and the old place stands. For posts,
+ * reactions and comments the next run reads what is new at the top and then
+ * goes on from there. Friends and groups carry no date, so
  * nothing shows what is new: the next run goes on at the cursor, and the one
  * after the end starts at the top again. `readPlacedList` holds every way a
  * list can end. It does not use `openPlace` (keep-the-place.ts), which keeps
@@ -475,6 +478,8 @@ interface WalkState {
 	head: OlderRun | null;
 	newest: NewestTime;
 	ownerId: string | null;
+	/** What stopped the walk partway, when it ended "stopped". */
+	stoppedError?: unknown;
 	seenCursors: Set<string>;
 	seenKeys: Set<string>;
 }
@@ -485,11 +490,14 @@ interface Walked {
 	/**
 	 * - "end": the source's end signal, or the grant is fully read;
 	 * - "limit": `maxPages` were read and the list goes on;
-	 * - "refused": Facebook did not go on from `plan.place`.
+	 * - "refused": Facebook did not go on from `plan.place`;
+	 * - "stopped": a page could not be read, after the pages before it were.
 	 */
-	end: "end" | "limit" | "refused";
-	/** At the limit: where the next run can go on. */
+	end: "end" | "limit" | "refused" | "stopped";
+	/** At the limit, or stopped: where the next run can go on. */
 	place: Place | null;
+	/** What stopped the walk, when it ended "stopped". */
+	error?: unknown;
 }
 
 /** The times of the items not met before, null for one without a readable time. */
@@ -720,7 +728,26 @@ async function walkQueryPages(
 ): Promise<Walked["end"]> {
 	const operation = await resolveOperation(services, plan.spec, plan.stream);
 	const match = samePagesMatcher(plan, first);
+	// A page Facebook could not answer stops the walk at that page; the place
+	// then stands before it, so nothing unread is passed over. A sign-out, a
+	// slow-down or a query Facebook no longer knows is not such a stop: those
+	// end the run, or need a newer connector, and must stay visible. Nor is a
+	// refused request: its cursor could be refused in every later sync as well.
+	const canStop = (error: unknown): boolean => {
+		const message = error instanceof Error ? error.message : "";
+		return [
+			ERROR_CLASSES.server,
+			ERROR_CLASSES.timeout,
+			ERROR_CLASSES.unparseable,
+			ERROR_CLASSES.incomplete,
+		].some((cls) => message.startsWith(cls));
+	};
+	const stopped = (error: unknown): "stopped" => {
+		state.stoppedError = error;
+		return "stopped";
+	};
 	let provedPlace = false;
+	let doubtedEnd = false;
 	for (let page = 0; page < plan.maxPages; page += 1) {
 		await pause(services, REQUEST_DELAY_MS);
 		const variables = buildVariables({
@@ -737,7 +764,13 @@ async function walkQueryPages(
 			template: operation.template,
 		});
 		const atPlace = state.continued && !provedPlace;
-		const reply = await requestPage(services, operation, variables);
+		let reply: PageReply;
+		try {
+			reply = await requestPage(services, operation, variables);
+		} catch (error) {
+			if (canStop(error)) return stopped(error);
+			throw error;
+		}
 		const restartedFromTop =
 			page === 0 && state.cursor === null && state.seenKeys.size > 0;
 		let answer: ReturnType<typeof readReply>;
@@ -756,10 +789,23 @@ async function walkQueryPages(
 				!saysTemporaryFault(reply.text)
 			)
 				return "refused";
+			if (canStop(error)) return stopped(error);
 			throw error;
 		}
 		provedPlace = state.continued;
 		const { connection, payload } = answer;
+		// A last page that only repeats items already read, after a page that said
+		// more follows, is believed when the same request says so a second time.
+		if (
+			added === 0 &&
+			connection.edges.length > 0 &&
+			state.cursor !== null &&
+			connection.pageInfo?.hasNextPage === false &&
+			!doubtedEnd
+		) {
+			doubtedEnd = true;
+			continue;
+		}
 		await takePage(
 			plan,
 			state,
@@ -767,7 +813,14 @@ async function walkQueryPages(
 			erroredOnPage(plan, payload, connection),
 		);
 		if (plan.stopAfterPage?.()) return "end";
-		const next = nextCursor(plan, state, connection, added, restartedFromTop);
+		let next: string;
+		try {
+			next = nextCursor(plan, state, connection, added, restartedFromTop);
+		} catch (error) {
+			// Past the first page, stop before this one: the place reached stands.
+			if (page > 0 && canStop(error)) return stopped(error);
+			throw error;
+		}
 		if (next === "end") return "end";
 		moveTo(plan, state, next);
 	}
@@ -776,8 +829,8 @@ async function walkQueryPages(
 
 /**
  * Walk one list to the source's end signal, until `stopAfterPage` says the
- * grant is fully read, or to the page limit. Throws when a page proves none
- * of these.
+ * grant is fully read, to the page limit, or until a page cannot be read.
+ * Throws when a page proves none of these.
  */
 export async function walkList(
 	services: FacebookServices,
@@ -815,12 +868,18 @@ export async function walkList(
 	const walked = (end: Walked["end"]): Walked => {
 		const newest = state.newest.value();
 		let place: Place | null = null;
-		if (end === "limit" && state.cursor !== null) {
+		if ((end === "limit" || end === "stopped") && state.cursor !== null) {
 			if (WITHOUT_DATES.has(plan.stream)) place = { next_cursor: state.cursor };
 			else if (newest !== null)
 				place = { next_cursor: state.cursor, newest_time: newest };
 		}
-		return { continued: state.continued, edges: state.edges, end, place };
+		return {
+			continued: state.continued,
+			edges: state.edges,
+			end,
+			place,
+			...(end === "stopped" ? { error: state.stoppedError } : {}),
+		};
 	};
 	if (preloaded && first) {
 		addKeys(plan.spec, state, first.edges);
@@ -1201,6 +1260,8 @@ type SavedPlace = { account: string } & (
 	| {
 			/** The next run starts at the top. When this was decided. */
 			restart: string;
+			/** How many items the walk from the top met before it stopped. */
+			edges?: number;
 	  }
 );
 
@@ -1216,8 +1277,13 @@ function savedPlace(
 ): SavedPlace | null {
 	const saved = asRecord(state);
 	if (saved?.account !== account) return null;
-	const { newest_time, next_cursor, restart, saved_at, unread } = saved;
-	if (typeof restart === "string") return { account, restart };
+	const { edges, newest_time, next_cursor, restart, saved_at, unread } = saved;
+	if (typeof restart === "string")
+		return {
+			account,
+			restart,
+			...(typeof edges === "number" ? { edges } : {}),
+		};
 	if (
 		!(
 			typeof next_cursor === "string" &&
@@ -1320,6 +1386,25 @@ async function readPlacedList(
 	reader.assertReadAny();
 
 	const atLimit = walked.end === "limit";
+	const stopped = walked.end === "stopped";
+	// A stop that got no further than the place it began with is a failure:
+	// saving the same place again would only hide it, and refresh its age.
+	// The host keeps the old place, with everything noted beside it.
+	const placeMoved =
+		walked.place !== null &&
+		(!from ||
+			walked.place.next_cursor !== from.next_cursor ||
+			walked.place.newest_time !== from.newest_time);
+	// So is a walk from the top that, after a restart, gets no further than the
+	// one before it: a page that is broken every time would otherwise take turns
+	// between a saved part and another start, and never be reported. The restart
+	// may be old: daily and weekly syncs are further apart than its wait.
+	const stuck =
+		saved !== null &&
+		"restart" in saved &&
+		walked.edges <= (saved.edges ?? -1);
+	if (stopped && !refused && (!placeMoved || stuck)) throw walked.error;
+	const deferred = atLimit || stopped;
 	const unread = reader.unread + (walked.continued ? (from?.unread ?? 0) : 0);
 	/** Saves this run's place, or none at the end of its list, beside the other one. */
 	const save = (place: SavedPlace | null): Promise<void> => {
@@ -1348,7 +1433,7 @@ async function readPlacedList(
 		read: sent.size,
 	} as const;
 
-	if (!atLimit && unread === 0) {
+	if (!deferred && unread === 0) {
 		// A host may take this as proof that what is missing here is gone. So it
 		// goes out only when this run alone read the list from the top to its end;
 		// a walk for chosen ids may end early.
@@ -1361,7 +1446,7 @@ async function readPlacedList(
 		await save(null);
 		return;
 	}
-	if (refused || (walked.continued && !atLimit)) {
+	if (refused || (walked.continued && !deferred)) {
 		// What is missing may be anywhere above, so the next run starts at the top.
 		await emit(
 			moreToCome({
@@ -1371,16 +1456,23 @@ async function readPlacedList(
 					"This sync could not read all of this Facebook list. The next one starts again at the top.",
 			}),
 		);
-		await save({ account, restart: emittedAt });
+		await save({
+			account,
+			restart: emittedAt,
+			...(stopped ? { edges: walked.edges } : {}),
+		});
 		return;
 	}
-	if (!atLimit) {
+	if (!deferred) {
 		// Without a STATE the host keeps the place it has.
 		await emit(unreadNotice(stream, unread));
 		return;
 	}
 	// Without the time of one item, a later run could not tell what is new.
-	if (!walked.place || (saved && restartedLately(saved, emittedAt))) {
+	if (
+		!walked.place ||
+		(atLimit && saved && restartedLately(saved, emittedAt))
+	) {
 		await emit(limitNotice(stream, unread));
 		return;
 	}
@@ -1388,8 +1480,9 @@ async function readPlacedList(
 		moreToCome({
 			...part,
 			reason: "facebook_list_deferred",
-			message:
-				"I saved part of this Facebook list. The next sync looks for more.",
+			message: stopped
+				? `Facebook stopped answering partway through this list. I saved the part I read; the next sync goes on from there.${unread > 0 ? ` ${countUnread(unread)}` : ""}`
+				: "I saved part of this Facebook list. The next sync looks for more.",
 		}),
 	);
 	// A place that did not move keeps its time. A new one would look like
@@ -1535,8 +1628,11 @@ async function collectPosts(run: StreamRun): Promise<void> {
 					saved?.resumeDates ? saved.dates : undefined,
 				);
 				// No item under the source's date filter is not proof of an empty
-				// window: the filter may have been read differently.
-				if (dated.walked.edges > 0) return dated;
+				// window: the filter may have been read differently. A dated walk
+				// Facebook stopped partway may be the filter too, so the plain
+				// walk below is the proof instead of a place under the filter.
+				if (dated.walked.edges > 0 && dated.walked.end !== "stopped")
+					return dated;
 			} catch (error) {
 				// A dated walk that failed at any page may be the date filter itself;
 				// the plain walk below is the proof instead. Posts it already

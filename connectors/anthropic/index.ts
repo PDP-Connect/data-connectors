@@ -504,6 +504,8 @@ interface AnthropicCursorState {
 	last_export_requested_at?: string;
 	/** Set from a 429 Retry-After: no `POST export_data` before this time. */
 	export_retry_not_before?: string;
+	/** The workspaces whose exports were requested, the latest one last. */
+	export_workspaces?: string[];
 	synced_at?: string;
 }
 
@@ -535,14 +537,78 @@ export function exportRequestMinIntervalMs(
 	return Number.isFinite(ms) && ms >= 0 ? ms : EXPORT_REQUEST_MIN_INTERVAL_MS;
 }
 
-function readConversationsCursor(
+function readStreamCursor(
 	state: Record<string, unknown>,
+	stream: string,
 ): AnthropicCursorState {
-	const cursor = state[CONVERSATIONS_STREAM];
+	const cursor = state[stream];
 	if (typeof cursor !== "object" || cursor === null || Array.isArray(cursor)) {
 		return {};
 	}
 	return cursor as AnthropicCursorState;
+}
+
+/** One export serves every stream, but hosts take a position only for a
+ * requested one. So the request is saved with the first requested stream here,
+ * and is read back from wherever the latest one stands. */
+const EXPORT_CURSOR_STREAMS = [
+	CONVERSATIONS_STREAM,
+	MESSAGES_STREAM,
+	PROJECTS_STREAM,
+	PROJECT_DOCUMENTS_STREAM,
+	ACCOUNT_PROFILE_STREAM,
+];
+
+function readExportCursor(
+	state: Record<string, unknown>,
+	saveStream: string,
+): AnthropicCursorState {
+	const time = (value: string | undefined) => Date.parse(value ?? "") || 0;
+	// Oldest first; the sort is stable, so `conversations` wins an equal time.
+	const cursors = EXPORT_CURSOR_STREAMS.map((stream) =>
+		readStreamCursor(state, stream),
+	)
+		.reverse()
+		.map((cursor) => ({
+			cursor,
+			requestedAt: Math.max(
+				time(cursor.last_export_requested_at),
+				time(readExportReference(cursor.pending_export)?.requested_at),
+			),
+		}))
+		.sort((a, b) => a.requestedAt - b.requestedAt)
+		.map(({ cursor }) => cursor);
+	const { synced_at: _syncedAt, ...latest } = cursors.at(-1) ?? {};
+	const retryNotBefore = cursors
+		.map((cursor) => cursor.export_retry_not_before)
+		.sort((a, b) => time(a) - time(b))
+		.at(-1);
+	const workspaces = cursors.reduce<string[]>(
+		(seen, cursor) =>
+			[
+				...(Array.isArray(cursor.export_workspaces)
+					? cursor.export_workspaces
+					: []),
+				readExportReference(cursor.consumed_export)?.organization_id,
+				readExportReference(cursor.pending_export)?.organization_id,
+			].reduce(withLatestWorkspace, seen),
+		[],
+	);
+	const syncedAt = readStreamCursor(state, saveStream).synced_at;
+	return {
+		...latest,
+		...(retryNotBefore === undefined
+			? {}
+			: { export_retry_not_before: retryNotBefore }),
+		...(workspaces.length === 0 ? {} : { export_workspaces: workspaces }),
+		...(syncedAt === undefined ? {} : { synced_at: syncedAt }),
+	};
+}
+
+function withLatestWorkspace(seen: string[], id: unknown): string[] {
+	return typeof id === "string" && id
+		? [...seen.filter((other) => other !== id), id]
+		: seen;
 }
 
 function cursorWithoutExportRefs(
@@ -552,21 +618,6 @@ function cursorWithoutExportRefs(
 	delete copy.pending_export;
 	delete copy.consumed_export;
 	return copy;
-}
-
-function readPendingExport(
-	state: Record<string, unknown>,
-): PendingExportState | null {
-	// STATE is checkpoint-stream-keyed; conversations is the checkpoint
-	// stream for this connector's export-level resumability (there is one
-	// export job covering both scopes, so one pending-export reference is
-	// enough — see collect() below for why it's stored under
-	// `conversations`).
-	const cursor = state[CONVERSATIONS_STREAM];
-	if (typeof cursor !== "object" || cursor === null || Array.isArray(cursor)) {
-		return null;
-	}
-	return readExportReference((cursor as AnthropicCursorState).pending_export);
 }
 
 function readExportReference(
@@ -686,10 +737,17 @@ async function fetchProjectCount(
  * chat/export surface only exists on the chat-capable one. */
 function selectChatOrganization(
 	orgs: ClaudeOrganization[],
+	/** Exported before, the latest one last. The service's order can change, so
+	 * the latest one still in the list goes first. */
+	exportedBefore: readonly string[] = [],
 ): ClaudeOrganization | null {
 	if (orgs.length === 0) {
 		return null;
 	}
+	const usable = new Set(usablePlanOrganizations(orgs).map((org) => org.uuid));
+	const before = exportedBefore.findLast((id) => usable.has(id));
+	const read = before && orgs.find((org) => org?.uuid === before);
+	if (read) return read;
 	return (
 		orgs.find((o) => o.capabilities?.includes("chat")) ??
 		orgs.find((o) => o.capabilities?.includes("claude_pro")) ??
@@ -1417,6 +1475,27 @@ function manifestPartFeedsStream(category: string, stream: string): boolean {
 }
 
 /**
+ * A content category is the source of its own two streams. Records of the other
+ * group can turn up in it, but a run that left its own two out does not need it.
+ */
+function manifestPartIsNeeded(
+	category: string,
+	requested: Map<string, unknown>,
+): boolean {
+	if (category === "conversations") {
+		return (
+			requested.has(CONVERSATIONS_STREAM) || requested.has(MESSAGES_STREAM)
+		);
+	}
+	if (category === "projects") {
+		return (
+			requested.has(PROJECTS_STREAM) || requested.has(PROJECT_DOCUMENTS_STREAM)
+		);
+	}
+	return true;
+}
+
+/**
  * Download and read one manifest part. Each `export_url` is one-shot
  * (navigating to an already-used or expired one is expected to 403 or
  * simply not fire a `download` event) — that is a normal, anticipated
@@ -1651,16 +1730,19 @@ export async function collectAnthropic({
 	}
 
 	// For a skip without a continuation DataConnect drops the position of its
-	// stream. The position of a skipped `conversations` holds the export request
+	// stream. The position of a skipped `exportStream` holds the export request
 	// only, never `synced_at`, so keeping it passes over no data. Without it
 	// every run would request another export, and each request emails the owner.
 	// A refused sign-in needs the owner, so that skip stays a plain one.
 	let exportRequestSaved = false;
+	const exportStream =
+		EXPORT_CURSOR_STREAMS.find((stream) => requested.has(stream)) ??
+		CONVERSATIONS_STREAM;
 	const emit = (message: EmittedMessage): Promise<void> =>
 		hostEmit(
 			exportRequestSaved &&
 				message.type === "SKIP_RESULT" &&
-				message.stream === CONVERSATIONS_STREAM &&
+				message.stream === exportStream &&
 				typeof message.recovery_hint === "object" &&
 				message.recovery_hint.action !== "refresh_credentials"
 				? {
@@ -1710,6 +1792,26 @@ export async function collectAnthropic({
 		requested.has(ACCOUNT_PROFILE_STREAM) ? fetchAccountId(page) : null,
 	]);
 	const organizations = organizationsRead.organizations ?? [];
+	// The saved export request. The run updates it when it drops a spent export
+	// reference or reads an export, so later STATE builds on it.
+	let priorCursor = readExportCursor(state, exportStream);
+	/** The other workspaces with chats: those in the list now, and those whose
+	 * chats an earlier sync brought. One export holds none of them. */
+	const otherWorkspaces = (organizationId: string) => {
+		const listed = usablePlanOrganizations(organizations)
+			.map((org) => org.uuid)
+			.filter((id) => id !== organizationId);
+		const readBefore = (priorCursor.export_workspaces ?? []).filter(
+			(id) => id !== organizationId,
+		);
+		return {
+			listed: listed.length,
+			any:
+				organizationsRead.organizations === null ||
+				!hasReadablePlanOrganizationInventory(organizations) ||
+				listed.length + readBefore.length > 0,
+		};
+	};
 	const matchesExportRoster = (userFiles: readonly unknown[]): boolean => {
 		if (accountId === null || userFiles.length !== 1) return false;
 		const roster = userFiles[0];
@@ -1777,7 +1879,10 @@ export async function collectAnthropic({
 	// The plan needs no export. A run that asks for nothing else must not request
 	// one: each request emails the account owner.
 	if (![...requested.keys()].some((stream) => stream !== ACCOUNT_PLAN_STREAM)) {
-		const planOrganization = selectChatOrganization(organizations);
+		const planOrganization = selectChatOrganization(
+			organizations,
+			priorCursor.export_workspaces,
+		);
 		if (isSessionRefused(organizationsRead)) {
 			await skipSignedOut();
 		} else if (organizationsRead.organizations === null) {
@@ -2220,9 +2325,6 @@ export async function collectAnthropic({
 		omittedFields.project_documents = 0;
 	};
 
-	// The conversations cursor from STATE. The run updates it when it drops a
-	// spent export reference or reads an export, so later STATE builds on it.
-	let priorCursor = readConversationsCursor(state);
 	const persistExportRequest = async ({
 		synced_at: _syncedAt,
 		...bookkeeping
@@ -2230,7 +2332,7 @@ export async function collectAnthropic({
 		// Request bookkeeping cannot change the collection watermark.
 		const update = {
 			type: "STATE" as const,
-			stream: CONVERSATIONS_STREAM,
+			stream: exportStream,
 			cursor: {
 				...bookkeeping,
 				...(priorCursor.synced_at === undefined
@@ -2239,11 +2341,8 @@ export async function collectAnthropic({
 			},
 			export_request_only: true,
 		};
-		// Both hosts reject STATE outside the selected streams.
-		if (wantsConversations) {
-			await emit(update);
-			exportRequestSaved = true;
-		}
+		await emit(update);
+		exportRequestSaved = true;
 		priorCursor = update.cursor;
 	};
 
@@ -2340,9 +2439,7 @@ export async function collectAnthropic({
 				const source = parsed.conversationSources[index];
 				if (!source || source.record_key !== record.id)
 					throw new Error("Anthropic conversation source alignment failed");
-				if (
-					isRecordSelected?.(CONVERSATIONS_STREAM, record)
-				)
+				if (isRecordSelected?.(CONVERSATIONS_STREAM, record))
 					selectedConversations.push({ record, source });
 			}
 		}
@@ -2434,6 +2531,7 @@ export async function collectAnthropic({
 				hasReadableProfileMetadata(profile.metadataStatus) &&
 				!manifestIncompleteStreams.includes(ACCOUNT_PROFILE_STREAM)
 			) {
+				skipped.add(ACCOUNT_PROFILE_STREAM);
 				await emit(unverifiedProfileSkip(profileDelivered));
 			}
 		}
@@ -2607,7 +2705,16 @@ export async function collectAnthropic({
 				});
 			}
 		}
+		// An export holds one workspace, so it proves nothing about the others.
+		const others = otherWorkspaces(organizationId);
+		if (others.listed > 0) {
+			await progress(
+				`Your Claude account has ${others.listed + 1} workspaces with chats. This sync copies one of them. ${others.listed === 1 ? "The other one is" : `The other ${others.listed} are`} not copied.`,
+				{ stream: exportStream, count: others.listed },
+			);
+		}
 		if (
+			!others.any &&
 			unrestrictedMessages() &&
 			conversationsBoundary &&
 			completeMessages &&
@@ -2629,6 +2736,7 @@ export async function collectAnthropic({
 		// runtime actually accepted; it is emitted once, after the stream's
 		// last record.
 		const conversationsProven =
+			!others.any &&
 			wantsConversations &&
 			unrestrictedStream(CONVERSATIONS_STREAM) &&
 			!ambiguousClassification &&
@@ -2636,17 +2744,27 @@ export async function collectAnthropic({
 			conversationsExact &&
 			!skipped.has(CONVERSATIONS_STREAM) &&
 			sameIds(rawCoverageConversationIds, deliveredConversationIds);
-		const projectsProven =
-			wantsProjects &&
-			unrestrictedStream(PROJECTS_STREAM) &&
+		// The export's project list is whole. Documents need that much of it
+		// even when `projects` is left out: then only the sending is missing, so
+		// each record must still pass the check that sending would make.
+		const projectListWhole =
+			!others.any &&
 			!ambiguousClassification &&
 			projectsExact &&
-			!skipped.has(PROJECTS_STREAM) &&
 			(rawProjectIds.size > 0 || projectsExplicitEmpty) &&
+			(wantsProjects ||
+				parsed.projects.every(
+					(project) => validateRecord(PROJECTS_STREAM, project).ok,
+				));
+		const projectsProven =
+			projectListWhole &&
+			wantsProjects &&
+			unrestrictedStream(PROJECTS_STREAM) &&
+			!skipped.has(PROJECTS_STREAM) &&
 			sameIds(rawProjectIds, deliveredProjectIds);
 		const documentsProven =
 			wantsDocuments &&
-			projectsProven &&
+			(wantsProjects ? projectsProven : projectListWhole) &&
 			unrestrictedStream(PROJECT_DOCUMENTS_STREAM) &&
 			documentsExact &&
 			!skipped.has(PROJECT_DOCUMENTS_STREAM) &&
@@ -2673,38 +2791,25 @@ export async function collectAnthropic({
 			);
 		}
 		const syncedAt = nowIso();
-		if (wantsConversations && !skipped.has(CONVERSATIONS_STREAM)) {
-			await emit({
-				type: "STATE",
-				stream: CONVERSATIONS_STREAM,
-				cursor: {
-					...cursorWithoutExportRefs(priorCursor),
-					...exportBookkeeping,
-					synced_at: syncedAt,
-				},
-			});
-		}
-		if (wantsMessages && !skipped.has(MESSAGES_STREAM)) {
-			await emit({
-				type: "STATE",
-				stream: MESSAGES_STREAM,
-				cursor: { synced_at: syncedAt },
-			});
-		}
-		if (wantsProjects && !skipped.has(PROJECTS_STREAM)) {
-			await emit({
-				type: "STATE",
-				stream: PROJECTS_STREAM,
-				cursor: { synced_at: syncedAt },
-			});
-		}
 		// Documents are collected with their projects, so they are checkpointed
 		// with them. An account with no projects then reports both as complete.
-		if (wantsDocuments && !skipped.has(PROJECT_DOCUMENTS_STREAM)) {
+		for (const stream of EXPORT_CURSOR_STREAMS) {
+			if (!requested.has(stream) || skipped.has(stream)) continue;
+			// The profile has no position of its own.
+			if (stream === ACCOUNT_PROFILE_STREAM && stream !== exportStream)
+				continue;
 			await emit({
 				type: "STATE",
-				stream: PROJECT_DOCUMENTS_STREAM,
-				cursor: { synced_at: syncedAt },
+				stream,
+				cursor: {
+					...(stream === exportStream
+						? {
+								...cursorWithoutExportRefs(priorCursor),
+								...exportBookkeeping,
+							}
+						: {}),
+					synced_at: syncedAt,
+				},
 			});
 		}
 	}
@@ -2851,12 +2956,12 @@ export async function collectAnthropic({
 				return;
 			}
 			const header = Object.fromEntries(scan.fields);
+			const chatMessagesIsArray = scan.chatMessages === "array";
 			const conversation = parseConversationHeader(
 				header,
-				scan.messageCount,
+				chatMessagesIsArray ? scan.messageCount : null,
 				scan.overCap,
 			);
-			const chatMessagesIsArray = scan.chatMessages === "array";
 			accountConversationIdentity(
 				chatMessagesIsArray
 					? parseConversationHeader(header, 0, scan.overCap)
@@ -2981,7 +3086,7 @@ export async function collectAnthropic({
 	// 24 h request interval does not apply then, unless a later request may have
 	// started: without a fresh export the run has nothing to import. Claude's
 	// own 429 back-off still applies.
-	const pending = readPendingExport(state);
+	const pending = readExportReference(priorCursor.pending_export);
 	let resumedLinkDead = false;
 
 	if (isSessionRefused(organizationsRead)) {
@@ -3057,7 +3162,10 @@ export async function collectAnthropic({
 		await skipWithoutOrganizations();
 		return;
 	}
-	const org = selectChatOrganization(organizations);
+	const org = selectChatOrganization(
+		organizations,
+		priorCursor.export_workspaces,
+	);
 	if (!org) {
 		await skipEveryStream((stream) => ({
 			type: "SKIP_RESULT",
@@ -3070,6 +3178,10 @@ export async function collectAnthropic({
 		return;
 	}
 	const organizationId = org.uuid;
+	priorCursor.export_workspaces = withLatestWorkspace(
+		priorCursor.export_workspaces ?? [],
+		organizationId,
+	);
 
 	await progress("Requesting Claude data export...", {
 		stream: CONVERSATIONS_STREAM,
@@ -3464,9 +3576,7 @@ export async function collectAnthropic({
 				emit,
 				requested,
 				"Claude's export was not ready within this run's poll budget. " +
-					(!pendingExportWasCreatedThisRun || wantsConversations
-						? "The next sync will check the same export again."
-						: "A later sync can try again."),
+					"The next sync will check the same export again.",
 			);
 			return "done";
 		}
@@ -3642,10 +3752,29 @@ export async function collectAnthropic({
 			await politeDelay(500);
 		}
 
-		const failed = results.filter((r) => r.outcome === "download_failed");
+		const failed = results.filter(
+			(r) =>
+				r.outcome === "download_failed" &&
+				manifestPartIsNeeded(r.category, requested),
+		);
 		const contentPartFailed = failed.some(({ category }) =>
 			isManifestContentCategory(category),
 		);
+		// Also a part nobody needs can hold records of the kept kinds, so with it
+		// unread no list is whole. A host may replace its stored list with a
+		// list that is called whole.
+		if (
+			results.some(
+				(r) =>
+					r.outcome === "download_failed" &&
+					isManifestContentCategory(r.category),
+			)
+		) {
+			conversationsExact = false;
+			completeMessages = false;
+			projectsExact = false;
+			documentsExact = false;
+		}
 
 		// Only accept present, contiguous category-local parts starting at 0.
 		// The real part-numbering contract is not captured in our fixtures;

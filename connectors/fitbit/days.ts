@@ -212,7 +212,8 @@ function lastPlausibleDay(exportedAt: string | null): string | null {
 	return exportedAt === null ? null : shiftDay(exportedAt.slice(0, 10), 1);
 }
 
-function covers(taint: DayTaint | undefined, day: string): boolean {
+/** Whether `taint` covers `day`: a day it placed a row on, or inside a span. */
+export function taintCovers(taint: DayTaint | undefined, day: string): boolean {
 	if (taint === undefined) {
 		return false;
 	}
@@ -332,7 +333,7 @@ export class DayBook {
 				continue;
 			}
 			const out = perField((field) =>
-				covers(taint.get(field), date)
+				taintCovers(taint.get(field), date)
 					? tainted(field, read[field])
 					: read[field],
 			);

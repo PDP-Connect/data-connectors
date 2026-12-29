@@ -10,6 +10,7 @@ import {
 	type DetailGapStartEntry,
 	type RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { assertLeftOut } from "../_conformance/host-model/left-out.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { collectCharacterAi, type NeoRequest, type NeoResponse } from "./index.ts";
@@ -264,3 +265,21 @@ for (const host of HOSTS) {
 		await journey(host, [{ fault: "stop" }, { mutate: 1 }, {}, {}]);
 	});
 }
+
+test("each kind of data left out, and turned on again", () =>
+	assertLeftOut(() => {
+		const source = new FictionalSource();
+		return {
+			manifest: MANIFEST, validateRecord, timeRangeFieldFor: consentTimeFieldResolver("character_ai"),
+			streams: ["chats", "messages"],
+			rows: () => ({
+				chats: source.chats.map((chat) => chat.chat_id),
+				messages: [...source.turns.values()].flatMap((turns) => turns.map((turn) => turn.turn_key.turn_id)),
+			}),
+			changes: { 2: () => source.mutate(1) },
+			collect: (ctx) => collectCharacterAi({ ...ctx, page: source.page({}, () => undefined) } as unknown as BrowserCollectContext),
+		};
+	}, {
+		// The connector says it: messages need their chats.
+		skip: (leftOut) => leftOut.includes("chats"),
+	}));

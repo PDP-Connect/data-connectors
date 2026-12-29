@@ -255,7 +255,7 @@ for (const [name, files, missing] of [
 		{
 			"tweets.js": [tweet("1")],
 			"manifest.js": fileList({
-				noteTweet: { "note-tweet.js": "3" },
+				noteTweet: { "note-tweet.js": "1" },
 				tweets: { "tweets.js": "1" },
 			}),
 		},
@@ -346,6 +346,20 @@ test("group chats and message part files are read as direct messages", async (t)
 	});
 	const again = await sync(runDirectMessagesStream, dir, first.state);
 	assert.deepEqual(again.ids, []);
+});
+
+test("a damaged middle DM file is reported, later files are read, and no position is saved", async (t) => {
+	const dir = await writeArchive(t, {
+		"direct-messages.js": [chat("11-12", [message("1")])],
+		"direct-messages-part1.js": "window.YTD.direct_messages.part1 = [ {",
+		"direct-messages-part2.js": [chat("11-13", [message("3")])],
+		"direct-messages-group.js": [chat("700", [message("4")])],
+	});
+	const prior: StreamState = { seen_ids: ["1"] };
+	const result = await sync(runDirectMessagesStream, dir, prior);
+	assert.deepEqual(result.ids, ["3", "4"]);
+	assert.deepEqual(result.skips, ["archive_malformed"]);
+	assert.equal(result.state, undefined);
 });
 
 test("an archive with group chats only is not reported as missing", async (t) => {

@@ -165,6 +165,33 @@ function requireSteamResponse(value: unknown): Record<string, unknown> {
 	return requireSteamObject(envelope.response, "response");
 }
 
+type ListFailure =
+	| "steam_forbidden_auth_or_visibility"
+	| "steam_response_malformed"
+	| "steam_optional_resource_unavailable";
+
+// An explicit map, so that the check of reason codes can see every one.
+const LIST_SKIP_REASON: Record<ListFailure, string> = {
+	steam_forbidden_auth_or_visibility: "steam_forbidden_auth_or_visibility",
+	steam_response_malformed: "steam_response_malformed",
+	steam_optional_resource_unavailable: "steam_optional_resource_unavailable",
+};
+
+/** What a person is told about a list Steam refuses. It stays until they act. */
+const REFUSED_NOTICE = {
+	message:
+		"Steam refused this request, so check the API key and that your game details are public.",
+	recovery_hint: { action: "manual_action_required", retryable: false },
+} as const;
+
+/**
+ * Steam answers with neither a list nor a count when game details are private.
+ * Only the person can change that, so it is a refusal, not a damaged answer.
+ */
+function isPrivateAnswer(games: unknown, count: unknown): boolean {
+	return games === undefined && count === undefined;
+}
+
 /**
  * Bind a Steam-declared inventory total to the coverage denominator.
  *
@@ -671,10 +698,14 @@ async function collectOwnedGames(
 		{ stream: "owned_games" },
 	);
 	const response = requireSteamResponse(gamesRes);
+	if (isPrivateAnswer(response.games, response.game_count)) {
+		throw new Error(
+			"steam_forbidden_auth_or_visibility: Steam sent no games list and no count",
+		);
+	}
 	// An account that owns nothing gets `{"response":{"game_count":0}}` with no
 	// `games` key (observed 2026-12-01 on a fresh canary account). That is a
-	// well-formed empty inventory. An absent list with any other count, or with
-	// no count at all (Steam's answer when game details are private), is still
+	// well-formed empty inventory. An absent list with any other count is
 	// malformed and throws.
 	const games =
 		response.games === undefined && response.game_count === 0
@@ -747,6 +778,15 @@ async function collectRecentlyPlayed(
 		{ stream: "recently_played_games" },
 	);
 	const response = requireSteamResponse(recentRes);
+	if (isPrivateAnswer(response.games, response.total_count)) {
+		await deps.emit({
+			type: "SKIP_RESULT",
+			stream: "recently_played_games",
+			reason: "steam_forbidden_auth_or_visibility",
+			...REFUSED_NOTICE,
+		});
+		return;
+	}
 	// A missing games list proves an empty window only when Steam reported zero.
 	if (response.games === undefined && response.total_count !== 0) {
 		await deps.emit({
@@ -1089,20 +1129,50 @@ export async function steamCollect({
 
 	await progress("Fetching Steam profile", { stream: "profile" });
 
-	if (requested.has("profile")) {
-		await collectProfile(deps, apiKey, steamid, newState);
+	// One list that fails does not cost the lists after it. A refused key fails
+	// them all, an answer about another person must not be mixed with more, and
+	// a run that read nothing fails with its first error.
+	let read = 0;
+	let failure: unknown;
+	const failed: Array<[stream: string, cause: ListFailure]> = [];
+	for (const [stream, collectStream] of [
+		["profile", collectProfile],
+		["owned_games", collectOwnedGames],
+		["recently_played_games", collectRecentlyPlayed],
+		["friends", collectFriends],
+		["steam_level", collectSteamLevel],
+	] as const) {
+		if (!requested.has(stream)) continue;
+		try {
+			await collectStream(deps, apiKey, steamid, newState);
+			read += 1;
+		} catch (error) {
+			if (/steam_auth_failed|steam_profile_identity_not_found/.test(String(error)))
+				throw error;
+			failure ??= error;
+			failed.push([
+				stream,
+				(/steam_forbidden_auth_or_visibility|steam_response_malformed/.exec(
+					String(error),
+				)?.[0] as ListFailure | undefined) ?? "steam_optional_resource_unavailable",
+			]);
+		}
 	}
-	if (requested.has("owned_games")) {
-		await collectOwnedGames(deps, apiKey, steamid, newState);
-	}
-	if (requested.has("recently_played_games")) {
-		await collectRecentlyPlayed(deps, apiKey, steamid, newState);
-	}
-	if (requested.has("friends")) {
-		await collectFriends(deps, apiKey, steamid, newState);
-	}
-	if (requested.has("steam_level")) {
-		await collectSteamLevel(deps, apiKey, steamid, newState);
+	if (read === 0 && failed.length > 0) throw failure;
+	for (const [stream, cause] of failed) {
+		// A refusal stays until the person changes something.
+		const refused = cause === "steam_forbidden_auth_or_visibility";
+		await emit({
+			type: "SKIP_RESULT",
+			stream,
+			reason: LIST_SKIP_REASON[cause],
+			...(refused
+				? REFUSED_NOTICE
+				: {
+						message: "Steam did not give this data, so it was not read. The next sync tries again.",
+						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					}),
+		});
 	}
 }
 

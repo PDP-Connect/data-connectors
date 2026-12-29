@@ -313,6 +313,101 @@ test("ChatGPT initial auth probe emits bounded diagnostic before credential logi
 	});
 });
 
+const SESSION_ANSWERS: ReadonlyArray<
+	[name: string, answers: Array<() => Response>, expected: RegExp]
+> = [
+	["no answer at all", [() => assert.fail("offline")], /^chatgpt_unreachable/u],
+	[
+		"only server errors",
+		[() => new Response("", { status: 503 })],
+		/^chatgpt_unreachable/u,
+	],
+	[
+		"only too many requests",
+		[() => new Response("", { status: 429 })],
+		/^chatgpt_unreachable/u,
+	],
+	[
+		"an answer that is cut off",
+		[
+			() =>
+				new Response(
+					new ReadableStream({
+						start: (stream) => stream.error(new Error("cut off")),
+					}),
+				),
+		],
+		/^chatgpt_unreachable/u,
+	],
+	[
+		"a challenge page with a server error's status",
+		[
+			() =>
+				new Response("<html></html>", {
+					headers: { "cf-mitigated": "challenge" },
+					status: 503,
+				}),
+		],
+		/^chatgpt_session_required/u,
+	],
+	[
+		"no user in the session",
+		[() => Response.json({})],
+		/^chatgpt_session_required/u,
+	],
+	[
+		"a page instead of JSON",
+		[() => new Response("<html></html>")],
+		/^chatgpt_session_required/u,
+	],
+	[
+		"a refusal",
+		[() => new Response("<html></html>", { status: 403 })],
+		/^chatgpt_session_required/u,
+	],
+	[
+		"no user, and then no answer",
+		[() => Response.json({}), () => assert.fail("offline")],
+		/^chatgpt_session_required/u,
+	],
+];
+for (const [name, answers, expected] of SESSION_ANSWERS) {
+	test(`ChatGPT asks for a new sign-in only when it said so: ${name}`, async (t) => {
+		setChatGptAuthDiagnosticSink(() => undefined);
+		let asked = 0;
+		t.mock.method(globalThis, "fetch", async () =>
+			(answers[Math.min(asked++, answers.length - 1)] as () => Response)(),
+		);
+		const said: string[] = [];
+		const page = {
+			evaluate: (fn: () => unknown) =>
+				String(fn).includes("/api/auth/session")
+					? fn()
+					: Promise.resolve(false),
+			goto: () => Promise.reject(new Error("net::ERR_CONNECTION_REFUSED")),
+			url: () => "chrome-error://chromewebdata/",
+			waitForTimeout: async () => undefined,
+		};
+		await assert.rejects(
+			ensureChatGptSession({
+				allowInteractiveAuthRepair: false,
+				context: {} as never,
+				page: page as never,
+				progress: async (message) => {
+					said.push(message);
+				},
+				sendInteraction: () => assert.fail("nobody is asked"),
+			}),
+			{ message: expected },
+		);
+		assert.deepEqual(said, [
+			String(expected).includes("unreachable")
+				? "ChatGPT could not be reached"
+				: "ChatGPT needs you to sign in again",
+		]);
+	});
+}
+
 test("ChatGPT initial auth probe preserves existing API-session decision", async () => {
 	const progressMessages: string[] = [];
 	let loginOpened = false;

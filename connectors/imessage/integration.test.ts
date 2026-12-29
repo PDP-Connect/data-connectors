@@ -195,6 +195,7 @@ function runImessage(
 	env: Record<string, string> = {},
 	state: Record<string, unknown> = {},
 	since?: string,
+	collectionMode?: "incremental" | "full_refresh",
 ) {
 	return runConnectorProtocolSubprocess({
 		cwd: PACKAGE_ROOT,
@@ -207,6 +208,7 @@ function runImessage(
 			...env,
 		},
 		start: {
+			...(collectionMode ? { collection_mode: collectionMode } : {}),
 			scope: {
 				streams: streams.map((name) => ({
 					name,
@@ -372,6 +374,9 @@ test("iMessage cursor carries forward: a second run with prior STATE only emits 
 			undated: 0,
 			undated_signature: createHash("sha256").update("").digest("hex"),
 			read_since: null,
+			known_row_count: "2",
+			last_read_nanos: "0",
+			read_boundary_signature: createHash("sha256").update("").digest("hex"),
 		});
 
 		const second = await runImessage(
@@ -467,6 +472,9 @@ test("after an earlier or removed start date, iMessage reads the older messages 
 				undated: 1,
 				undated_signature: createHash("sha256").update("3\n").digest("hex"),
 				read_since: null,
+				known_row_count: "3",
+				last_read_nanos: "0",
+				read_boundary_signature: createHash("sha256").update("").digest("hex"),
 			},
 		});
 		const after = await sync(undated, upgraded.state);
@@ -1806,7 +1814,7 @@ test("imessage.json declares incremental:false for attachments and participants,
 	assert.equal(
 		attachments.incremental,
 		false,
-		"attachments emits a full resnapshot every run (no cursor gates the query) — incremental:true would misrepresent that to callers",
+		"attachments reads every row again on every run (no cursor gates the query) — incremental:true would misrepresent that to callers",
 	);
 
 	const messages = byName.get("messages");
@@ -1955,6 +1963,9 @@ test("iMessage reads tied and adjacent nanoseconds then a newer seconds-format d
 			undated: 1,
 			undated_signature: createHash("sha256").update("4\n").digest("hex"),
 			read_since: null,
+			known_row_count: "4",
+			last_read_nanos: "0",
+			read_boundary_signature: createHash("sha256").update("").digest("hex"),
 		});
 	} finally {
 		await rm(dir, { force: true, recursive: true });
@@ -2019,6 +2030,7 @@ function message(
 async function syncMessages(
 	messages: FixtureMessage[],
 	position?: Record<string, unknown>,
+	collectionMode?: "incremental" | "full_refresh",
 ) {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-sync-"));
 	try {
@@ -2033,6 +2045,8 @@ async function syncMessages(
 			["messages"],
 			{},
 			position ? { messages: position } : {},
+			undefined,
+			collectionMode,
 		);
 		assertUserFacingProgress(run.messages);
 		// The local collector stops a run that sends one of these.
@@ -2116,6 +2130,18 @@ for (const [name, odd] of [
 	});
 }
 
+test("full refresh replays older messages from a saved position", async () => {
+	const messages = [message(1, "old", 40), message(2, "newest", 0)];
+	const first = await syncMessages(messages);
+	assert.deepEqual(first.texts, { old: "old", newest: "newest" });
+	const ordinary = await syncMessages(messages, first.position);
+	assert.deepEqual(ordinary.texts, { newest: "newest" });
+	const refreshed = await syncMessages(messages, first.position, "full_refresh");
+	assert.deepEqual(refreshed.texts, first.texts);
+	assert.deepEqual(refreshed.position, first.position);
+	assert.deepEqual((await syncMessages(messages, refreshed.position)).texts, ordinary.texts);
+});
+
 test("messages that arrive late or change later are collected; old known ones are not read again", async () => {
 	const before = [
 		message(1, "old", 40),
@@ -2130,6 +2156,9 @@ test("messages that arrive late or change later are collected; old known ones ar
 		undated: 0,
 		undated_signature: createHash("sha256").update("").digest("hex"),
 		read_since: null,
+		known_row_count: "3",
+		last_read_nanos: "0",
+		read_boundary_signature: createHash("sha256").update("").digest("hex"),
 	});
 	const second = await syncMessages(
 		[
@@ -2152,6 +2181,9 @@ test("messages that arrive late or change later are collected; old known ones ar
 		undated: 0,
 		undated_signature: createHash("sha256").update("").digest("hex"),
 		read_since: null,
+		known_row_count: "4",
+		last_read_nanos: "0",
+		read_boundary_signature: createHash("sha256").update("").digest("hex"),
 	});
 });
 

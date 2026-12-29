@@ -9,7 +9,7 @@
 	},
 	"connector_key": "fitbit",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/fitbit",
-	"version": "0.1.21",
+	"version": "0.1.22",
 	"display_name": "Fitbit",
 	"brand": {
 		"icon": "icon.svg",
@@ -142,7 +142,7 @@
 				"fields": true,
 				"resources": true
 			},
-			"incremental": false,
+			"incremental": true,
 			"query": {
 				"range_filters": {
 					"start_time": ["gte", "gt", "lte", "lt"],
@@ -161,7 +161,7 @@
 		{
 			"name": "daily_summaries",
 			"required": false,
-			"description": "One record per local day with activity data, read from the steps, distance, active minutes and resting heart rate files in the owner's Google Takeout export. Days that carry only zeros, such as the days Fitbit pads its files with after the export date, are not records.",
+			"description": "One record per local day with activity data, read from the steps, distance, active minutes and resting heart rate files in the owner's Google Takeout export. Days that carry only zeros, such as the days Fitbit pads its files with after the export date, are not records. When an export lacks a daily reading an earlier import delivered, that day is withheld rather than replacing its reading with a blank. If seven or more days of one kind are missing, the run reports the import partial, naming the affected months and kind. An export older than the newest export with a saved import position is refused, so it cannot turn those corrected records back. What you delete in Fitbit stays here.",
 			"display": {
 				"label": "Your Fitbit daily activity",
 				"detail": "For each day: steps, distance, lightly, moderately and very active minutes, and resting heart rate. Steps and distance are added up by day in the time zone set in your Fitbit profile when you exported, so on days you spent in another time zone they can differ from the totals the Fitbit app showed. No calories, floors or heart rate through the day, and no location."
@@ -235,7 +235,7 @@
 				"fields": true,
 				"resources": true
 			},
-			"incremental": false,
+			"incremental": true,
 			"query": {
 				"range_filters": {
 					"date": ["gte", "gt", "lte", "lt"],
@@ -331,7 +331,7 @@
 				"fields": true,
 				"resources": true
 			},
-			"incremental": false,
+			"incremental": true,
 			"query": {
 				"range_filters": {
 					"date": ["gte", "gt", "lte", "lt"],
@@ -347,6 +347,7 @@
 		}
 	],
 	"reason_display_messages": {
+		"older_export": "This export is older than the newest export already imported, so nothing was imported from it. Upload the newest export, or a newer export, instead.",
 		"awaiting_upload": "Nothing to read yet. Request your Fitbit data from Google Takeout at takeout.google.com, selecting only Fitbit (it may be listed as Google Health), with file type .zip and file size 2 GB. Google emails you a download link, usually the same day. Upload every ZIP file from that link here, together: this import can't always tell if one is missing.",
 		"collection_interrupted": "Part of your export couldn't be read to the end, so some of your data is missing. Request a fresh export from Google Takeout and upload the new download.",
 		"device_storage_unavailable": "This device couldn't finish reading your export. Nothing is wrong with the export itself. Try the import again, and check that the device has free storage space.",

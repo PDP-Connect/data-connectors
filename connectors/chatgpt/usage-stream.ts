@@ -434,12 +434,13 @@ async function readSharedIds(
 	limit: Limiter,
 ): Promise<SharedPass> {
 	const ids = new Set<string>();
+	let offset = 0;
 	for (let page = 0; page < SHARED_MAX_PAGES; page += 1) {
 		const r = await limit(() =>
 			fetchProjected(
 				deps,
 				hooks,
-				`/shared_conversations?offset=${page * SHARED_PAGE_LIMIT}&limit=${SHARED_PAGE_LIMIT}&order=created`,
+				`/shared_conversations?offset=${offset}&limit=${SHARED_PAGE_LIMIT}&order=created`,
 				"shared_conversation_ids",
 			),
 		);
@@ -454,12 +455,12 @@ async function readSharedIds(
 				?.conversation_id;
 			if (typeof id === "string") ids.add(id);
 		}
+		offset += items.length;
+		// `total` counts all shares, so a short page below it is not the end.
 		const total = typeof j?.total === "number" ? j.total : null;
-		if (
-			items.length < SHARED_PAGE_LIMIT ||
-			(total !== null && (page + 1) * SHARED_PAGE_LIMIT >= total)
-		)
+		if (total === null ? items.length < SHARED_PAGE_LIMIT : offset >= total)
 			return { ids, outcome: "complete" };
+		if (items.length === 0) return { ids, outcome: "failed" };
 	}
 	return { ids, outcome: "capped" };
 }

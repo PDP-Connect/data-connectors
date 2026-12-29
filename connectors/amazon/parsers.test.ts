@@ -19,6 +19,7 @@ import {
 	parseOrderDate,
 	parseOrderDetailDom,
 	parseOrdersListDom,
+	isActualReturn,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
 import { AMAZON_STORES } from "./stores.ts";
@@ -709,6 +710,30 @@ test("parseOrderDetailDom: ufpo grocery detail fixture parses current alternate 
 	});
 });
 
+test("parseOrderDetailDom: a shown count out of range does not invent a line total", () => {
+	const html = readFixture("order-detail-minimal.html").replace(
+		'<div data-component="unitPrice">',
+		'<div class="od-item-view-qty"><span>1000</span></div><div data-component="unitPrice">',
+	);
+	const item = parseOrderDetailDom(html)?.items[0];
+	assert.ok(item);
+	assert.equal(item.quantity, 1);
+	assert.equal(item.line_total, null);
+	assert.equal(item.unit_price, "$39.99");
+});
+
+test("parseOrderDetailDom: a ufpo count out of range does not invent a unit price", () => {
+	const html = readFixture("order-detail-ufpo-minimal.html").replace(
+		'role="gridcell" tabindex="0">1</div>',
+		'role="gridcell" tabindex="0">1000</div>',
+	);
+	const item = parseOrderDetailDom(html)?.items[0];
+	assert.ok(item);
+	assert.equal(item.quantity, 1);
+	assert.equal(item.line_total, "$3.00");
+	assert.equal(item.unit_price, null);
+});
+
 test("parseOrderDetailDom: uff order-card detail fixture parses alternate detail shape", () => {
 	const html = readFixture("order-detail-uff-card-minimal.html");
 	const d = parseOrderDetailDom(html);
@@ -968,6 +993,74 @@ test("mergeOrderItems: matches by normalized name when ASIN missing", () => {
 	assert.equal(merged[0]?.unit_price, "$7.50");
 });
 
+test("mergeOrderItems: a list item without an ASIN takes price and seller from the only row with its name", () => {
+	const listOrder = makeListOrder({
+		items: [{ asin: null, name: "Super Widget", url: null }],
+	});
+	const row = (asin: string, unit_price: string) =>
+		makeDetailItem({ asin, name: "super  widget", unit_price, seller: "S" });
+	const one = mergeOrderItems(
+		listOrder,
+		makeDetail({ items: [row("B01AAAAAAAA", "$7.50")] }),
+	);
+	assert.equal(one.length, 1);
+	assert.equal(one[0]?.unit_price, "$7.50");
+	assert.equal(one[0]?.seller, "S");
+	// The id stays the one an earlier sync stored.
+	assert.equal(
+		itemId("1", one[0] ?? {}),
+		itemId("1", { name: "Super Widget" }),
+	);
+
+	const two = mergeOrderItems(
+		listOrder,
+		makeDetail({
+			items: [row("B01AAAAAAAA", "$7.50"), row("B01BBBBBBBB", "$9.00")],
+		}),
+	);
+	assert.equal(two[0]?.unit_price, undefined);
+
+	// The same product listed twice, once without its link: one price only.
+	const twice = mergeOrderItems(
+		makeListOrder({
+			items: [
+				{ asin: null, name: "Super Widget", url: null },
+				{ asin: "B01AAAAAAAA", name: "Super Widget", url: null },
+			],
+		}),
+		makeDetail({ items: [row("B01AAAAAAAA", "$7.50")] }),
+	);
+	assert.deepEqual(
+		twice.map((item) => item.unit_price),
+		[undefined, "$7.50"],
+	);
+});
+
+test("mergeOrderItems: keeps a second product with the same title and another product number", () => {
+	const listOrder = makeListOrder({
+		items: [{ asin: "B01AAAAAAAA", name: "Super Widget", url: null }],
+	});
+	const row = (asin: string, unit_price: string) =>
+		makeDetailItem({ asin, name: "Super Widget", unit_price });
+	const both = mergeOrderItems(
+		listOrder,
+		makeDetail({
+			items: [row("B01AAAAAAAA", "$7.50"), row("B01BBBBBBBB", "$9.00")],
+		}),
+	);
+	assert.deepEqual(
+		both.map((item) => item.unit_price),
+		["$7.50", "$9.00"],
+	);
+
+	// The two pages give one item two numbers: still one item.
+	const renumbered = mergeOrderItems(
+		listOrder,
+		makeDetail({ items: [row("B01BBBBBBBB", "$9.00")] }),
+	);
+	assert.equal(renumbered.length, 1);
+});
+
 test("mergeOrderItems: dedups duplicate ASINs across list+detail", () => {
 	// Deduping is by final itemId (orderId|asin). If the list and detail
 	// both reference ASIN B01X only the first emission is kept.
@@ -1077,6 +1170,7 @@ test("buildOrderItemRecord: distinguishes returns from return-window wording", (
 	const cases: [string | null, boolean][] = [
 		["This item can be returned until January 31", false],
 		["May be returned for 30 days", false],
+		["This item can also be returned until January 31", false],
 		["This item can be returned until January 31. Refund issued", true],
 		["Return or replace items: Eligible through November 30, 2026", false],
 		["Return window closed on October 4, 2026", false],
@@ -1504,6 +1598,19 @@ function ufpoWithCells(quantity: string, weightCellText: string): string {
 		);
 }
 
+test("detail and UFPO counted quantities outside the supported range use the absent-quantity fallback", () => {
+	for (const shown of ["0", "1000", "999", "2"]) {
+		const expected = shown === "0" || shown === "1000" ? 1 : Number(shown);
+		assert.equal(
+			firstItem(regularDetailWithPrice("$3.00", shown)).quantity,
+			expected, `detail quantity ${shown}`,
+		);
+		assert.equal(
+			firstItem(ufpoWithCells(shown, "$3.00")).quantity,
+			expected, `UFPO quantity ${shown}`,
+		);
+	}
+});
 test("ufpo: the rate is the amount joined to its per-weight unit, not another amount in the cell", () => {
 	const item = firstItem(ufpoWithCells("1.5 kg", "Savings $1.00; $4.00/kg"));
 	assert.equal(item.weight_unit, "kg");
@@ -1656,6 +1763,16 @@ function fopoPeachesWith(rows: string): string {
 	return html.replace(FOPO_PEACHES_ROW, rows);
 }
 
+test("fopo: a counted quantity outside the supported range uses the absent-quantity fallback", () => {
+	for (const shown of ["0", "1000"]) {
+		const item = peachesItem(
+			fopoPeachesWith(FOPO_PEACHES_ROW.replace("Qty: 2", `Qty: ${shown}`)),
+		);
+		assert.equal(item.quantity, 1, `quantity ${shown}`);
+		assert.equal(item.unit_price, null, `unit price for ${shown}`);
+	}
+});
+
 test("fopo: an unlinked title row before the Qty line is never read as the quantity", () => {
 	const item = peachesItem(
 		fopoPeachesWith(`<div class="a-row a-spacing-none">
@@ -1722,4 +1839,36 @@ test("fopo: a rate on its own subline under the Qty line is the rate", () => {
 	assert.equal(item.weight_unit, "lb");
 	assert.equal(item.price_per_weight_unit, "$4.00");
 	assert.equal(item.line_total, "$6.00");
+});
+
+test("isActualReturn: says yes only when the item went back", () => {
+	for (const [status, returned] of [
+		["Returned on January 1", true],
+		["Return received", true],
+		["Refund issued", true],
+		["This item cannot be returned. Refund issued", true],
+		["This item cannot be returned", false],
+		["This item can't be returned", false],
+		["This item has not been returned", false],
+		["This item hasn't been returned yet", false],
+		["Not yet returned", false],
+		["This item has not been refunded", false],
+		["This item can be easily returned", false],
+		["This item can still easily be returned", false],
+		["This item may also be returned until January 31", false],
+		["This item can no longer be returned", false],
+		["This item is not eligible to be returned", false],
+		["This item is no longer eligible to be returned or refunded", false],
+		["This item is not eligible to be returned. Refund issued", true],
+		["This item could be returned", false],
+		["This item was never returned", false],
+		["This item has not yet been fully refunded", false],
+		["No items returned", false],
+		["This item can be returned or refunded", false],
+		["Return has been received", true],
+		["Refund was issued", true],
+		["Return completed", true],
+	] as const) {
+		assert.equal(isActualReturn(status), returned, status);
+	}
 });

@@ -21,7 +21,7 @@
  */
 
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { isMainModule } from "@pdpp/connector-protocol";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
@@ -35,6 +35,7 @@ import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-
 import {
 	archiveFiles,
 	archiveGenerationTime,
+	listedArchiveParts,
 	missingArchiveFiles,
 	streamArchiveFiles,
 } from "./archive-stream.ts";
@@ -63,19 +64,26 @@ function tweetArchiveFiles(importDir: string): string[] {
  * the import, because a pair is certain only when no other post fits it.
  */
 async function readFullTexts(
-	importDir: string,
+	noteFiles: readonly string[],
 	tweetFiles: readonly string[],
 	emit: TweetsContext["emit"],
+	checkCount: (path: string, count: number) => boolean,
 ): Promise<Map<string, string>> {
-	const noteFiles = archiveFiles(importDir, "note-tweet");
 	if (noteFiles.length === 0) {
 		return new Map();
 	}
 	const matcher = new LongTextMatcher();
 	try {
-		for await (const raw of streamArchiveFiles(noteFiles)) {
-			matcher.addNote(raw);
+		let countsAgree = true;
+		for (const file of noteFiles) {
+			let count = 0;
+			for await (const raw of streamArchiveFiles([file])) {
+				count += 1;
+				matcher.addNote(raw);
+			}
+			if (!checkCount(file, count)) countsAgree = false;
 		}
+		if (!countsAgree) return new Map();
 	} catch {
 		await emit({
 			type: "SKIP_RESULT",
@@ -87,9 +95,16 @@ async function readFullTexts(
 		return new Map();
 	}
 	try {
-		for await (const raw of streamArchiveFiles(tweetFiles)) {
-			matcher.addTweet(unwrapTweetEntry(raw));
+		let countsAgree = true;
+		for (const file of tweetFiles) {
+			let count = 0;
+			for await (const raw of streamArchiveFiles([file])) {
+				count += 1;
+				matcher.addTweet(unwrapTweetEntry(raw));
+			}
+			if (!checkCount(file, count)) countsAgree = false;
 		}
+		if (!countsAgree) return new Map();
 	} catch {
 		// The import reads the same files next and reports the damage.
 		return new Map();
@@ -144,11 +159,31 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 		stream: "tweets",
 		message: "Reading your tweets",
 	});
+	// Reuse the existing manifest read for the missing-file and entry-count checks.
+	const listedParts = await listedArchiveParts(importDir);
+	const noteFiles = archiveFiles(importDir, "note-tweet");
+	const partNames = new Set([...files, ...noteFiles].map(path => basename(path)));
+	// A readable file inventory can identify leftovers in a reused folder.
+	// With no inventory we have no proof that a particular part is unlisted.
+	const listedNames = new Set(listedParts.map(part => part.fileName));
+	const unlisted = new Set(listedParts.length > 0
+		? [...partNames].filter(name => !listedNames.has(name)) : []);
+	const counts = new Map(listedParts.flatMap(part =>
+		part.count !== undefined && partNames.has(part.fileName) ? [[part.fileName, part.count] as const] : [],
+	));
+	const mismatched = new Set<string>();
+	const checkCount = (path: string, count: number): boolean => {
+		const name = basename(path);
+		const expected = counts.get(name);
+		if (expected === undefined || expected === count) return true;
+		mismatched.add(name);
+		return false;
+	};
 	const missing = await reportMissingFiles(emit, "tweets", importDir, [
 		"tweets",
 		"tweet",
 		"note-tweet",
-	]);
+	], listedParts);
 	if (mixedNames) {
 		await emit({
 			type: "SKIP_RESULT",
@@ -159,9 +194,9 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 		});
 	}
 	// Without every file, a long text can seem to belong to the wrong post.
-	const fullTexts = missing
+	const fullTexts = missing || unlisted.size > 0
 		? new Map<string, string>()
-		: await readFullTexts(importDir, files, emit);
+		: await readFullTexts(noteFiles, files, emit, checkCount);
 	// Counts of likes and reposts change. An archive made after the one last
 	// read sends its posts again; any other one only adds what is not stored.
 	const generatedAt = await archiveGenerationTime(importDir);
@@ -180,6 +215,7 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 	let unreadable = 0;
 	let malformedFile = false;
 	for (const file of files) {
+		let fileEntries = 0;
 		const iterator = streamArchiveFiles([file])[Symbol.asyncIterator]();
 		try {
 			for (;;) {
@@ -192,9 +228,12 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 					break;
 				}
 				if (step.done) {
+					checkCount(file, fileEntries);
 					break;
 				}
 				const raw = step.value;
+				// The manifest counts array entries, not distinct or accepted posts.
+				fileEntries += 1;
 				itemOrdinal += 1;
 				const tweet = unwrapTweetEntry(raw);
 				const rec = buildTweetRecord(tweet);
@@ -212,6 +251,9 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 					longRec.text !== null && validateRecord("tweets", longRec).ok;
 				const isDecoded = rec.text !== archivedText(tweet);
 				const wasSeen = seenIds.has(id);
+				// A stale extra part may add unknown posts, but it has no
+				// authority to update a post already read under the same id.
+				if (wasSeen && unlisted.has(basename(file))) continue;
 				const isRicher =
 					(isLong && !fullTextIds.has(id)) ||
 					(isDecoded && !decodedIds.has(id));
@@ -262,6 +304,18 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 			await iterator.return?.(undefined);
 		}
 	}
+	if (mismatched.size > 0 || unlisted.size > 0) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "tweets",
+			reason: "archive_incomplete",
+			message: unlisted.size > 0
+				? "Some files of your archive are not listed in its manifest, or have a different number of entries. Readable posts were imported; put the complete archive there and sync again."
+				: "Some files of your archive have a different number of entries from its manifest. Readable posts were imported; put the complete archive there and sync again.",
+			recovery_hint: { action: "manual_action_required", retryable: true },
+			diagnostics: { mismatched_files: mismatched.size, unlisted_files: unlisted.size, retryable: true },
+		});
+	}
 	if (malformedFile) {
 		await emit({
 			type: "SKIP_RESULT",
@@ -277,10 +331,9 @@ export async function runTweetsStream(ctx: TweetsContext): Promise<void> {
 
 	// A newer archive read only in part leaves other posts at their old counts,
 	// so the earlier date stays and the next sync sends its posts again.
-	const archiveDate =
-		isNewerArchive && !missing && (sentAll || isFirst)
-			? generatedAt
-			: previousArchive;
+	const completeArchive = isNewerArchive && !missing && mismatched.size === 0 &&
+		unlisted.size === 0 && (sentAll || isFirst);
+	const archiveDate = completeArchive ? generatedAt : previousArchive;
 	await emit({
 		type: "STATE",
 		stream: "tweets",
@@ -300,8 +353,9 @@ async function reportMissingFiles(
 	stream: "tweets" | "direct_messages",
 	importDir: string,
 	names: readonly string[],
+	parts?: Awaited<ReturnType<typeof listedArchiveParts>>,
 ): Promise<boolean> {
-	const missing = await missingArchiveFiles(importDir, names);
+	const missing = await missingArchiveFiles(importDir, names, parts);
 	if (missing.length === 0) {
 		return false;
 	}
@@ -464,57 +518,81 @@ export async function runDirectMessagesStream(ctx: DmsContext): Promise<void> {
 		stream: "direct_messages",
 		message: "Reading your direct messages",
 	});
+	const listedParts = await listedArchiveParts(importDir);
 	await reportMissingFiles(emit, "direct_messages", importDir, [
 		"direct-messages",
 		"direct-messages-group",
-	]);
+	], listedParts);
+	const counts = new Map(listedParts.flatMap(part => part.count === undefined
+		? [] : [[part.fileName, part.count] as const]));
+	let mismatched = false;
 	let conversationOrdinal = 0;
-	const iterator = streamArchiveFiles(files)[Symbol.asyncIterator]();
-	try {
-		for (;;) {
-			let step: IteratorResult<unknown>;
-			try {
-				step = await iterator.next();
-			} catch {
-				// Only iteration failure is source data failure; sink failures still propagate.
-				await emit({
-					type: "SKIP_RESULT",
-					stream: "direct_messages",
-					reason: "archive_malformed",
-					message:
-						"The archive file is malformed. Retry with a complete export.",
-				});
-				return;
+	let malformedFile = false;
+	for (const file of files) {
+		let fileEntries = 0;
+		const iterator = streamArchiveFiles([file])[Symbol.asyncIterator]();
+		try {
+			for (;;) {
+				let step: IteratorResult<unknown>;
+				try {
+					step = await iterator.next();
+				} catch {
+					// Only iteration failure is source data failure; sink failures still propagate.
+					malformedFile = true;
+					break;
+				}
+				if (step.done) {
+					const expected = counts.get(basename(file));
+					if (expected !== undefined && expected !== fileEntries) mismatched = true;
+					break;
+				}
+				const rawConvo = step.value;
+				fileEntries += 1;
+				conversationOrdinal += 1;
+				await emitDmConversation(
+					rawConvo,
+					cursor,
+					emitRecord,
+					ctx.isRecordSelected,
+				);
+				if (conversationOrdinal % 1000 === 0) {
+					connectorDiagnostic("twitter_archive", "stream_progress", {
+						phase: "emit",
+						pass: "emit",
+						stream: "direct_messages",
+						conversation: conversationOrdinal,
+					});
+					await emit({
+						type: "PROGRESS",
+						stream: "direct_messages",
+						message: `Read ${conversationOrdinal} conversations`,
+					});
+				}
 			}
-			if (step.done) {
-				break;
-			}
-			const rawConvo = step.value;
-			conversationOrdinal += 1;
-			await emitDmConversation(
-				rawConvo,
-				cursor,
-				emitRecord,
-				ctx.isRecordSelected,
-			);
-			if (conversationOrdinal % 1000 === 0) {
-				connectorDiagnostic("twitter_archive", "stream_progress", {
-					phase: "emit",
-					pass: "emit",
-					stream: "direct_messages",
-					conversation: conversationOrdinal,
-				});
-				await emit({
-					type: "PROGRESS",
-					stream: "direct_messages",
-					message: `Read ${conversationOrdinal} conversations`,
-				});
-			}
+		} finally {
+			await iterator.return?.(undefined);
 		}
-	} finally {
-		await iterator.return?.(undefined);
+	}
+	if (mismatched) {
+		// A notice only: unlike posts, messages have no archive generation
+		// receipt. Do not change their saved-position or record eligibility.
+		await emit({
+			type: "PROGRESS",
+			stream: "direct_messages",
+			message: "Some files of your archive have a different number of entries from its manifest. Readable messages were imported; put the complete archive there and sync again.",
+		});
 	}
 	await reportUnreadableRows(ctx, "direct_messages", cursor.unreadable);
+	if (malformedFile) {
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "direct_messages",
+			reason: "archive_malformed",
+			message:
+				"An archive file is malformed. Readable files were imported; retry with a complete export.",
+		});
+		return;
+	}
 	await emit({
 		type: "STATE",
 		stream: "direct_messages",

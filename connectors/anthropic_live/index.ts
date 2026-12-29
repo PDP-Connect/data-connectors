@@ -45,10 +45,11 @@
  *   - claude.ai records the model on the conversation, not on a message.
  *     `messages.model` is the conversation's model when the message was
  *     collected (`model_source: "conversation"`); see parsers.ts.
- *   - Conversations and usage come from one organization per run: the first
- *     with the `chat` capability, the export connector's rule. An account
- *     that also belongs to a Team organization has that organization's
- *     conversations left out. account_plan covers every chat organization.
+ *   - Conversations and usage come from one organization per run: the one
+ *     read before, else the first with the `chat` capability, the export
+ *     connector's rule. An account that also belongs to a Team organization
+ *     has that organization's conversations left out, and the run says so.
+ *     account_plan covers every chat organization.
  *   - A conversation deleted on claude.ai is not retracted. Temporary chats
  *     are not listed by claude.ai and are not collected.
  *   - A run reads changed conversations until it has spent a budget, then
@@ -548,8 +549,15 @@ function isRetryableStatus(status: number): boolean {
 	return status === 0 || status === 429 || status >= 500;
 }
 
-/** The export connector's rule: `chat`, then `claude_max`, then the first. */
-export function selectChatOrganization(orgs: unknown): RawOrganization | null {
+/**
+ * The export connector's rule: the organization read before, while it still has
+ * chats, because Claude's order can change; else `chat`, then `claude_max`, then
+ * the first.
+ */
+export function selectChatOrganization(
+	orgs: unknown,
+	readBefore?: string,
+): RawOrganization | null {
 	if (!Array.isArray(orgs)) return null;
 	const valid = orgs.filter(
 		(org): org is RawOrganization & { uuid: string } =>
@@ -558,6 +566,7 @@ export function selectChatOrganization(orgs: unknown): RawOrganization | null {
 	const has = (org: RawOrganization, capability: string) =>
 		Array.isArray(org.capabilities) && org.capabilities.includes(capability);
 	return (
+		usablePlanOrganizations(valid).find((org) => org.uuid === readBefore) ??
 		valid.find((org) => has(org, "chat")) ??
 		valid.find((org) => has(org, "claude_max")) ??
 		valid[0] ??
@@ -735,7 +744,7 @@ export async function runAccountPlanStream(
 		| { emitted?: unknown }
 		| undefined;
 	const serialized = JSON.stringify(records);
-	if (prior?.emitted !== serialized)
+	if (ctx.collectionMode === "full_refresh" || prior?.emitted !== serialized)
 		for (const record of records)
 			await ctx.emitRecord(ACCOUNT_PLAN_STREAM, record);
 	await ctx.emit({
@@ -928,14 +937,15 @@ async function projectGet(
 }
 
 interface ProjectRead {
-	project: RecordData;
+	/** Null when `projects` is left out. */
+	project: RecordData | null;
 	documents: RecordData[];
 }
 
 /**
  * projects and project_documents, read whole every run (as in the export,
- * neither has a cursor). The list, each project's detail and its document
- * list must all be read before anything is emitted, so a failed read never
+ * neither has a cursor). The list, each project's document list and, for
+ * `projects`, its detail must all be read before anything is emitted, so a failed read never
  * replaces the last full inventory with part of one. A 403 or 404 on the
  * list means projects are not available to this account; on one project's
  * detail or documents (a project deleted while the run read it, say) it is a
@@ -949,6 +959,7 @@ export async function runProjectStreams(
 	const streams = [PROJECTS_STREAM, PROJECT_DOCUMENTS_STREAM].filter((stream) =>
 		ctx.requested.has(stream),
 	);
+	const wantsProjects = ctx.requested.has(PROJECTS_STREAM);
 	const fail = async (
 		reason: ProjectFailureReason,
 		message: string,
@@ -1000,30 +1011,33 @@ export async function runProjectStreams(
 				stream: progressStream,
 			});
 			const projectPath = `${orgPath}/projects/${encodeURIComponent(id)}`;
-			const detail = await projectGet(
-				ctx,
-				projectPath,
-				"project",
-				"http_error",
-			);
+			// Only the project record needs the detail.
+			const detail = wantsProjects
+				? await projectGet(ctx, projectPath, "project", "http_error")
+				: null;
 			const docs = await projectGet(
 				ctx,
 				`${projectPath}/docs`,
 				"project docs",
 				"http_error",
 			);
-			if (!(isRecord(detail) && Array.isArray(docs))) {
+			if ((wantsProjects && !isRecord(detail)) || !Array.isArray(docs)) {
 				throw new ProjectReadFailure(
 					"parse_error",
 					`project ${index + 1} of ${list.length} came back unreadable`,
 					true,
 				);
 			}
-			const project = buildProjectRecord({ ...item, ...detail }, docs);
+			const project = wantsProjects
+				? buildProjectRecord(
+						{ ...item, ...(detail as Record<string, unknown>) },
+						docs,
+					)
+				: null;
 			const documents = docs.map((doc) => buildProjectDocumentRecord(doc, id));
 			if (
-				project === null ||
-				!validateRecord(PROJECTS_STREAM, project).ok ||
+				(wantsProjects &&
+					(project === null || !validateRecord(PROJECTS_STREAM, project).ok)) ||
 				documents.some(
 					(doc) =>
 						doc === null || !validateRecord(PROJECT_DOCUMENTS_STREAM, doc).ok,
@@ -1047,10 +1061,7 @@ export async function runProjectStreams(
 	let documentCount = 0;
 	for (const { project, documents } of reads) {
 		documentCount += documents.length;
-		if (
-			ctx.requested.has(PROJECTS_STREAM) &&
-			inStreamWindow(ctx, PROJECTS_STREAM, project)
-		) {
+		if (project && inStreamWindow(ctx, PROJECTS_STREAM, project)) {
 			omitted.projectFields += omissionsOf(project).exceedsInlineCap;
 			await ctx.emitRecord(PROJECTS_STREAM, project);
 		}
@@ -2211,7 +2222,15 @@ export async function runConversationStreams(
 						await emitConversation(conversations, raw, null);
 					}
 				}
-				if ((detail || !messages) && needs(conversations, item)) {
+				// `messages` never read this change, so a run that left them out can
+				// have sent the record without a count: send it, past it or not.
+				const read = messages?.before.read_through ?? null;
+				const uncounted =
+					detail !== null && (read === null || compareKeys(item, read) > 0);
+				if (
+					uncounted ||
+					((detail || !messages) && needs(conversations, item))
+				) {
 					await emitConversation(
 						conversations,
 						item.raw,
@@ -2440,7 +2459,13 @@ export async function collectAnthropicLive(ctx: Ctx): Promise<void> {
 	if (orgs.status !== 200) {
 		throw new Error(`anthropic_live_organizations_failed: http ${orgs.status}`);
 	}
-	const org = selectChatOrganization(orgs.json);
+	const org = selectChatOrganization(
+		orgs.json,
+		(
+			parseCursor(ctx.state[CONVERSATIONS_STREAM]) ??
+			parseCursor(ctx.state[MESSAGES_STREAM])
+		)?.organization_id,
+	);
 	if (!org) {
 		for (const stream of requested.keys()) {
 			await skip(
@@ -2476,6 +2501,20 @@ export async function collectAnthropicLive(ctx: Ctx): Promise<void> {
 		await runProjectStreams(meter, orgPath);
 	}
 	if (requested.has(CONVERSATIONS_STREAM) || requested.has(MESSAGES_STREAM)) {
+		const others = usablePlanOrganizations(
+			(orgs.json as unknown[]).filter(isRecord),
+		).filter((other) => other.uuid !== org.uuid).length;
+		if (others > 0) {
+			await ctx.progress(
+				`Your Claude account has ${others + 1} workspaces with chats. This sync copies one of them. ${others === 1 ? "The other one is" : `The other ${others} are`} not copied.`,
+				{
+					stream: requested.has(CONVERSATIONS_STREAM)
+						? CONVERSATIONS_STREAM
+						: MESSAGES_STREAM,
+					count: others,
+				},
+			);
+		}
 		await runConversationStreams(meter, String(org.uuid), orgPath);
 	}
 }

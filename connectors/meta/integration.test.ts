@@ -4119,16 +4119,21 @@ test("scrapeAdvertisers never opens the seen-ads list, even when no tab comes", 
 	assert.equal(clicks.link, 0);
 });
 
-test("scrapeAdvertisers uses the legacy button, without the full wait, on a page with no tab", async () => {
-	const { ms, result } = await withAccountsCenterPage(
+test("scrapeAdvertisers uses the legacy button, without the full wait, on a page with no tab", async (t) => {
+	const result = await withAccountsCenterPage(
 		legacyAdvertisersControl(`<div role="dialog">${ADVERTISER_LIST}</div>`),
 		async (page) => {
-			const from = Date.now();
-			return { result: await scrapeAdvertisers(page, makeVirtualAdsClock()), ms: Date.now() - from };
+			// Observe the real entry wait. It must resolve on the legacy
+			// grace condition, not reject on the full browser timeout.
+			const wait = t.mock.method(page, "waitForFunction");
+			const answer = await scrapeAdvertisers(page, makeVirtualAdsClock());
+			const entry = wait.mock.calls[0];
+			assert.ok(entry, "the entry was checked");
+			await assert.doesNotReject(async () => { await entry.result; });
+			return answer;
 		},
 	);
 	assert.deepEqual(result, { items: ["Acme Corp"], reached: true, step: null, surface: "advertisers" });
-	assert.ok(ms < 7_000, `took ${ms} ms`);
 });
 
 test("scrapeAdvertisers uses a tab that comes after the legacy button", async () => {

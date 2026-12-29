@@ -2,6 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import { createHash, type Hash } from "node:crypto";
+import {
+	distinctiveTextFingerprint,
+	smallestSamples,
+	SENDER_LIMIT,
+	type SenderSample,
+	type SenderEvidence,
+} from "./sender-identity.ts";
 import { StringDecoder } from "node:string_decoder";
 import {
 	hasZipLocalFileSignature,
@@ -189,6 +196,8 @@ export interface WhatsAppChatSummary extends ChatEvidence {
 	/** Fixed-size UNIFORM RANDOM sample of all messages (reservoir sampling, not
 	 *  fixed-stride) — see ReservoirSampler for why. */
 	messageSample: SampledMessage[];
+	/** Bounded candidate sender evidence. Uniqueness is verified in a second scan. */
+	senderSamples?: ReadonlyMap<string, readonly SenderSample[]>;
 	/** Order-sensitive digest of all parsed messages, not of the random sample. */
 	transcriptDigest: string;
 	participants: string[];
@@ -1088,6 +1097,7 @@ class RawWhatsAppLineReader {
 	private held: HeldLine[] = [];
 	private replaced: ReplacedMessage | null = null;
 	private readonly dateOrder: DateOrder | null;
+	private readonly senderNames: ReadonlyMap<string, string>;
 	private readonly own = new OwnLineStart();
 	readonly participants = new Set<string>();
 	/** Lines with words above the first message. */
@@ -1096,8 +1106,12 @@ class RawWhatsAppLineReader {
 	readonly namingParticipants = new Set<string>();
 
 	/** With no known date order no line's place in time can be proven. */
-	constructor(dateOrder: DateOrder | null) {
+	constructor(
+		dateOrder: DateOrder | null,
+		senderNames: ReadonlyMap<string, string> = new Map(),
+	) {
 		this.dateOrder = dateOrder;
+		this.senderNames = senderNames;
 	}
 
 	pushLine(line: string): CompletedMessages[] {
@@ -1109,7 +1123,14 @@ class RawWhatsAppLineReader {
 		const namingHead = readNamingHead(line);
 		const storedName = namingHead && nameOf(namingHead);
 		const head = readHead(line) ?? namingHead;
-		const name = storedName ?? (head && nameOf(head));
+		const rawName = storedName ?? (head && nameOf(head));
+		const name = rawName && {
+			...rawName,
+			author:
+				head?.author === rawName.author
+					? (this.senderNames.get(rawName.author) ?? rawName.author)
+					: rawName.author,
+		};
 		if (!(head && name)) {
 			this.pushText(line);
 			return [];
@@ -1362,6 +1383,7 @@ class ChatIdentityAccumulator {
 		MESSAGE_FINGERPRINT_SAMPLE_SIZE,
 	);
 	private readonly transcriptHash = createHash("sha256");
+	private readonly senderSamples = new Map<string, SenderSample[]>();
 	private messageCount = 0;
 	private attachmentMessageCount = 0;
 	private readonly periods: ChatPeriods = {
@@ -1436,6 +1458,29 @@ class ChatIdentityAccumulator {
 			parseWhatsAppDateTime(message.date, message.time, this.dateOrder);
 		this.recognise(sentAt, this.names.message(hashes), fingerprint);
 		this.messageSampler.push({ fingerprint, sent_at: sentAt });
+		if (message.author && message.author === author && sentAt) {
+			const sample = this.senderSamples.get(author);
+			if (sample || this.senderSamples.size < SENDER_LIMIT) {
+				if (!sample) this.senderSamples.set(author, []);
+				if (
+					!sample ||
+					sample.length < 32 ||
+					fingerprint < (sample.at(-1)?.fingerprint ?? "")
+				) {
+					const text =
+						!WHATSAPP_ATTACHMENT_RE.test(message.content) &&
+						distinctiveTextFingerprint(message.content);
+					if (text)
+						this.senderSamples.set(
+							author,
+							smallestSamples([
+								...(sample ?? []),
+								{ fingerprint, sent_at: sentAt, text_fingerprint: text },
+							]),
+						);
+				}
+			}
+		}
 	}
 
 	toSummary(
@@ -1459,6 +1504,7 @@ class ChatIdentityAccumulator {
 			lastSentAt: period?.last ?? null,
 			messageCount: this.messageCount,
 			messageSample: this.messageSampler.toArray(),
+			senderSamples: this.senderSamples,
 			participants,
 			periods,
 			recognised,
@@ -1546,6 +1592,41 @@ export async function scanWhatsAppChatIdentityStream(
 	const summary = await summarize(evidence.decide());
 	const savedOrder = summary.dateOrder ? null : saved.dateOrderOf(summary);
 	return savedOrder ? summarize(savedOrder) : summary;
+}
+
+/** Verify candidate and prior text uniqueness against the whole current file,
+ * retaining only counters for at most the bounded sender samples. */
+export async function scanSenderEvidence(
+	lines: AsyncIterable<string> | Iterable<string>,
+	dateOrder: DateOrder,
+	samples: readonly SenderSample[],
+): Promise<SenderEvidence> {
+	const wantedText = new Set(samples.map((s) => s.text_fingerprint));
+	const wanted = new Set(samples.map((s) => s.fingerprint));
+	const textCounts = new Map<string, number>();
+	const matches: SenderEvidence["matches"] = new Map();
+	const reader = new RawWhatsAppLineReader(dateOrder);
+	const inspect = (completed: readonly CompletedMessages[]) => {
+		for (const { message } of completed) {
+			if (!message) continue;
+			const text = distinctiveTextFingerprint(message.content);
+			if (text && wantedText.has(text))
+				textCounts.set(text, Math.min(2, (textCounts.get(text) ?? 0) + 1));
+			const fp = MessageHashes.of(message.name).textFingerprint();
+			if (wanted.has(fp)) {
+				const previous = matches.get(fp);
+				matches.set(fp, {
+					count: previous ? 2 : 1,
+					text,
+					author:
+						message.author === message.name.author ? message.name.author : "",
+				});
+			}
+		}
+	};
+	for await (const line of lines) inspect(reader.pushLine(line));
+	inspect(reader.finish());
+	return { textCounts, matches };
 }
 
 /** One step of pass 2. `replaced` is what an earlier import stored in place of
@@ -1651,9 +1732,10 @@ export function streamWhatsAppChatMessages(
 	chatId: string,
 	dateOrder: DateOrder,
 	onStep: (step: WhatsAppChatStep) => void,
+	senderNames?: ReadonlyMap<string, string>,
 ): void {
 	const steps = new ChatMessageSteps(chatId, dateOrder);
-	const reader = new RawWhatsAppLineReader(dateOrder);
+	const reader = new RawWhatsAppLineReader(dateOrder, senderNames);
 	for (const line of lines) {
 		steps.from(reader.pushLine(line)).forEach(onStep);
 	}
@@ -1672,9 +1754,10 @@ export async function streamWhatsAppChatMessagesAsync(
 	chatId: string,
 	dateOrder: DateOrder,
 	onStep: (step: WhatsAppChatStep) => Promise<void> | void,
+	senderNames?: ReadonlyMap<string, string>,
 ): Promise<void> {
 	const steps = new ChatMessageSteps(chatId, dateOrder);
-	const reader = new RawWhatsAppLineReader(dateOrder);
+	const reader = new RawWhatsAppLineReader(dateOrder, senderNames);
 	for await (const line of lines) {
 		for (const step of steps.from(reader.pushLine(line))) {
 			await onStep(step);

@@ -109,6 +109,7 @@ import { manualBrowserLogin } from "../../packages/polyfill-connectors/src/brows
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
@@ -325,8 +326,16 @@ const PROGRESS_EVERY_WINDOWS = 50;
 export interface GraphqlEvaluateArgs {
 	readonly apiUrl: string;
 	readonly document: string;
+	readonly silenceMs: number;
 	readonly vars: Readonly<Record<string, unknown>>;
 }
+
+/**
+ * How long the in-page request waits while nothing arrives. The desktop host
+ * has no limit of its own: there, an answer that never comes would hold the
+ * whole sync until the host ends it. A slow answer that still arrives goes on.
+ */
+const REQUEST_SILENCE_MS = 25_000;
 
 /**
  * The exact request descriptor handed into the page. Split out so the URL and
@@ -336,7 +345,12 @@ export function graphqlEvaluateArgs(
 	query: string,
 	variables: Readonly<Record<string, unknown>> = {},
 ): GraphqlEvaluateArgs {
-	return { apiUrl: API_URL, document: query, vars: variables };
+	return {
+		apiUrl: API_URL,
+		document: query,
+		silenceMs: REQUEST_SILENCE_MS,
+		vars: variables,
+	};
 }
 
 /**
@@ -354,11 +368,12 @@ export function graphqlEvaluateArgs(
  * an evaluation that answered nothing (the host turns a page error into
  * null), which the host adapter reports as an invalid transfer marker, or
  * as a failed transfer when the page moved while a large answer was being
- * read back in chunks.
+ * read back in chunks. That host also ends an evaluation after 30 seconds, so
+ * a slow answer can be cut off there.
  */
 export function isPageInterruption(error: unknown): boolean {
 	const message = error instanceof Error ? error.message : String(error);
-	return /Execution context was destroyed|context or browser has been closed|Target (?:page, context or browser )?(?:has been )?closed|frame was detached|Navigating frame was detached|navigation|PageShim evaluation (?:returned an invalid transfer marker|transfer failed)/i.test(
+	return /Execution context was destroyed|context or browser has been closed|Target (?:page, context or browser )?(?:has been )?closed|frame was detached|Navigating frame was detached|navigation|PageShim bridge call evaluate timed out|PageShim evaluation (?:returned an invalid transfer marker|transfer failed)/i.test(
 		message,
 	);
 }
@@ -387,11 +402,15 @@ async function evaluateGraphql(
 		async ({
 			apiUrl,
 			document,
+			silenceMs,
 			vars,
 		}: GraphqlEvaluateArgs): Promise<GraphqlFetchResult> => {
-			let response: Response;
+			const controller = new AbortController();
+			let silence = setTimeout(() => controller.abort(), silenceMs);
+			let status: number;
+			let text: string;
 			try {
-				response = await fetch(apiUrl, {
+				const response = await fetch(apiUrl, {
 					body: JSON.stringify({ query: document, variables: vars }),
 					credentials: "include",
 					headers: {
@@ -399,15 +418,26 @@ async function evaluateGraphql(
 						"content-type": "application/json",
 					},
 					method: "POST",
+					signal: controller.signal,
 				});
+				status = response.status;
+				const heard = new TransformStream<Uint8Array, Uint8Array>({
+					transform(part, out) {
+						clearTimeout(silence);
+						silence = setTimeout(() => controller.abort(), silenceMs);
+						out.enqueue(part);
+					},
+				});
+				text = await new Response(response.body?.pipeThrough(heard)).text();
 			} catch {
 				return { json: null, status: 0 };
+			} finally {
+				clearTimeout(silence);
 			}
-			const text = await response.text();
 			try {
-				return { json: JSON.parse(text) as unknown, status: response.status };
+				return { json: JSON.parse(text) as unknown, status };
 			} catch {
-				return { invalidJson: true, json: null, status: response.status };
+				return { invalidJson: true, json: null, status };
 			}
 		},
 		graphqlEvaluateArgs(query, variables),
@@ -793,6 +823,7 @@ export interface CollectInstinctArgs
 			| "detailGaps"
 			| "isRecordSelected"
 			| "recoveryOnly"
+			| "replacesLists"
 			| "reportStreamFailure"
 			| "requestDetailGapPage"
 		>
@@ -990,6 +1021,19 @@ async function emitProvenList(
 	stream: string,
 	records: readonly RecordData[],
 ): Promise<void> {
+	if (await emitCheckedRecords(args, stream, records)) {
+		await args.emit(buildFullScanCoverageMessage(stream, records.length));
+		await checkpoint(args.emit, stream, args.observedAt);
+	}
+}
+
+/** Emit the records, or fail the stream and answer false when one of them
+ *  could not be stored. */
+async function emitCheckedRecords(
+	args: CollectInstinctArgs,
+	stream: string,
+	records: readonly RecordData[],
+): Promise<boolean> {
 	const problems =
 		schemaProblems(stream, records) ?? duplicateKeys(stream, records);
 	if (problems !== null) {
@@ -998,13 +1042,12 @@ async function emitProvenList(
 			[stream],
 			new StreamIncomplete(problems, false, "retry_on_connector_upgrade"),
 		);
-		return;
+		return false;
 	}
 	for (const record of records) {
 		await args.emitRecord(stream, record);
 	}
-	await args.emit(buildFullScanCoverageMessage(stream, records.length));
-	await checkpoint(args.emit, stream, args.observedAt);
+	return true;
 }
 
 interface ProfileRead {
@@ -1282,11 +1325,12 @@ const TRUSTED_LISTS: readonly TrustedList[] = [
  * since its cursor goes back to null); its items and cursor are ignored from
  * then on, which keeps a short list from restarting while a longer one is
  * still paging. Sent requests have no cursor at all: the first page's are
- * kept, and a full page of them cannot be proven to be all of them.
+ * kept, and a full page of them cannot be proven to be all of them. `sentFull`
+ * is then their number, else 0.
  */
 async function readTrustedPeople(
 	args: CollectInstinctArgs,
-): Promise<RecordData[]> {
+): Promise<{ people: RecordData[]; sentFull: number }> {
 	const cursors: Record<TrustedList, string | null> = {
 		blocked: null,
 		contacts: null,
@@ -1296,6 +1340,7 @@ async function readTrustedPeople(
 	const seenCursors = new Set<string>();
 	const records = new Map<string, RecordData>();
 
+	let sentFull = 0;
 	let stalledPages = 0;
 	for (let page = 0; mayReadOn(page, stalledPages); page += 1) {
 		const readBefore = records.size;
@@ -1329,11 +1374,7 @@ async function readTrustedPeople(
 			);
 		}
 		if (sent.length >= TRUSTED_PAGE_SIZE) {
-			throw new StreamIncomplete(
-				`Instinct returned a full page of ${String(TRUSTED_PAGE_SIZE)} sent trust requests and offers no way to read past it, so the list may be longer than what was read.`,
-				false,
-				"not_retriable",
-			);
+			sentFull = sent.length;
 		}
 		const open: NonNullable<TrustedNetworkResponse["data"]> = {
 			...data,
@@ -1382,7 +1423,7 @@ async function readTrustedPeople(
 			cursors[list] = next;
 		}
 		if (ended.size === TRUSTED_LISTS.length) {
-			return [...records.values()];
+			return { people: [...records.values()], sentFull };
 		}
 	}
 	throw new StreamIncomplete(
@@ -1395,8 +1436,25 @@ async function collectTrustedPeople(args: CollectInstinctArgs): Promise<void> {
 	const read = await readOrFail(args, ["trusted_people"], () =>
 		readTrustedPeople(args),
 	);
-	if (read !== null) {
-		await emitProvenList(args, "trusted_people", read.value);
+	if (read === null) {
+		return;
+	}
+	const { people, sentFull } = read.value;
+	if (sentFull === 0) {
+		await emitProvenList(args, "trusted_people", people);
+		return;
+	}
+	// The other three lists were read to their end, so they arrive. The stream as
+	// a whole is not proven: no coverage and no position, or a host would take
+	// what is missing here for removed.
+	if (await emitCheckedRecords(args, "trusted_people", people)) {
+		await args.emit({
+			message: `Instinct showed ${String(sentFull)} sent trust requests and no way to read past them, so there may be more.`,
+			reason: INSTINCT_STREAM_INCOMPLETE,
+			recovery_hint: { action: "not_retriable", retryable: false },
+			stream: "trusted_people",
+			type: "SKIP_RESULT",
+		});
 	}
 }
 
@@ -1614,6 +1672,7 @@ interface HistoryRun {
 	readonly budget: Pick<RunBudget, "shouldStop">;
 	/** Windows read after a chat's newest one, over all chats of this run. */
 	olderWindows: number;
+	readonly readWindow: ReadWindow;
 }
 
 /** A failure that says the cursor is no good, not that Instinct is busy. */
@@ -1716,6 +1775,62 @@ async function readHistoryWindow(
 	return { cursor: history.cursor, events: history.events, kind: "window" };
 }
 
+/** Chats in a row without an answer before the account question below. */
+const MAX_SILENT_CHATS = 3;
+
+type ReadWindow = (
+	chatId: string,
+	cursor: string | null,
+	limit: number,
+) => Promise<HistoryWindow>;
+
+/**
+ * Reads the history windows of one run, until Instinct itself has gone silent:
+ * each request without an answer takes 25 seconds, and many of them would use
+ * up the run before anything is saved. After three such chats in a row one
+ * small account question tells the two cases apart. Without an answer to that
+ * either, every further chat is a gap that was not asked for. With one, only
+ * those chats are silent, and the others must still get their turn, or the same
+ * chats would keep them away at each sync. The first silent chat after the run's
+ * time limit ends the asking in any case, so that what was read is saved.
+ */
+function historyWindowReader(args: CollectInstinctArgs): ReadWindow {
+	const budget = args.budget ?? startRunWallClockBudget();
+	let silent = 0;
+	let ended = false;
+	return async (chatId, cursor, limit) => {
+		if (ended) {
+			return {
+				errorClass: INSTINCT_SERVER_ERROR,
+				kind: "gap",
+				message:
+					"Instinct stopped answering, so this chat is left for the next sync.",
+				reason: "temporary_unavailable",
+			};
+		}
+		const window = await readHistoryWindow(args, chatId, cursor, limit);
+		const answered =
+			window.kind === "window" ||
+			window.errorClass !== INSTINCT_SERVER_ERROR ||
+			window.httpStatus !== undefined;
+		silent = answered ? 0 : silent + 1;
+		if (!answered && budget.shouldStop()) {
+			ended = true;
+		} else if (silent >= MAX_SILENT_CHATS) {
+			const failure = transportFailure(
+				await args.graphql(SESSION_QUERY),
+				"authSession",
+			);
+			if (failure !== null && errorCode(failure) === INSTINCT_AUTH_FAILED) {
+				throw failure;
+			}
+			silent = 0;
+			ended = failure !== null;
+		}
+		return window;
+	};
+}
+
 /**
  * Read one chat's history from the newest window down to where this run may
  * stop: the start of the history, or the first window holding an event older
@@ -1768,7 +1883,7 @@ async function readChatHistory(
 		const window: HistoryWindow =
 			page === 0 && first !== undefined
 				? first
-				: await readHistoryWindow(args, chatId, cursor, CHAT_HISTORY_PAGE_SIZE);
+				: await run.readWindow(chatId, cursor, CHAT_HISTORY_PAGE_SIZE);
 		const again = inTail && place !== null && cursor === place.resume;
 		if (page > 0 && !again) {
 			run.olderWindows += 1;
@@ -1961,6 +2076,7 @@ async function hydrateChats(
 	prior: Readonly<Record<string, ChatCheckpoint>>,
 	plan: ChatReadPlan,
 	firstWindows: ReadonlyMap<string, HistoryWindow>,
+	readWindow: ReadWindow,
 	headFingerprints?: HeadFingerprints,
 ): Promise<{
 	readonly marks: Record<string, ChatCheckpoint>;
@@ -1972,6 +2088,7 @@ async function hydrateChats(
 	const run: HistoryRun = {
 		budget: args.budget ?? startRunWallClockBudget(),
 		olderWindows: 0,
+		readWindow,
 	};
 	const paused = new Set<string>();
 	const required: string[] = [];
@@ -2185,6 +2302,7 @@ async function readNewestWindows(
 	args: CollectInstinctArgs,
 	chats: readonly Chat[],
 	wantEvents: boolean,
+	readWindow: ReadWindow,
 ): Promise<Map<string, HistoryWindow>> {
 	const windows = new Map<string, HistoryWindow>();
 	for (const chat of chats) {
@@ -2193,8 +2311,7 @@ async function readNewestWindows(
 		}
 		windows.set(
 			chat.id,
-			await readHistoryWindow(
-				args,
+			await readWindow(
 				chat.id,
 				null,
 				wantEvents ? CHAT_HISTORY_PAGE_SIZE : 1,
@@ -2218,6 +2335,7 @@ type LatestActivity =
 function latestActivity(
 	window: HistoryWindow | undefined,
 	mark: ChatCheckpoint | undefined,
+	range: { since?: string; until?: string } | undefined,
 ): LatestActivity {
 	if (window?.kind === "window") {
 		if (window.events.length === 0) {
@@ -2234,9 +2352,18 @@ function latestActivity(
 			: { at, kind: "known" };
 	}
 	// The newest window did not answer: the newest event an earlier run
-	// delivered is the best known value, a lower bound of the real one.
+	// delivered is the best known value, a lower bound of the real one. Under a
+	// time range that only decides a chat already past `since` with no `until`.
 	if (mark !== undefined && mark.newest_created_at !== null) {
-		return { at: toIso(mark.newest_created_at), kind: "known" };
+		const at = toIso(mark.newest_created_at);
+		const decides =
+			range === undefined ||
+			(range.until === undefined &&
+				at !== null &&
+				Date.parse(at) >= Date.parse(range.since ?? ""));
+		if (decides) {
+			return { at, kind: "known" };
+		}
 	}
 	return {
 		kind: "unknown",
@@ -2275,6 +2402,7 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 	const saved = stateOfAccount(args, account);
 	const prior = readChatCheckpoints(saved);
 	const savedHeads = readHeadFingerprints(saved);
+	const readWindow = historyWindowReader(args);
 
 	if (args.recoveryOnly === true) {
 		// Recovery-only: re-read just the chats earlier runs left gaps for,
@@ -2291,7 +2419,7 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 			});
 		}
 		if (pendingChatGaps(firstGapPage).size > 0) {
-			await hydrateChats(args, [], firstGapPage, prior, plan, new Map());
+			await hydrateChats(args, [], firstGapPage, prior, plan, new Map(), readWindow);
 		}
 		return;
 	}
@@ -2324,35 +2452,55 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 			return saved === undefined ? [] : [[id, saved]];
 		}),
 	);
-	const windows = await readNewestWindows(args, chats, wantEvents);
+	const windows = await readNewestWindows(args, chats, wantEvents, readWindow);
 	const latest = new Map(
 		chats.map(
 			(chat) =>
 				[
 					chat.id,
 					windows.has(chat.id)
-						? latestActivity(windows.get(chat.id), prior[chat.id])
+						? latestActivity(
+								windows.get(chat.id),
+								prior[chat.id],
+								args.scopes?.get("chats")?.time_range,
+							)
 						: undefined,
 				] as const,
 		),
 	);
-	const records = chats.map((chat) => {
-		const known = latest.get(chat.id);
-		return chatRecord(chat, known?.kind === "known" ? known.at : null);
-	});
-	const unknown = chats
-		.filter((chat) => resourceWanted(args, "chats", chat.id))
+	// Under a time range a chat's latest activity decides whether it is in
+	// scope, and an unknown one would be dropped without a word.
+	const bounded = args.scopes?.get("chats")?.time_range !== undefined;
+	const unsure = chats.filter(
+		(chat) =>
+			bounded &&
+			resourceWanted(args, "chats", chat.id) &&
+			latest.get(chat.id)?.kind === "unknown",
+	);
+	// A chat collected before, whose history did not answer, keeps its own
+	// place: it alone is left out of this sync, and the others are saved.
+	const held = new Set(
+		unsure
+			.filter(
+				({ id }) =>
+					windows.get(id)?.kind !== "window" &&
+					(prior[id]?.newest_created_at ?? null) !== null,
+			)
+			.map(({ id }) => id),
+	);
+	const records = chats
+		.filter((chat) => !held.has(chat.id))
+		.map((chat) => {
+			const known = latest.get(chat.id);
+			return chatRecord(chat, known?.kind === "known" ? known.at : null);
+		});
+	const unknown = unsure
 		.map((chat) => latest.get(chat.id))
 		.filter(
 			(value): value is LatestActivity & { kind: "unknown" } =>
 				value?.kind === "unknown",
 		);
-	if (
-		unknown.length > 0 &&
-		args.scopes?.get("chats")?.time_range !== undefined
-	) {
-		// Under a time range a chat's latest activity decides whether it is
-		// in scope, and an unknown one would be dropped without a word.
+	if (unknown.length > held.size) {
 		const retryable = unknown.every((value) => value.retryable);
 		await failStreams(
 			args,
@@ -2368,7 +2516,20 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 	for (const record of records) {
 		await args.emitRecord("chats", record);
 	}
-	await args.emit(buildFullScanCoverageMessage("chats", records.length));
+	const short = notedMissing({
+		ctx: args,
+		considered: records.length + held.size,
+		covered: records.length,
+		message: `Instinct did not answer with the messages of ${String(held.size)} chat(s), so it is unknown whether they fall in the time range. The other chats are saved, and the next sync asks again.`,
+		reason: "instinct_history_deferred",
+		stream: "chats",
+		notedInState: true,
+	});
+	for (const said of held.size > 0
+		? short
+		: [buildFullScanCoverageMessage("chats", records.length)]) {
+		await args.emit(said);
+	}
 	// The per-chat event checkpoints live in the chats STATE, written after
 	// the events and their coverage. A chats-only run carries them forward.
 	let marks: Record<string, ChatCheckpoint> = {};
@@ -2381,6 +2542,7 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 			prior,
 			plan,
 			windows,
+			readWindow,
 			heads,
 		);
 		marks = hydrated.marks;
@@ -2485,6 +2647,7 @@ export type InstinctPageCollectContext = Pick<
 			| "isRecordSelected"
 			| "emittedAt"
 			| "recoveryOnly"
+			| "replacesLists"
 			| "reportStreamFailure"
 			| "requestDetailGapPage"
 		>
@@ -2501,6 +2664,7 @@ export async function collectInstinctOnPage(
 		...(ctx.collectionMode ? { collectionMode: ctx.collectionMode } : {}),
 		...(ctx.detailGaps ? { detailGaps: ctx.detailGaps } : {}),
 		...(ctx.isRecordSelected ? { isRecordSelected: ctx.isRecordSelected } : {}),
+		...(ctx.replacesLists ? { replacesLists: true } : {}),
 		emit: ctx.emit,
 		emitRecord: ctx.emitRecord,
 		graphql: makeInstinctGraphql(ctx.page),

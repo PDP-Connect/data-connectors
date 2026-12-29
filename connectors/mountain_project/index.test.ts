@@ -69,6 +69,8 @@ interface FakePage {
 	evaluate: (
 		fn: unknown,
 		args: { op: string; path?: string },
+		options?: unknown,
+		isolatedContext?: boolean,
 	) => Promise<unknown>;
 	goto: (url: string) => Promise<null>;
 	url: () => string;
@@ -92,13 +94,14 @@ function fakePage(options: {
 			origin = new URL(url).origin;
 			return null;
 		},
-		evaluate: async (_fn, args) => {
+		evaluate: async (_fn, args, _options, isolatedContext = true) => {
 			if (args.op === "origin") return origin;
 			if (args.op === "session") {
 				return {
 					origin,
+					// As in Patchright: the site's variables are only in the page's own world.
 					config:
-						origin === ORIGIN
+						origin === ORIGIN && !isolatedContext
 							? (options.config ?? { isLoggedIn: 1, userId: Number(USER_ID) })
 							: null,
 				};
@@ -787,7 +790,7 @@ test("an empty export proves an empty list", async () => {
 				? csv(`${TODO_CSV.split("\n")[0]}\n`, `${ORIGIN}${path}`)
 				: path === `/user/${USER_ID}`
 					? html(
-							PROFILE_HTML.replace("Sort &amp; Filter All 2", ""),
+							PROFILE_HTML.replace("All 2", "All 0"),
 							`${ORIGIN}${PROFILE_PATH}`,
 						)
 					: signedInSite(path),
@@ -832,7 +835,8 @@ test("a failed profile read fails the profile stream and the exports use a fallb
 	);
 	assert.ok(page.fetched.includes(`/user/${USER_ID}/profile/tick-export`));
 	assert.equal(of(h, "ticks").length, 7);
-	assert.equal(typed(h, "DETAIL_COVERAGE", "ticks").length, 1);
+	// No profile, no count: nothing shows that the export is whole.
+	assert.equal(typed(h, "DETAIL_COVERAGE", "ticks").length, 0);
 });
 
 test("the time range is applied by the runtime and coverage counts only selected ticks", async () => {
@@ -1058,4 +1062,88 @@ test("full refresh replays the complete unchanged Mountain Project export", asyn
 	const full=harness(fakePage({}),ALL,state);
 	await collectMountainProject({...full.ctx,collectionMode:"full_refresh"},{requestDelayMs:0});
 	assert.deepEqual(full.records,first.records);
+});
+
+// The desktop app's full refresh and the phone replace a stored list with the
+// one that arrives without a notice.
+async function replacingSync(change: (profile: string) => string, empty = false) {
+	const page = fakePage({
+		route: (path) => {
+			if (path === `/user/${USER_ID}`)
+				return html(change(PROFILE_HTML), `${ORIGIN}${PROFILE_PATH}`);
+			const answer = signedInSite(path);
+			return empty && path.includes("-export")
+				? csv(
+						(path.includes("/tick-export") ? TICK_CSV : TODO_CSV).split("\n")[0] ?? "",
+						`${ORIGIN}${path}`,
+					)
+				: answer;
+		},
+	});
+	const h = harness(page, ALL);
+	await collectMountainProject(
+		{ ...h.ctx, collectionMode: "full_refresh", replacesLists: true },
+		{ requestDelayMs: 0 },
+	);
+	return h;
+}
+
+const completeness = (h: Harness) =>
+	["ticks", "saved_routes"].map(
+		(stream) => typed(h, "DETAIL_COVERAGE", stream).length,
+	);
+
+test("with no count on the profile page, a replacing app is not told the lists are complete", async () => {
+	const h = await replacingSync((profile) =>
+		profile.replace("View All 7", "Ticks").replace("All 2", "To-Dos"),
+	);
+	assert.deepEqual(completeness(h), [0, 0]);
+	assert.equal(of(h, "ticks").length, 7);
+	assert.equal(of(h, "saved_routes").length, 2);
+	assert.deepEqual(h.failures, []);
+	for (const stream of ["ticks", "saved_routes"]) {
+		assert.match(
+			JSON.stringify(typed(h, "SKIP_RESULT", stream)),
+			/could not be checked/,
+		);
+		assert.equal(typed(h, "STATE", stream).length, 1);
+	}
+});
+
+test("with a matching count, a replacing app is told the lists are complete", async () => {
+	const h = await replacingSync((profile) => profile);
+	assert.deepEqual(completeness(h), [1, 1]);
+	assert.equal(typed(h, "SKIP_RESULT", "ticks").length, 0);
+});
+
+test("a count of 0 is a count, not a missing one", async () => {
+	const h = await replacingSync(
+		(profile) => profile.replace("View All 7", "View All 0").replace("All 2", "All 0"),
+		true,
+	);
+	assert.deepEqual(completeness(h), [1, 1]);
+	assert.equal(typed(h, "SKIP_RESULT", "ticks").length, 0);
+});
+
+test("with a count above the export, a replacing app gets the shorter-list notice", async () => {
+	const h = await replacingSync((profile) => profile.replace("View All 7", "View All 8"));
+	assert.deepEqual(completeness(h), [0, 1]);
+	assert.equal(
+		(typed(h, "SKIP_RESULT", "ticks")[0] as { reason?: string }).reason,
+		"export_shorter_than_profile_count",
+	);
+});
+
+test("a rounded count is not said to be missing", async () => {
+	const h = await replacingSync((profile) =>
+		profile.replace("View All 7", "View All 1.2K").replace("All 2", "All 1.2K"),
+	);
+	assert.deepEqual(completeness(h), [0, 0]);
+	const [said] = typed(h, "SKIP_RESULT", "ticks") as { message?: string }[];
+	const shown = JSON.parse(
+		readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
+	).reason_display_messages.mountain_project_count_unchecked_deferred;
+	for (const sentence of [said?.message, shown]) {
+		assert.match(String(sentence), /showed no exact count/);
+	}
 });

@@ -46,9 +46,10 @@
  * ("don't invent cursors where the platform has none") and the task's
  * explicit instruction to default to full refresh when a stable stop
  * condition can't be justified, this connector performs a FULL REFRESH every
- * run: it walks the order list from the top and does not use a STATE cursor.
- * `manifests/doordash.json` reflects this (`incremental: false`,
- * `coverage_strategy: full_inventory`). Re-evaluate this once a live capture
+ * run: it walks the order list from the top. The one saved position, for
+ * `order_items`, is no place in the list: it remembers orders seen open, so
+ * that an item taken out of an order can be removed (removed-items.ts).
+ * The manifest reflects this (`coverage_strategy: full_inventory`). Re-evaluate this once a live capture
  * shows the real request/response shape.
  *
  * ## Money
@@ -112,9 +113,11 @@ import {
 import {
 	orderItemRecords,
 	orderItems,
+	orderPhase,
 	orderRecord,
 	parseOrdersResponse,
 } from "./parsers.ts";
+import { openRemovedItems } from "./removed-items.ts";
 import { validateRecord } from "./schemas.ts";
 import type { DoorDashOrderNode } from "./types.ts";
 
@@ -425,6 +428,7 @@ export async function collectAllStreams(
 	let itemsCovered = 0;
 	let itemsConsidered = 0;
 	let ordersWithUnreadItems = 0;
+	const removedItems = openRemovedItems(ctx.state?.order_items);
 
 	for (const node of nodes) {
 		const order = orderRecord(node);
@@ -446,12 +450,23 @@ export async function collectAllStreams(
 			itemsConsidered += items.length + (unread ? 1 : 0);
 			// orderItemRecords leaves out an item without a name.
 			if (unread || records.length < items.length) ordersWithUnreadItems += 1;
+			let storable = 0;
 			for (const item of records) {
 				const validation = validateRecord("order_items", item);
 				if (validation.ok) {
 					itemsCovered += 1;
+					storable += 1;
 				}
 				await emitRecord("order_items", item);
+			}
+			for (const id of removedItems.take({
+				id: order.id,
+				listed: items.length,
+				phase: orderPhase(node),
+				records,
+				whole: !unread && storable === items.length,
+			})) {
+				await emitRecord("order_items", { id, deleted: true });
 			}
 		}
 	}
@@ -618,10 +633,23 @@ export async function collectAllStreams(
 		);
 	}
 
-	// Full refresh only (see header comment) — no STATE cursor is emitted for
-	// either stream. Emitting a STATE message here would imply a resumable
-	// incremental cursor this connector cannot honestly claim.
+	// Every sync reads the whole list (see header comment): this position is no
+	// place in it. It only remembers orders whose items can still change. A list
+	// that ended early, or was empty, was reported above with a plain skip, and
+	// hosts keep the position before beside one.
+	const position =
+		wantsItems && incompletePage === null && nodes.length > 0
+			? removedItems.position(invalidMembers === 0)
+			: undefined;
+	if (position) {
+		await emit({ type: "STATE", stream: "order_items", cursor: position });
+	}
 }
+
+export const isDoorDashTombstone = (
+	stream: string,
+	data: Record<string, unknown>,
+): boolean => stream === "order_items" && data.deleted === true;
 
 // ─── Entry ──────────────────────────────────────────────────────────────
 
@@ -646,6 +674,7 @@ if (isMainModule(import.meta.url)) {
 		name: "doordash",
 		browser: { profileName: "doordash" },
 		validateRecord,
+		isTombstone: isDoorDashTombstone,
 		retryablePattern: DOORDASH_RETRYABLE_PATTERN,
 		auth: { kind: "env", required: ["DOORDASH_USERNAME", "DOORDASH_PASSWORD"] },
 		authOptional: true,

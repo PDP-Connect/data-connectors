@@ -1091,8 +1091,10 @@ export function openOrderStreamFingerprintCursor(
 	stream: "orders" | "nutrition",
 	state: unknown,
 	isRecordSelected: BrowserCollectContext["isRecordSelected"],
+	collectionMode?: BrowserCollectContext["collectionMode"],
 ) {
 	return openFingerprintCursor(state, {
+		collectionMode,
 		isRecordSelected: (record) => isRecordSelected?.(stream, record) ?? true,
 	});
 }
@@ -1160,6 +1162,7 @@ async function collectOrderStubs({
 				"nutrition",
 				state.nutrition,
 				isRecordSelected,
+				refreshKnown ? "full_refresh" : undefined,
 			)
 		: null;
 	const tileOffsets = parseTileOffsets(state.nutrition);
@@ -1178,7 +1181,12 @@ async function collectOrderStubs({
 				// (`/fopo/order-details`, live 2026-09-29) render #f3_food_ItemList.
 				ORDER_DETAIL_READY_SELECTOR,
 			);
-			const html = await page.content();
+			const html = await page.content().catch((cause: unknown) => {
+				throw new OrderEnumerationUnprovenError(
+					"Whole Foods could not read the order detail page",
+					{ cause },
+				);
+			});
 			if (isBlockedPage(html) || /<form[^>]*name=["']signIn["']/i.test(html)) {
 				throw new Error(
 					`Whole Foods order ${stub.orderId} detail was blocked or signed out`,
@@ -1549,6 +1557,7 @@ async function collectOrders(
 		"orders",
 		ctx.state.orders,
 		ctx.isRecordSelected,
+		ctx.collectionMode,
 	);
 	const priorResume = parseSearchResume(ctx.state.orders);
 	// Orders seen before make an empty list a contradiction, not a proof.

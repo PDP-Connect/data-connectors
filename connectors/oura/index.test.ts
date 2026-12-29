@@ -2244,3 +2244,47 @@ test("200 seeded paged account journeys with changing ranges and stops keep ever
 		assert.deepEqual(account.missing(), [], "series " + String(series));
 	}
 });
+
+test("a late session without its daily aggregate stays unjoined after a later sync", async () => {
+	const stored = new Map<string, RecordData>();
+	let state: Record<string, unknown> = {};
+	const firstDay = "2026-08-05";
+	const lateDay = "2026-08-04";
+	const lastDay = "2026-08-06";
+	const firstSession = { id: "session-first", day: firstDay };
+	const lateSession = { id: "session-late", day: lateDay };
+	const lastSession = { id: "session-last", day: lastDay };
+	const firstDaily = { id: "daily-first", day: firstDay, score: 72, contributors: { efficiency: 71 } };
+	const correctedDaily = { ...firstDaily, score: 82, contributors: { efficiency: 81 } };
+	const lastDaily = { id: "daily-last", day: lastDay, score: 92, contributors: { efficiency: 91 } };
+	const sync = async (
+		sessions: NonNullable<OuraPageFixture["data"]>,
+		daily: NonNullable<OuraPageFixture["data"]>,
+	) => {
+		const { ctx, records, messages } = makeContext({ state, streams: [{ name: "sleep" }] });
+		await withOuraEndpointPages({
+			sleep: [{ data: sessions, next_token: null }],
+			daily_sleep: [{ data: daily, next_token: null }],
+		}, () => collectOura(ctx, { httpGovernor: unpacedGovernor() }));
+		for (const { stream, data } of records) {
+			assert.equal(stream, "sleep");
+			stored.set(String(data.id), data);
+		}
+		const cursor = lastStateCursor(messages, "sleep");
+		assert.ok(cursor, "carry the actual successful sync position");
+		state = { sleep: cursor };
+	};
+
+	await sync([firstSession], [firstDaily]);
+	await sync([firstSession, lateSession], [correctedDaily]);
+	await sync([lastSession, firstSession], [lastDaily, correctedDaily]);
+	assert.deepEqual(
+		[...stored.entries()].map(([id, row]) => [id, row.sleep_score, row.contributors]).sort(),
+		[
+			["session-first", 82, { efficiency: 81 }],
+			["session-last", 92, { efficiency: 91 }],
+			["session-late", null, {}],
+		],
+		"the late session has no daily document; the other sessions keep their own corrections",
+	);
+});

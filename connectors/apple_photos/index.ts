@@ -84,9 +84,11 @@ import {
 	ReferenceBlobUploadFailure,
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
+import { UnchangedUploads } from "../../packages/polyfill-connectors/src/unchanged-uploads.ts";
 import {
 	advanceCursor,
 	buildPhotoRecord,
+	detectMimeType,
 	formerPhotoId,
 	photoIdForContent,
 	SUPPORTED_EXTENSIONS,
@@ -127,10 +129,23 @@ function resolveExportDir(): string | null {
 	}
 }
 
-/** True if `dir` contains no entries at all (empty top-level listing). */
-async function isEmptyDir(dir: string): Promise<boolean> {
-	const entries = await readdir(dir);
-	return entries.length === 0;
+/**
+ * Whether the export folder can be listed and holds anything. macOS lets an
+ * app see that a folder exists and still refuses to list it until the person
+ * allows it, so "unreadable" is a state of its own.
+ */
+async function exportDirContent(
+	dir: string,
+): Promise<"empty" | "present" | "unreadable"> {
+	try {
+		return (await readdir(dir)).length === 0 ? "empty" : "present";
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException | null)?.code;
+		if (code === "EACCES" || code === "EPERM") {
+			return "unreadable";
+		}
+		throw error;
+	}
 }
 
 function hasSupportedExtension(filename: string): boolean {
@@ -147,6 +162,7 @@ type CoverageReason =
 	| "collected"
 	| "export_dir_empty"
 	| "export_dir_missing"
+	| "export_dir_unreadable"
 	| "blob_upload_incomplete"
 	| "blob_upload_too_large"
 	| "blob_upload_needs_attention"
@@ -204,6 +220,9 @@ function coverageMessage(
 	if (reason === "export_dir_empty") {
 		return "Photo export folder is empty";
 	}
+	if (reason === "export_dir_unreadable") {
+		return "Photo export folder can't be opened";
+	}
 	const found = `Found ${photosFound} ${photosFound === 1 ? "photo" : "photos"} in your export`;
 	const skips =
 		filesSkipped > 0
@@ -244,12 +263,24 @@ async function* walkDir(
 	dir: string,
 	unsupported: Map<string, number>,
 	unreadable: { count: number },
+	nested = false,
 ): AsyncGenerator<DiscoveredFile> {
-	const handle = await opendir(dir);
+	let handle: Awaited<ReturnType<typeof opendir>>;
+	try {
+		handle = await opendir(dir);
+	} catch (error) {
+		// Like a file below: a folder in the export that cannot be opened must
+		// not stop the others. The export folder itself still ends the run.
+		if (nested && isFileLocalStatError(error)) {
+			unreadable.count += 1;
+			return;
+		}
+		throw error;
+	}
 	for await (const entry of handle) {
 		const entryPath = join(dir, entry.name);
 		if (entry.isDirectory()) {
-			yield* walkDir(entryPath, unsupported, unreadable);
+			yield* walkDir(entryPath, unsupported, unreadable, true);
 			continue;
 		}
 		if (!entry.isFile()) {
@@ -314,7 +345,9 @@ async function hydratePhotoOriginal(args: {
 	connectorId: string;
 	fileName: string;
 	filePath: string;
-}): Promise<PhotoOriginalHydration> {
+	/** Asked once the content is known. A stored photo needs no upload. */
+	isStored: (contentSha256: string, sizeBytes: number) => boolean;
+}): Promise<PhotoOriginalHydration | null> {
 	try {
 		const hash = createHash("sha256");
 		let sizeBytes = 0;
@@ -335,6 +368,7 @@ async function hydratePhotoOriginal(args: {
 			throw new Error("The photo changed while it was being read");
 		}
 		const contentSha256 = hash.digest("hex");
+		if (args.isStored(contentSha256, sizeBytes)) return null;
 		const rsUrl = process.env.PDPP_RS_URL || process.env.RS_URL;
 		const uploadToken = process.env.PDPP_BLOB_UPLOAD_TOKEN;
 		let changedBeforeUpload = false;
@@ -422,6 +456,7 @@ runConnector({
 	async collect({
 		state,
 		requested,
+		collectionMode,
 		emit,
 		emitRecord,
 		isRecordSelected,
@@ -445,7 +480,25 @@ runConnector({
 			return;
 		}
 
-		if (await isEmptyDir(dir)) {
+		const content = await exportDirContent(dir);
+		if (content === "unreadable") {
+			await emitCoverageProgress(emit, {
+				reason: "export_dir_unreadable",
+				status: "missing",
+			});
+			await emit({
+				type: "SKIP_RESULT",
+				stream: "photos",
+				reason: "export_not_found",
+				message:
+					"The photo import folder exists, but this app may not open it. On a Mac, allow the app under " +
+					"System Settings → Privacy & Security → Files and Folders, then sync again. " +
+					"Elsewhere, give your user account permission to read the folder.",
+			});
+			return;
+		}
+
+		if (content === "empty") {
 			await emitCoverageProgress(emit, {
 				reason: "export_dir_empty",
 				status: "missing",
@@ -469,8 +522,13 @@ runConnector({
 		// carry an mtime at or before the newest one seen (Finder, ditto,
 		// cp -p and unzip all keep a file's original mtime). So every file is
 		// read on every run, and the cursor only records the latest mtime
-		// seen. Ids derive from content, so a file read before upserts itself.
+		// seen. Ids derive from content, so a file read before is recognised by
+		// it, and is uploaded again only when something in its record changed.
 		const photosState = (state.photos ?? {}) as ApplePhotosState;
+		const uploads = new UnchangedUploads(
+			photosState.fingerprints,
+			collectionMode,
+		);
 		const replacements = trackPhotoReplacements(
 			{ emitRecord, isRecordSelected, conditionalRecords },
 			validateRecord,
@@ -499,13 +557,49 @@ runConnector({
 		await progress("Reading your exported photos");
 
 		for await (const file of walkDir(dir, unsupported, unreadableStats)) {
+			// Before the work, so that photos with nothing new count too.
+			if (fileCount > 0 && fileCount % PROGRESS_INTERVAL_FILES === 0) {
+				connectorDiagnostic("apple_photos", "emit_scan", {
+					files_scanned: fileCount,
+					pass: "emit",
+					phase: "emit",
+				});
+				await progress(`Scanned ${fileCount} photos so far`);
+			}
 			fileCount += 1;
 			const filename = basename(file.path);
+			const what = (contentSha256: string, sizeBytes: number | null) => ({
+				content_sha256: contentSha256,
+				content_type: detectMimeType(filename),
+				file_modified_at: file.mtimeIso,
+				filename,
+				// An older version stored a large file under an id made of its path.
+				former_id:
+					(sizeBytes ?? 0) > DEFAULT_MAX_MEDIA_BYTES
+						? formerPhotoId(file)
+						: null,
+				size_bytes: sizeBytes,
+			});
 			const hydration = await hydratePhotoOriginal({
 				connectorId: CONNECTOR_ID,
 				fileName: filename,
 				filePath: file.path,
+				isStored: (contentSha256, sizeBytes) => {
+					const id = photoIdForContent(contentSha256);
+					if (
+						replacements.isAwaited(id) ||
+						!uploads.isUnchanged(id, what(contentSha256, sizeBytes))
+					) {
+						return false;
+					}
+					replacements.leaveAsStored(id);
+					return true;
+				},
 			});
+			if (hydration === null) {
+				latest = advanceCursor(latest, file.mtimeIso);
+				continue;
+			}
 			if (hydration.hydrationStatus === "unavailable") {
 				await reportBlobUploadGap();
 			}
@@ -530,21 +624,12 @@ runConnector({
 			// Older versions used a path+size id for originals over their cap.
 			// Group each former id during the scan; only a hydrated, selected,
 			// accepted replacement may release it after the scan has finished.
-			await replacements.emitRecord(
+			const said = what(contentSha256, hydration.sizeBytes);
+			const accepted = await replacements.emitRecord(
 				record,
-				(hydration.sizeBytes ?? 0) > DEFAULT_MAX_MEDIA_BYTES
-					? formerPhotoId(file)
-					: undefined,
+				said.former_id ?? undefined,
 			);
-
-			if (fileCount % PROGRESS_INTERVAL_FILES === 0) {
-				connectorDiagnostic("apple_photos", "emit_scan", {
-					files_scanned: fileCount,
-					pass: "emit",
-					phase: "emit",
-				});
-				await progress(`Scanned ${fileCount} photos so far`);
-			}
+			if (accepted) uploads.remember(record.id, said);
 		}
 
 		unreadableFiles += unreadableStats.count;
@@ -606,7 +691,7 @@ runConnector({
 				stream: "photos",
 				reason: "photo_file_read_incomplete",
 				message:
-					"Some Apple Photos files could not be read. Retry to import them.",
+					"Some Apple Photos files or folders could not be read. Retry to import them.",
 				diagnostics: { unreadable_file_count: unreadableFiles },
 				recovery_hint: { action: "retry_by_runtime", retryable: true },
 			});
@@ -658,11 +743,13 @@ runConnector({
 		// off the list once they upload.
 		if (retryableUploads + rejectedUploads + unreadableFiles > 0) return;
 
+		const fingerprints = uploads.toState();
 		await emit({
 			type: "STATE",
 			stream: "photos",
 			cursor: {
 				last_modified: latest,
+				...(Object.keys(fingerprints).length > 0 ? { fingerprints } : {}),
 				...(replacements.hydratedIds().length > 0
 					? { hydrated_ids: replacements.hydratedIds() }
 					: {}),

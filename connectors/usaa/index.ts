@@ -68,7 +68,9 @@ import {
 import {
 	type FingerprintCursor,
 	openFingerprintCursor,
+	recordFingerprint,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { type NotedMissing, notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts";
 import { readPlaywrightDownloadBufferDetailed } from "../../packages/polyfill-connectors/src/playwright-download.ts";
 import { statementFingerprintExcludeKeys } from "../../packages/polyfill-connectors/src/statement-content-fingerprint.ts";
@@ -83,6 +85,7 @@ import {
 	type InboxCoverageRow,
 } from "./inbox-coverage.ts";
 import {
+	accountId,
 	buildAccountRecord,
 	buildAccountStatsRecord,
 	buildCandidateStarts,
@@ -267,6 +270,8 @@ export interface EmitDeps {
 	credentials?: Readonly<Record<string, string>>;
 	emit: EmitFn;
 	emitRecord: EmitRecordFn;
+	/** Which app is syncing, for the notice of missing days. */
+	host?: NotedMissing["ctx"];
 	itemNotRead?: BrowserCollectContext["itemNotRead"];
 	reauthenticate?: (input: {
 		context: BrowserContext;
@@ -347,6 +352,7 @@ export function buildIndexRows(
 				account_id: resolveAccountIdForRef(accountReference ?? "", accounts),
 				title: d.title,
 				date_delivered: isoDate(d.date_delivered),
+				date_listed: d.date_delivered,
 				account_reference: accountReference,
 			};
 		});
@@ -359,6 +365,9 @@ export function buildIndexRows(
  *  `emitEntity` defaults to `true` so legacy callers (and tests that pass no
  *  options) keep emitting the entity record + STATE unchanged. */
 export interface AccountsEmitOptions {
+	priorAmbiguousAccountIds?: readonly string[];
+	priorAccountIdentityBindings?: Readonly<Record<string,string>>;
+	priorAccountFingerprints?: ReadonlyMap<string,string>;
 	collectionMode?: BrowserCollectContext["collectionMode"];
 	emitEntity?: boolean;
 	emitStats?: boolean;
@@ -405,9 +414,37 @@ export async function emitAccountsStream(
 	// the gate; a future pre-gate drop would raise `considered` (accounts.length)
 	// without raising `covered`, leaving an honest `partial`.
 	let entityCovered = 0;
+	const candidateCounts = new Map<string, number>();
 	for (const a of accounts) {
+		const id = accountId(a);
+		candidateCounts.set(id, (candidateCounts.get(id) ?? 0) + 1);
+	}
+	const ambiguous = new Set(options.priorAmbiguousAccountIds ?? []);
+	for (const [id, count] of candidateCounts) if (count > 1) ambiguous.add(id);
+	const identities = new Map(Object.entries(options.priorAccountIdentityBindings ?? {}));
+	// Reuse a known old raw-text identity, but only with exact current tile
+	// fingerprint evidence. The raw text of a past changed balance is unknown.
+	for (const a of accounts) {
+		const candidate = accountId(a), legacy = hashId(a.raw_text);
+		if (a.account_id_raw || ambiguous.has(candidate) || identities.has(candidate) || candidate === legacy) continue;
+		const prior = fingerprintCursor?.priorFingerprint(legacy) ?? options.priorAccountFingerprints?.get(legacy);
+		if (prior === recordFingerprint(buildAccountRecord(a,emittedAt,legacy),["fetched_at"])) identities.set(candidate,legacy);
+	}
+	const chosen = (a: DashboardAccount) => {
+		const candidate = accountId(a);
+		return a.account_id_raw ? candidate : ambiguous.has(candidate) ? hashId(a.raw_text) : identities.get(candidate) ?? candidate;
+	};
+	const resolvedCounts = new Map<string,number>();
+	for (const a of accounts) resolvedCounts.set(chosen(a),(resolvedCounts.get(chosen(a)) ?? 0)+1);
+	for (const a of accounts) if(!a.account_id_raw && (resolvedCounts.get(chosen(a)) ?? 0)>1) ambiguous.add(accountId(a));
+	const identityFacts = {
+		...(ambiguous.size ? {ambiguous_account_ids:[...ambiguous].sort()} : {}),
+		...(identities.size ? {account_identity_bindings:Object.fromEntries(identities)} : {}),
+	};
+	for (const a of accounts) {
+		const id = chosen(a);
 		if (emitEntity) {
-			const rec = buildAccountRecord(a, emittedAt);
+			const rec = buildAccountRecord(a, emittedAt, id);
 			if (!fingerprintCursor || fingerprintCursor.shouldEmit(rec)) {
 				await deps.emitRecord("accounts", rec);
 			}
@@ -425,7 +462,7 @@ export async function emitAccountsStream(
 		if (emitStats) {
 			await deps.emitRecord(
 				"account_stats",
-				buildAccountStatsRecord(a, observedOn),
+				buildAccountStatsRecord(a, observedOn, id),
 			);
 		}
 	}
@@ -433,7 +470,7 @@ export async function emitAccountsStream(
 		await deps.emit({
 			type: "STATE",
 			stream: "account_stats",
-			cursor: { observed_on: observedOn, fetched_at: nowIso() },
+			cursor: { observed_on: observedOn, fetched_at: nowIso(), ...identityFacts },
 		});
 		// `account_stats` is `singleton_presence`: a daily snapshot re-derived
 		// from the same full account-dashboard scan every run. buildAccountStatsRecord
@@ -459,7 +496,7 @@ export async function emitAccountsStream(
 		await deps.emit({
 			type: "STATE",
 			stream: "accounts",
-			cursor: { fetched_at: nowIso() },
+			cursor: { fetched_at: nowIso(), ...identityFacts },
 		});
 		return;
 	}
@@ -484,7 +521,7 @@ export async function emitAccountsStream(
 	// Accounts enumeration is a full dashboard scan: prune fingerprints for
 	// accounts no longer present so a re-added account re-emits.
 	fingerprintCursor.dropUnseenIds();
-	const cursor: Record<string, unknown> = { fetched_at: nowIso() };
+	const cursor: Record<string, unknown> = { fetched_at: nowIso(), ...identityFacts };
 	if (fingerprintCursor.size() > 0) {
 		cursor.fingerprints = fingerprintCursor.toState();
 	}
@@ -528,6 +565,17 @@ async function maybeRunAccountsStreams(
 			emitEntity: wantsAccounts,
 			emitStats: wantsAccountStats,
 			collectionMode,
+			priorAccountFingerprints: readPriorAccountFingerprints(state),
+			priorAccountIdentityBindings: Object.fromEntries([state.accounts,state.account_stats].flatMap(value => {
+				const bindings=value && typeof value === "object" ? (value as Record<string,unknown>).account_identity_bindings : null;
+				return bindings && typeof bindings === "object" && !Array.isArray(bindings)
+					? Object.entries(bindings).filter(([k,v]): boolean => /^[0-9a-f]{32}$/.test(k) && typeof v === "string" && /^[0-9a-f]{32}$/.test(v)) as [string,string][]
+					: [];
+			})),
+			priorAmbiguousAccountIds: [state.accounts, state.account_stats].flatMap(value => {
+				const ids = value && typeof value === "object" ? (value as Record<string,unknown>).ambiguous_account_ids : null;
+				return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === "string") : [];
+			}),
 		},
 	);
 }
@@ -1152,9 +1200,13 @@ export function readPriorTransactionFingerprints(
 export interface TransactionFingerprintCursor extends FingerprintCursor {
 	/** Whether an earlier run stored this record, as far as its position says. */
 	isStored: (id: string) => boolean;
+	/** Whether the current request covers a reconciliation date. */
+	coversExportDate?: (date: string) => boolean;
 	/** Whether the owner has this record after this run: the request covers its
 	 *  date, or an earlier run stored it. */
 	isKept: (id: string, date: string) => boolean;
+	/** Whether this record is stored now: sent in this run, or by an earlier one. */
+	holds: (id: string) => boolean;
 	markDeleted: (id: string) => void;
 	/** Whether to delete this record: the request covers its date, and no
 	 *  earlier run deleted it or `isResend`. */
@@ -1184,9 +1236,18 @@ export function openTransactionFingerprintCursor(
 		since !== undefined && String(date) < since;
 	const isStored = (id: string): boolean =>
 		cursor.priorFingerprint(id) !== undefined && !isDeleted(id);
+	const toState = () => ({
+		...cursor.toState(),
+		...Object.fromEntries([...deleted].map((id) => [id, DELETED])),
+	});
 	return {
 		...cursor,
 		isStored,
+		holds: (id) => {
+			const held = toState()[id];
+			return held !== undefined && held !== DELETED;
+		},
+		coversExportDate: date => !isWithheld(date) && (until === undefined || date < until),
 		isKept: (id, date) =>
 			isStored(id) ||
 			!(isWithheld(date) || (until !== undefined && date >= until)),
@@ -1202,29 +1263,35 @@ export function openTransactionFingerprintCursor(
 			const changed = cursor.shouldEmit(data);
 			return deleted.delete(String(data.id)) || changed;
 		},
-		toState: () => ({
-			...cursor.toState(),
-			...Object.fromEntries([...deleted].map((id) => [id, DELETED])),
-		}),
+		toState,
 	};
 }
 
-/** Delete a transaction, once unless `isResend`. */
+/** Delete a transaction, once unless `isResend`. `replacedBy` is the row that
+ *  takes its place: named only when it is stored, so that a host that checks
+ *  keeps the old one until then. */
 async function deleteTransaction(
 	deps: EmitDeps,
 	fingerprintCursor: TransactionFingerprintCursor | undefined,
 	record: { account_id: string; date: string; id: string },
 	isResend = false,
+	replacedBy?: string,
 ): Promise<void> {
 	if (!fingerprintCursor?.shouldDelete(record, isResend)) {
 		return;
 	}
-	await deps.emitRecord("transactions", {
-		id: record.id,
-		account_id: record.account_id,
-		date: record.date,
-		deleted: true,
-	});
+	await deps.emitRecord(
+		"transactions",
+		{
+			id: record.id,
+			account_id: record.account_id,
+			date: record.date,
+			deleted: true,
+		},
+		replacedBy && fingerprintCursor.holds(replacedBy)
+			? { replacedBy: [replacedBy] }
+			: {},
+	);
 	fingerprintCursor.markDeleted(record.id);
 }
 
@@ -2720,6 +2787,7 @@ export async function emitCsvTransactions(
 	/** The export rows in the saved position. */
 	priorExported: TransactionsAccountCursor["exported"] = {},
 	period?: PendingExportWindow,
+	completeWindow?: PendingExportWindow,
 ): Promise<CsvTransactionEmitResult> {
 	const text = await readFile(csvPath, "utf8");
 	const { rows, malformed: malformedQuotes } = parseCsvWithIntegrity(text);
@@ -2752,10 +2820,15 @@ export async function emitCsvTransactions(
 	const dataRows =
 		rows.slice(1).filter((row) => row.some((field) => field.trim())).length -
 		pendingTxns.length;
+	// Rows of the saved day and none in the file: the late-start rule says it,
+	// in a form that keeps the saved place.
+	const savedRowKnown = Object.values(priorExported).some(
+		([date]) => date === priorLastDate,
+	);
 	if (
 		txns.length === 0 &&
 		!malformed &&
-		(dataRows > 0 || !pendingTxns.length)
+		(dataRows > 0 || (!pendingTxns.length && !savedRowKnown))
 	) {
 		await deps.emit({
 			type: "SKIP_RESULT",
@@ -2832,6 +2905,48 @@ export async function emitCsvTransactions(
 	for (const t of pendingTxns) {
 		if (fingerprintCursor?.isStored(t.id)) {
 			await deleteTransaction(deps, fingerprintCursor, t);
+		}
+	}
+	// Reconcile only a fully readable, nonempty export of the complete
+	// requested window for an unambiguous account. Keep five days at both
+	// edges because a bank correction can move the transaction date. A file
+	// can also end early: neither its first nor last observed date proves
+	// that all the rows of that day were returned.
+	if (completeWindow && a.account_id_raw && !malformed && txns.length === dataRows &&
+		txns.some(t => t.account_id === txnAccountId && t.date >= completeWindow.since && t.date <= completeWindow.until)) {
+		const present = new Set([...txns, ...pendingTxns].map(t => t.id));
+		let observedFirst = Infinity;
+		let observedLast = -Infinity;
+		for (const t of txns) {
+			if (t.account_id !== txnAccountId) continue;
+			const at = Date.parse(t.date);
+			observedFirst = Math.min(observedFirst, at);
+			observedLast = Math.max(observedLast, at);
+		}
+		const first = Math.max(Date.parse(completeWindow.since) + 5 * 86400000, observedFirst);
+		const last = Math.min(Date.parse(completeWindow.until) - 5 * 86400000, observedLast);
+		let eligible = 0;
+		const absent: {id: string; date: string; account_id: string}[] = [];
+		for (const [id, entry] of Object.entries(priorExported)) {
+			if (!Array.isArray(entry) || entry.length !== 2 || typeof entry[0] !== "string" ||
+				!/^[0-9a-f]{32}$/.test(id) || !Number.isSafeInteger(entry[1])) continue;
+			const [date] = entry;
+			const at = Date.parse(date);
+			if (/^\d{4}-\d{2}-\d{2}$/.test(date) && Number.isFinite(at) &&
+				new Date(at).toISOString().slice(0,10) === date && at > first && at < last &&
+				fingerprintCursor?.isStored(id) && fingerprintCursor.coversExportDate?.(date)) {
+				eligible += 1;
+				if (!present.has(id)) absent.push({id,date,account_id:txnAccountId});
+			}
+		}
+		// A large hole can be a truncated file rather than bank corrections.
+		// Keep the entire candidate set and its stored fingerprints for later.
+		if (absent.length > 3 && absent.length * 5 > eligible) {
+			await deps.emit({type:"PROGRESS",stream:"transactions",message:`Deferred ${absent.length} possible transaction corrections; the export may be incomplete.`});
+		} else {
+			for (const record of absent) {
+				await deleteTransaction(deps, fingerprintCursor, record);
+			}
 		}
 	}
 	const [pendingSince] = pendingTxns.map((t) => t.date).sort();
@@ -3116,7 +3231,22 @@ export async function emitTransactionsDetailCoverage(
 	outcomes: readonly AccountTransactionOutcome[],
 	enumerationComplete: boolean,
 	wantsAccounts = true,
+	/** Accounts whose saved day this run held, for a file that began late. */
+	lateStarts = 0,
 ): Promise<void> {
+	const notice =
+		lateStarts > 0
+			? notedMissing({
+					ctx: deps.host ?? {},
+					considered: lateStarts,
+					covered: 0,
+					message:
+						"A USAA file started later than expected, so some days are missing. The next sync asks for them again.",
+					reason: "transactions_late_start_deferred",
+					stream: "transactions",
+					notedInState: true,
+				})
+			: [];
 	// A partial sweep's `outcomes` (whatever accounts were reached before a
 	// session death) is never the true denominator, even when non-empty — so
 	// suppress unconditionally on `!enumerationComplete`, not only when
@@ -3125,6 +3255,7 @@ export async function emitTransactionsDetailCoverage(
 		!enumerationComplete &&
 		!outcomes.some((outcome) => outcome.kind === "unaccounted")
 	) {
+		for (const message of notice) await deps.emit(message);
 		return;
 	}
 	const coverage = buildKnownDetailCoverage({
@@ -3135,16 +3266,23 @@ export async function emitTransactionsDetailCoverage(
 	});
 	if (wantsAccounts) {
 		await deps.emit(coverage);
+		for (const message of notice) await deps.emit(message);
 		return;
 	}
+	// This report has the same name as the notice's, and a stream has one: the
+	// held accounts are left out of what it counts as covered.
+	const counted = notice.some((message) => message.type === "DETAIL_COVERAGE");
 	await emitDetailCoverage(deps, {
 		stream: "transactions",
 		stateStream: "transactions",
 		requiredKeys: [],
 		hydratedKeys: [],
 		considered: outcomes.length,
-		covered: coverage.hydrated_keys.length,
+		covered: coverage.hydrated_keys.length - (counted ? lateStarts : 0),
 	});
+	for (const message of notice) {
+		if (message.type !== "DETAIL_COVERAGE") await deps.emit(message);
+	}
 }
 
 export interface PendingExportWindow {
@@ -3239,6 +3377,36 @@ function dayBegunInEveryState(): string {
 	}).format(new Date());
 }
 
+/**
+ * The saved day is the day of a row the export gave. A file that starts after
+ * it, or has no rows, lacks that row: `hold` the day, until a second file
+ * starts on the same day or later. No rows counts as after every day.
+ * `late_start` is what to save.
+ */
+function lateFile(
+	priorLastDate: string | null,
+	prior: Partial<TransactionsAccountCursor> | undefined,
+	usedSince: string | null,
+	firstDate: string | undefined,
+	untilDate: string,
+): { hold: boolean; late_start?: string } {
+	if (
+		priorLastDate === null ||
+		usedSince === null ||
+		usedSince > priorLastDate ||
+		(firstDate !== undefined && firstDate <= priorLastDate) ||
+		!Object.values(prior?.exported ?? {}).some(
+			([date]) => date === priorLastDate,
+		)
+	)
+		return { hold: false };
+	const held = prior?.late_start;
+	if (held === undefined || (firstDate !== undefined && firstDate < held))
+		return { hold: true, late_start: firstDate ?? untilDate };
+	// Accepted. An empty file moves no day, so keep that it was accepted.
+	return { hold: false, ...(firstDate === undefined ? { late_start: held } : {}) };
+}
+
 export async function processAccountTransactions(
 	deps: EmitDeps,
 	context: BrowserContext,
@@ -3325,7 +3493,16 @@ export async function processAccountTransactions(
 	const carried: Partial<TransactionsAccountCursor> = {
 		...(prior?.exported ? { exported: prior.exported } : {}),
 		...(prior?.pending_since ? { pending_since: prior.pending_since } : {}),
+		// A sync that fails in between does not start the count again.
+		...(prior?.late_start ? { late_start: prior.late_start } : {}),
 	};
+	const sayLate = () =>
+		deps.emit({
+			type: "PROGRESS",
+			stream: "transactions",
+			message:
+				"A USAA file started later than expected. The next sync asks for those days again.",
+		});
 	const uncoveredWindow: AccountTransactionResult = {
 		...carried,
 		last_date: priorLastDate,
@@ -3340,8 +3517,17 @@ export async function processAccountTransactions(
 	if (!csvPath) {
 		if (exportEmpty && incompleteWindow) return uncoveredWindow;
 		if (exportEmpty) {
+			const late = lateFile(
+				priorLastDate,
+				prior,
+				usedSince,
+				undefined,
+				untilDate,
+			);
+			if (late.hold) await sayLate();
 			return {
 				...(prior?.exported ? { exported: prior.exported } : {}),
+				...(late.late_start ? { late_start: late.late_start } : {}),
 				last_date: priorLastDate || usedSince || null,
 				outcome: { accountId, kind: "no_activity" },
 			};
@@ -3373,6 +3559,7 @@ export async function processAccountTransactions(
 		fingerprintCursor,
 		prior?.exported,
 		!incompleteWindow && usedSince !== null ? continuation : undefined,
+		!incompleteWindow && usedSince !== null ? {since:usedSince,until:untilDate} : undefined,
 	);
 	const result = classifyCsvTransactionResult(
 		accountId,
@@ -3389,12 +3576,20 @@ export async function processAccountTransactions(
 	// Keep useful suffix records, but neither advance the original watermark
 	// nor acknowledge a served account gap until the requested window succeeds.
 	if (incompleteWindow) return { ...uncoveredWindow, ...exported };
+	const [firstDate] = Object.values(csvResult.exported).map(([date]) => date).sort();
+	const late =
+		result.outcome.kind === "gap"
+			? { hold: false }
+			: lateFile(priorLastDate, prior, usedSince, firstDate, untilDate);
+	if (late.hold) await sayLate();
 	return result.outcome.kind === "gap"
 		? { ...carried, ...result, ...exported, pending_export: continuation,
 			...(csvResult.partialGapReported ? { partialGapReported: true as const } : {}),
 		}
 		: {
 				...result,
+				...(late.hold ? { last_date: priorLastDate } : {}),
+				...(late.late_start ? { late_start: late.late_start } : {}),
 				...exported,
 				...(csvResult.pendingSince
 					? { pending_since: csvResult.pendingSince }
@@ -3486,6 +3681,7 @@ export async function runTransactionsStream(
 		TRANSACTION_ACCOUNT_TYPE_RE.test(a.account_type),
 	);
 	const outcomes: AccountTransactionOutcome[] = [];
+	let lateStarts = 0;
 	for (let i = 0; i < transactionAccounts.length; i += 1) {
 		const a = transactionAccounts[i];
 		if (!a) {
@@ -3535,6 +3731,9 @@ export async function runTransactionsStream(
 			continue;
 		}
 		outcomes.push(result.outcome);
+		// Held by this run: a day kept from before was said then, or accepted.
+		if (result.late_start && result.late_start !== perAccState?.late_start)
+			lateStarts += 1;
 		if (result.outcome.kind === "gap" && !result.partialGapReported) {
 			await deps.emit(
 				buildAccountTransactionDetailGap(result.outcome, result.pending_export),
@@ -3551,6 +3750,7 @@ export async function runTransactionsStream(
 		// Persist unresolved windows even without a watermark; replacing clears settled metadata.
 		transactionsCursor[accountKey] = {
 			last_date: result.last_date,
+			...(result.late_start ? { late_start: result.late_start } : {}),
 			...(result.exported ? { exported: result.exported } : {}),
 			...(result.pending_since ? { pending_since: result.pending_since } : {}),
 			...(result.pending_export
@@ -3575,6 +3775,7 @@ export async function runTransactionsStream(
 		outcomes,
 		!streamState.sessionDeadMidRun,
 		requested.has("accounts"),
+		lateStarts,
 	);
 	return transactionsCursor;
 }
@@ -3711,7 +3912,11 @@ async function readPdfStatement(
 	acct: StatementOwner | null,
 	counters: PdfParseCounters,
 	formerAccountId: string | null,
-): Promise<{ superseded: StatementTxnRecord[]; txns: StatementTxnRecord[] }> {
+): Promise<{
+	newIdOf?: Map<string, string> | undefined;
+	superseded: StatementTxnRecord[];
+	txns: StatementTxnRecord[];
+}> {
 	const nothing = { superseded: [], txns: [] };
 	if (!shouldParseStatementTitle(row.title || "")) {
 		return nothing;
@@ -3727,7 +3932,17 @@ async function readPdfStatement(
 			period,
 			formerAccountId,
 		});
-		const { superseded, txns, parseMeta, reconciliation } = parsed;
+		const { newIdOf, superseded, txns, parseMeta, reconciliation } = parsed;
+		if (parsed.isUndated) {
+			counters.unknownTemplates += 1;
+			await deps.emit({
+				type: "SKIP_RESULT",
+				stream: "transactions",
+				reason: "pdf_template_unknown",
+				message: `No date could be read for the statement at row ${row.rowIndex + 1}, so its transactions were not saved`,
+			});
+			return nothing;
+		}
 		// The completeness anchor: USAA's own printed period totals say what
 		// this period's transactions must sum to. Report a failed reconciliation
 		// BEFORE the empty-parse early return below, because "the balance moved
@@ -3756,9 +3971,17 @@ async function readPdfStatement(
 			});
 			return nothing;
 		}
+		if (parsed.unreadLines > 0) {
+			await deps.emit({
+				type: "SKIP_RESULT",
+				stream: "transactions",
+				reason: "pdf_parse_failed",
+				message: `${parsed.unreadLines} line(s) of the statement at row ${row.rowIndex + 1} could not be read`,
+			});
+		}
 		counters.pdfTxnCount += txns.length;
 		counters.parsedStatements += 1;
-		return { superseded, txns };
+		return { newIdOf, superseded, txns };
 	} catch (err) {
 		await deps.emit({
 			type: "SKIP_RESULT",
@@ -3791,6 +4014,7 @@ export async function emitPdfStatementTransactions(
 	// list the same record.
 	const rows = new Map<string, StatementTxnRecord>();
 	const superseded: StatementTxnRecord[] = [];
+	const newIdOf = new Map<string, string>();
 	const byAccount = new Map<string, Map<string, StatementTxnRecord>>();
 	const cards = new Set<string>();
 	const owners = rememberAccounts(position.accounts, accounts);
@@ -3811,6 +4035,9 @@ export async function emitPdfStatementTransactions(
 			ownId ? listed.account_reference : null,
 		);
 		superseded.push(...read.superseded);
+		for (const [old, next] of read.newIdOf ?? []) {
+			newIdOf.set(old, next);
+		}
 		const key = isProven && (account?.account_id_raw || account?.last_four);
 		if (key && statementKind(account) === "credit_card") {
 			cards.add(key);
@@ -3823,19 +4050,22 @@ export async function emitPdfStatementTransactions(
 		}
 	}
 	const inExport: StatementTxnRecord[] = [];
+	const exportIdOf = new Map<string, string>();
 	// A run that fails keeps what it stored and deleted, but not its position.
 	// So the position cannot say which one of several equal rows is stored, and
 	// these are sent every time.
 	const resend = new Set<string>();
 	for (const [key, own] of byAccount) {
-		const { contested, paired } = pairWithExport(
+		const { contested, paired, replacedBy } = pairWithExport(
 			[...own.values()],
 			Object.entries((position as TransactionsPriorState)[key]?.exported ?? {})
 				.filter(([id, [date]]) => fingerprintCursor?.isKept(id, date) ?? true)
-				.map(([, row]) => row),
+				.map(([id, [date, amount]]) => [date, amount, id] as const),
 			cards.has(key),
 		);
 		for (const t of paired) {
+			const exportId = replacedBy.get(t);
+			if (exportId) exportIdOf.set(t.id, exportId);
 			inExport.push(t);
 			rows.delete(t.id);
 		}
@@ -3863,11 +4093,15 @@ export async function emitPdfStatementTransactions(
 	];
 	for (const record of stale) {
 		if (!rows.has(record.id)) {
+			const next = newIdOf.get(record.id) ?? record.id;
 			await deleteTransaction(
 				deps,
 				fingerprintCursor,
 				record,
 				resend.has(record.id),
+				exportIdOf.get(record.id) ??
+					exportIdOf.get(next) ??
+					(next === record.id ? undefined : next),
 			);
 		}
 	}
@@ -4081,7 +4315,9 @@ export async function runInboxStream(
 		const resolvedRows: InboxCoverageRow[] = [];
 		for (const m of msgs) {
 			const record = buildInboxMessageRecord(m, year, nowIso());
-			resolvedRows.push({ resolved: record !== null });
+			// A message with a date in a form not known is kept, but is not all
+			// of what the page showed, so it does not count.
+			resolvedRows.push({ resolved: Boolean(record?.date_received) });
 			if (!record) {
 				continue;
 			}
@@ -4136,7 +4372,7 @@ export async function runInboxStream(
 				type: "SKIP_RESULT",
 				stream: "inbox_messages",
 				reason: "inbox_rows_unresolved",
-				message: `Inbox scrape found ${inboxCoverage.considered} row(s) but none resolved into a record (likely a table structure change); retry by runtime`,
+				message: `Inbox scrape found ${inboxCoverage.considered} row(s) but read no date from any of them (likely a table structure change); retry by runtime`,
 				diagnostics: { considered: inboxCoverage.considered },
 			});
 		}
@@ -4746,6 +4982,7 @@ export async function collectUsaa(ctx: BrowserCollectContext): Promise<void> {
 		credentials: ctx.credentials,
 		emit,
 		emitRecord,
+		host: ctx,
 		itemNotRead: ctx.itemNotRead,
 		servedAccountTransactionGaps,
 		servedAccountTransactionWindows: buildServedAccountTransactionWindowLookup(

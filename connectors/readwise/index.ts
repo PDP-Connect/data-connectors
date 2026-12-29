@@ -23,6 +23,9 @@ const CURSOR_SKEW_MS = 5 * 60 * 1000;
 // second update at that time becomes visible only after the previous export.
 const CURSOR_BOUNDARY_REPLAY_MS = 1000;
 
+/** Books asked for by id in one request, so that its address stays short. */
+const BOOKS_PER_REQUEST = 100;
+
 type ReadPage = ReturnType<typeof createExportReader>;
 type ReadwiseContext = Pick<
 	CollectContext,
@@ -49,6 +52,27 @@ function checkpointTime(value: unknown): number {
 	return Number.NaN;
 }
 
+/** Eight characters for what each highlight repeats of its book. */
+async function bookMark(book: ReadwiseBook): Promise<string> {
+	const { title, author, category } = bookRecord(book);
+	const digest = await crypto.subtle.digest(
+		"SHA-256",
+		new TextEncoder().encode(JSON.stringify([title, author, category])),
+	);
+	return Buffer.from(digest).toString("hex").slice(0, 8);
+}
+
+function savedBookMarks(value: unknown): Map<string, string> {
+	const marks = (value as { books?: unknown } | null | undefined)?.books;
+	return new Map(
+		Object.entries(
+			typeof marks === "object" && marks !== null ? marks : {},
+		).filter(
+			(entry): entry is [string, string] => typeof entry[1] === "string",
+		),
+	);
+}
+
 /** Collect the selected streams through the end of the Readwise export window. */
 export async function collectReadwise(
 	ctx: ReadwiseContext,
@@ -68,10 +92,14 @@ export async function collectReadwise(
 	const updatedAfter =
 		ctx.collectionMode === "full_refresh" || !Number.isFinite(earliest)
 			? null
-			: new Date(Math.max(earliest - CURSOR_BOUNDARY_REPLAY_MS, -8.64e15))
-					.toISOString();
-	const seen = new Set<string>();
-	let cursor: string | null = null;
+			: new Date(
+					Math.max(earliest - CURSOR_BOUNDARY_REPLAY_MS, -8.64e15),
+				).toISOString();
+	// A renamed book comes with its changed highlights only. The others repeat
+	// its old title, so they are then read again.
+	const bookMarks = savedBookMarks(ctx.state.highlights);
+	const renamedBooks = new Set<string>();
+	const sentHighlights = new Set<string>();
 	const counts = {
 		books: { considered: 0, covered: 0 },
 		highlights: { considered: 0, covered: 0 },
@@ -102,28 +130,59 @@ export async function collectReadwise(
 			await emitSelected("books", bookRecord(book));
 		}
 		if (ctx.requested.has("highlights")) {
+			const bookId = String(book.user_book_id);
+			const mark = await bookMark(book);
+			if (
+				updatedAfter !== null &&
+				!book.is_deleted &&
+				bookMarks.get(bookId) !== mark
+			)
+				renamedBooks.add(bookId);
+			bookMarks.set(bookId, mark);
 			for (const highlight of book.highlights ?? []) {
+				if (updatedAfter !== null) sentHighlights.add(String(highlight.id));
 				await emitSelected("highlights", highlightRecord(highlight, book));
 			}
 		}
 	};
-	do {
-		const page = await readPage(token, cursor, updatedAfter, emitBook);
-		for (const book of page.results) {
-			await emitBook(book);
+	const emitOtherHighlights = async (book: ReadwiseBook): Promise<void> => {
+		for (const highlight of book.highlights ?? []) {
+			if (sentHighlights.has(String(highlight.id))) continue;
+			await emitSelected("highlights", highlightRecord(highlight, book));
 		}
-		await ctx.progress(
-			`Collected ${counts.books.covered} books and ${counts.highlights.covered} highlights`,
-		);
-		cursor = page.nextPageCursor;
-		if (cursor !== null && seen.has(cursor))
-			throw new Error("readwise_pagination_cycle");
-		if (cursor !== null) seen.add(cursor);
-	} while (cursor !== null);
-
-	const checkpoint = {
-		updated_after: new Date(runStartedAt - CURSOR_SKEW_MS).toISOString(),
 	};
+	const readExport = async (
+		after: string | null,
+		onBook: typeof emitBook,
+		bookIds?: readonly string[],
+	): Promise<void> => {
+		const seen = new Set<string>();
+		let cursor: string | null = null;
+		do {
+			const page = await readPage(token, cursor, after, onBook, bookIds);
+			for (const book of page.results) {
+				await onBook(book);
+			}
+			await ctx.progress(
+				`Collected ${counts.books.covered} books and ${counts.highlights.covered} highlights`,
+			);
+			cursor = page.nextPageCursor;
+			if (cursor !== null && seen.has(cursor))
+				throw new Error("readwise_pagination_cycle");
+			if (cursor !== null) seen.add(cursor);
+		} while (cursor !== null);
+	};
+	await readExport(updatedAfter, emitBook);
+	const renamed = [...renamedBooks];
+	for (let from = 0; from < renamed.length; from += BOOKS_PER_REQUEST) {
+		await readExport(
+			null,
+			emitOtherHighlights,
+			renamed.slice(from, from + BOOKS_PER_REQUEST),
+		);
+	}
+
+	const updated_after = new Date(runStartedAt - CURSOR_SKEW_MS).toISOString();
 	for (const stream of streams) {
 		const { considered, covered } = counts[stream];
 		await ctx.emit(
@@ -137,7 +196,16 @@ export async function collectReadwise(
 			}),
 		);
 		if (covered === considered) {
-			await ctx.emit({ type: "STATE", stream, cursor: checkpoint });
+			await ctx.emit({
+				type: "STATE",
+				stream,
+				cursor: {
+					updated_after,
+					...(stream === "highlights" && bookMarks.size > 0
+						? { books: Object.fromEntries(bookMarks) }
+						: {}),
+				},
+			});
 		}
 	}
 }

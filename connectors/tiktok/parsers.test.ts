@@ -3282,3 +3282,40 @@ test("resume: an unreadable likes entry before the page cap is told and noted, a
 	const { resume } = saved.cursor as { resume?: { cursor?: string } };
 	assert.equal(resume?.cursor, "1781900000000");
 });
+
+test("a page that stops answering does not hold the run for ever", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const page = { evaluate: () => new Promise<never>(() => undefined) };
+	const read = fetchApi(page as unknown as Parameters<typeof fetchApi>[0], "/api/user/settings/", {});
+	t.mock.timers.tick(60_000);
+	const still = new Promise((resolve) => setImmediate(() => resolve("still waiting")));
+	assert.equal(await Promise.race([read, still]), null);
+});
+
+test("signin handoff: a page that stops answering in the check is an interruption, not a sign-out", async (t) => {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	const gotos: string[] = [];
+	const h = handoffArgs({
+		evaluate: () => new Promise<never>(() => undefined),
+		goto: async (url: string) => {
+			gotos.push(url);
+		},
+	} as unknown as TikTokPage);
+	let outcome = "still waiting";
+	ensureTikTokSession(h.args, noDelay.delay).then(
+		() => {
+			outcome = "signed in";
+		},
+		(error: Error) => {
+			outcome = error.message;
+		},
+	);
+	// Six silent reads of the page are enough; each may last a minute.
+	for (let minute = 0; minute < 6 && outcome === "still waiting"; minute += 1) {
+		t.mock.timers.tick(60_000);
+		await new Promise((resolve) => setImmediate(resolve));
+	}
+	assert.equal(outcome, "tiktok_interrupted");
+	assert.deepEqual(gotos, []);
+	assert.deepEqual(h.assists, []);
+});

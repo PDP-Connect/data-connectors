@@ -397,15 +397,27 @@ export async function collectGoogleMapsDataPortability(
 	const hydrated: string[] = [];
 	const timeRange = archiveStreamTimeRange(ctx);
 
+	// A host drops the positions of a run that fails, and with them the number
+	// of an export asked for in this run, which Google will not give again.
+	let failure: unknown;
+	let failureGroup: string | undefined;
+	let asked = false;
 	for (const resourceGroup of resourceGroups) {
-		const record = await collectResourceGroup({
-			accessType: checkedAccessType,
-			client,
-			ctx,
-			resourceGroup,
-			state,
-			timeRange,
-		});
+		let record: ArchiveJobRecord;
+		try {
+			record = await collectResourceGroup({
+				accessType: checkedAccessType,
+				client,
+				ctx,
+				resourceGroup,
+				state,
+				timeRange,
+			});
+		} catch (error) {
+			if (failure == null) failureGroup = resourceGroup;
+			failure ??= error;
+			continue;
+		}
 		nextJobs[resourceGroup] = archiveCursorFromRecord(record);
 		const checkpoint = () =>
 			ctx.emit({
@@ -425,6 +437,7 @@ export async function collectGoogleMapsDataPortability(
 		const initiatedJob =
 			record.archive_job_id !==
 			cursorForResource(state, resourceGroup)?.archive_job_id;
+		asked ||= initiatedJob;
 		await (initiatedJob
 			? checkpoint().then(emitRecord)
 			: emitRecord().then(checkpoint));
@@ -440,6 +453,14 @@ export async function collectGoogleMapsDataPortability(
 				{ stream: "archive_jobs" },
 			);
 		}
+	}
+
+	if (failure !== undefined) {
+		if (!asked) throw failure;
+		await ctx.progress(
+			`The Google Maps export for ${failureGroup} could not be read or asked for; the next sync tries again`,
+			{ stream: "archive_jobs" },
+		);
 	}
 
 	// An export without its files leaves the stream partial (`considered` above

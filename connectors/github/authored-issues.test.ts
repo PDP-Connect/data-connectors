@@ -39,7 +39,10 @@ async function sync(
 	authored: readonly Issue[],
 	state: Record<string, unknown> = {},
 	refusal?: () => Response,
-	{ replacesLists = false, until }: { replacesLists?: boolean; until?: string } = {},
+	{
+		replacesLists = false,
+		until,
+	}: { replacesLists?: boolean; until?: string } = {},
 ) {
 	const asked: string[] = [];
 	const messages: Parameters<StreamCtx["emit"]>[0][] = [];
@@ -116,7 +119,10 @@ async function sync(
 			},
 			replacesLists,
 			requested: new Map([
-				["issues", { name: "issues", ...(until ? { time_range: { until } } : {}) }],
+				[
+					"issues",
+					{ name: "issues", ...(until ? { time_range: { until } } : {}) },
+				],
 			]),
 			state,
 			token: "fixture",
@@ -261,6 +267,38 @@ for (const [name, refusal] of [
 	});
 }
 
+for (const [name, answers, expected] of [
+	["is read once more", [[1], [1, 2]], ["1", "2"]],
+	[
+		"because one comes twice is read once more",
+		[
+			[1, 1],
+			[1, 2],
+		],
+		["1", "2"],
+	],
+] as const) {
+	test(`a search that shows fewer issues than it counts ${name}`, async (t) => {
+		let asked = 0;
+		const run = await sync(t, [], {}, () =>
+			Response.json({
+				items: (answers[asked++] ?? []).map((id) =>
+					issue(id, "2019-03-01T12:00:00Z"),
+				),
+				total_count: 2,
+			}),
+		);
+		assert.equal(asked, 2);
+		assert.deepEqual(
+			run.sent.map((row) => row.id),
+			expected,
+		);
+		assert.deepEqual(run.coverage, [expected.length, expected.length]);
+		const place = run.state.issues as Record<string, unknown>;
+		assert.equal(place.authored_updated_at, "2019-03-01T12:00:00Z");
+	});
+}
+
 test("an issue opened after the end date is not sent and does not move the place", async (t) => {
 	const until = "2020-01-01T00:00:00Z";
 	const run = await sync(
@@ -277,4 +315,99 @@ test("an issue opened after the end date is not sent and does not move the place
 	assert.deepEqual(run.coverage, [1, 1]);
 	const place = run.state.issues as Record<string, unknown>;
 	assert.equal(place.authored_updated_at, "2019-03-01T12:00:00Z");
+});
+
+test("a repeated short search gets one more sync and recovers the missing issue", async (t) => {
+	const first = await sync(t, [issue(1, "2019-03-01T12:00:00Z")]);
+	const missing = issue(2, "2019-03-02T12:00:00Z");
+	const latest = issue(3, "2019-03-03T12:00:00Z");
+	const short = await sync(t, [], first.state, () =>
+		Response.json({ items: [latest], total_count: 2 }),
+	);
+	const recovered = await sync(t, [missing, latest], short.state);
+	const stored = new Map(
+		[...first.sent, ...short.sent, ...recovered.sent].map((row) => [
+			row.id,
+			row,
+		]),
+	);
+	assert.deepEqual([...stored.keys()].sort(), ["1", "2", "3"]);
+	assert.deepEqual(short.coverage, [2, 1]);
+	assert.match(short.notes.at(-1) ?? "", /next sync asks again/i);
+	assert.equal(
+		(short.state.issues as Record<string, unknown>).authored_updated_at,
+		"2019-03-01T12:00:00Z",
+	);
+	assert.ok(
+		(short.state.issues as Record<string, unknown>).authored_search_retry,
+	);
+	assert.equal(
+		(recovered.state.issues as Record<string, unknown>).authored_updated_at,
+		"2019-03-03T12:00:00Z",
+	);
+	assert.equal(
+		(recovered.state.issues as Record<string, unknown>).authored_search_retry,
+		undefined,
+	);
+	assert.deepEqual(recovered.coverage, [2, 2]);
+});
+
+test("a persistently wrong count completes at the second sync even if the count changes", async (t) => {
+	const first = await sync(t, [issue(1, "2019-03-01T12:00:00Z")]);
+	const latest = issue(3, "2019-03-03T12:00:00Z");
+	const short = await sync(t, [], first.state, () =>
+		Response.json({ items: [latest], total_count: 2 }),
+	);
+	const next = await sync(t, [], short.state, () =>
+		Response.json({ items: [latest], total_count: 3 }),
+	);
+	assert.deepEqual(short.coverage, [2, 1]);
+	assert.deepEqual(next.coverage, [1, 1]);
+	assert.match(next.notes.at(-1) ?? "", /count.*may be wrong/i);
+	assert.equal(
+		(next.state.issues as Record<string, unknown>).authored_updated_at,
+		latest.updated_at,
+	);
+	const later = await sync(t, [latest], next.state);
+	assert.match(later.asked[0] ?? "", /^updated:2019-03-03/);
+	assert.deepEqual(later.coverage, [1, 1]);
+	assert.equal(
+		(later.state.issues as Record<string, unknown>).authored_search_retry,
+		undefined,
+		"a search that agrees with its count ends the exception",
+	);
+});
+
+test("a count that stays wrong is said once, not at every second sync", async (t) => {
+	const items = [issue(1, "2019-03-01T12:00:00Z")];
+	const wrong = () => Response.json({ items, total_count: 2 });
+	const said = (run: Awaited<ReturnType<typeof sync>>): boolean =>
+		run.notes.some((note) => /may be missing/.test(note));
+	const first = await sync(t, [], {}, wrong);
+	const second = await sync(t, [], first.state, wrong);
+	const third = await sync(t, [], second.state, wrong);
+	const fourth = await sync(t, [], third.state, wrong);
+	assert.deepEqual(
+		[first, second, third, fourth].map(said),
+		[true, false, false, false],
+	);
+	assert.deepEqual(fourth.coverage, [1, 1]);
+});
+
+test("a short search in a sync that replaces the list keeps what is stored", async (t) => {
+	const listed = issue(1, "2019-03-01T12:00:00Z");
+	const missing = issue(2, "2019-03-02T12:00:00Z");
+	const short = await sync(
+		t,
+		[],
+		{},
+		() => Response.json({ items: [listed], total_count: 2 }),
+		{ replacesLists: true },
+	);
+	// Without the notice, the app would replace the list, and issue 2 would go.
+	assert.equal(short.skips.length, 1);
+	// It keeps no place beside a notice, so the next sync starts at the older one.
+	const next = await sync(t, [listed, missing], {});
+	assert.deepEqual(next.sent.map((row) => row.id).sort(), ["1", "2"]);
+	assert.deepEqual(next.coverage, [2, 2]);
 });

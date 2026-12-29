@@ -20,6 +20,8 @@
 				"selector_drift": "The page layout changed and we couldn't find what we needed",
 				"source_auth_or_challenge": "We need you to sign in or pass a verification check to continue",
 				"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read, so pick the store where you shop and connect again",
+				"amazon_order_unread_deferred": "Some of your Amazon orders could not be read, so a later sync tries them again",
+				"amazon_short_page_deferred": "Amazon did not show some of your orders, so a later sync asks for them again",
 				"order_history_deferred": "Your Amazon order history is too long for one sync, so the next syncs read the rest",
 				"amazon_stopped_early": "Amazon stopped showing older orders part way, so connect again later to read the rest"
 			}
@@ -76,6 +78,7 @@
 		"manifest": {
 			"connector_key": "apple-health",
 			"reason_display_messages": {
+				"older_export": "This export is older than the newest export already imported for this kind of data. Import the newest export, or a newer one, instead.",
 				"covered_in_full": "Everything of this kind in your export for this period was imported.",
 				"nothing_in_range": "Your export had no data of this kind matching this request. That's not a problem - there was simply nothing to read.",
 				"awaiting_upload": "Nothing to read yet. On your iPhone open Health, tap your picture, and choose Export All Health Data. Upload the export.zip here when it's ready.",
@@ -97,7 +100,7 @@
 				"photo_blob_upload_too_large": "Some photos or videos are larger than this service accepts, so their originals were not uploaded yet.",
 				"photo_blob_upload_incomplete": "Some photos could not be uploaded. Retry to upload their bytes.",
 				"photo_blob_upload_needs_attention": "Some photos were rejected during upload and need attention before you retry.",
-				"photo_file_read_incomplete": "Some photo files could not be read. Retry to import them.",
+				"photo_file_read_incomplete": "Some photo files or folders could not be read. Retry to import them.",
 				"export_not_found": "We couldn't find an export to import",
 				"source_incomplete": "Some files weren't imported because their file type isn't supported"
 			}
@@ -278,6 +281,7 @@
 		"manifest": {
 			"connector_key": "fitbit",
 			"reason_display_messages": {
+				"older_export": "This export is older than the newest export already imported, so nothing was imported from it. Upload the newest export, or a newer export, instead.",
 				"awaiting_upload": "Nothing to read yet. Request your Fitbit data from Google Takeout at takeout.google.com, selecting only Fitbit (it may be listed as Google Health), with file type .zip and file size 2 GB. Google emails you a download link, usually the same day. Upload every ZIP file from that link here, together: this import can't always tell if one is missing.",
 				"collection_interrupted": "Part of your export couldn't be read to the end, so some of your data is missing. Request a fresh export from Google Takeout and upload the new download.",
 				"device_storage_unavailable": "This device couldn't finish reading your export. Nothing is wrong with the export itself. Try the import again, and check that the device has free storage space.",
@@ -434,8 +438,8 @@
 			"reason_display_messages": {
 				"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
 				"export_file_damaged": "This file is damaged or incomplete. Download the export again.",
-				"export_file_unreadable": "A file in your Google Takeout export could not be read, so nothing from it was imported",
-				"history_files_unreadable": "One or more files of your Google Takeout export are damaged. Everything in the other files was imported. Download the export again to get the rest.",
+				"export_file_unreadable": "A file in your Google Takeout export could not be read to its end. Import it again.",
+				"history_files_unreadable": "One or more history files could not be read completely. Download the export again to finish the import.",
 				"history_not_found": "We couldn't find any history to import. In Google Takeout, choose JSON as the file format for your history and activity",
 				"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
 				"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
@@ -666,6 +670,7 @@
 				"mountain_project_rows_deferred": "Some rows of your Mountain Project export could not be read and were not saved. Everything else was saved, and each sync tries again.",
 				"stream_collection_failed": "Mountain Project could not be read completely this time. Nothing already saved was lost.",
 				"export_shorter_than_profile_count": "Your Mountain Project export had fewer entries than your profile counts, so this list may be incomplete. Everything in the export was saved.",
+				"mountain_project_count_unchecked_deferred": "Your Mountain Project profile page showed no exact count, so this list could not be checked against it. Everything in the export was saved.",
 				"mountain_project_auth_failed": "Your Mountain Project session has ended. Sign in to Mountain Project again to continue.",
 				"mountain_project_interrupted": "The Mountain Project page was closed or left during the sync. Sync again to continue.",
 				"mountain_project_rate_limited": "Mountain Project is limiting requests right now. The sync will try again later.",
@@ -903,6 +908,7 @@
 		"manifest": {
 			"connector_key": "steam",
 			"reason_display_messages": {
+				"steam_forbidden_auth_or_visibility": "Steam refused this request, so check the API key and that your game details are public.",
 				"steam_optional_resource_unavailable": "Steam did not make this optional account data available",
 				"steam_response_malformed": "Steam sent an unreadable answer, so this data was skipped and a later sync retries",
 				"steam_friend_persona_batch_incomplete": "Some friend names and avatars could not be refreshed from Steam, and a later sync retries"
@@ -1044,6 +1050,7 @@
 				"date_order_unknown": "We could not tell day from month in that WhatsApp export, so we did not import it. Export that chat again once it has a message from the 13th of a month or later",
 				"empty_export": "That WhatsApp export did not contain any messages to import",
 				"import_exceeds_bounded_read_policy": "That export was too large to safely read in one run",
+				"media_damaged": "Some media files in that WhatsApp export are damaged, so we did not import them. Export that chat again",
 				"media_exceeds_bounded_read_policy": "Some media files in that WhatsApp export were too large to safely import",
 				"no_exports_found": "We couldn't find any exports yet",
 				"several_chats_in_export": "That WhatsApp ZIP holds more than one chat, so we did not import it. Import one chat per ZIP",
@@ -1056,6 +1063,10 @@
 		"manifest": {
 			"connector_key": "whatsapp-web",
 			"reason_display_messages": {
+				"attachments_deferred": "More photos, videos and files come with the next sync.",
+				"backup_deferred": "Photos, videos and files come from a WhatsApp backup with its Media folder. None was used in this sync.",
+				"file_store_unavailable": "This server has no place to store files, so your photos, videos and files are not here yet.",
+				"media_folder_deferred": "Your WhatsApp backup came without its Media folder, so your photos, videos and files are not here yet.",
 				"scope_not_supported": "WhatsApp messages can only be imported together with their chats. Select both to import your messages."
 			}
 		}
@@ -1120,6 +1131,10 @@
 			"connector_key": "ynab",
 			"reason_display_messages": {
 				"ynab_budget_transaction_window_unavailable": "The transactions of one YNAB budget could not be read, so the next sync tries them again.",
+				"ynab_list_unread": "YNAB did not give one of the lists of one or more budgets, so the next sync asks for it again.",
+				"ynab_list_unread_deferred": "YNAB did not give one of the lists of one or more budgets, so the next sync asks for it again.",
+				"ynab_month_history_deferred": "Your monthly category history takes more than one sync, so the next syncs read the rest.",
+				"ynab_months_unread_deferred": "YNAB did not give some months of your category history, so the next sync asks for them again.",
 				"ynab_transaction_unrepresentable": "YNAB sent a transaction this connector cannot read, also after several tries, so it was not saved.",
 				"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets, so try syncing again to finish"
 			}
@@ -1150,6 +1165,7 @@
 				"records_unreadable": "Some entries in your export couldn't be read and were skipped — everything else imported normally.",
 				"source_unreadable": "The import folder contains a .zip, not an extracted export. Extract it and point the import directory at the extracted contents.",
 				"export_file_damaged": "This file is damaged or incomplete. Download the export again.",
+				"export_file_unreadable": "A file in your export could not be read to its end. Import it again.",
 				"playlist_not_identified": "Some playlist videos were imported without a link to their playlist, because the export doesn't say which playlist they belong to.",
 				"file_not_found_in_export": "This stream's expected file was not found in your Takeout export. Google's Takeout export contents can vary; check the expected path and report a mismatch if you expected data here."
 			}

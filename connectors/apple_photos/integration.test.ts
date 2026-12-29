@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, utimesSync, writeFileSync } from "node:fs";
 import { rm } from "node:fs/promises";
 import { join } from "node:path";
 import test from "node:test";
@@ -199,6 +199,35 @@ test("apple_photos SKIP_RESULTs export_not_found when the export dir exists but 
 			/\[apple_photos-diagnostic\] coverage \{"files_scanned":0,"reason":"export_dir_empty","status":"missing","stream":"photos"\}/,
 		);
 	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("apple_photos says what to do when the export dir may not be opened", async (t) => {
+	if (process.platform === "win32" || process.getuid?.() === 0) {
+		t.skip("folder permissions do not stop this user");
+		return;
+	}
+	const dir = buildEmptyExportDirFixture();
+	try {
+		writeFileSync(join(dir, "photo.jpg"), "made-up photo");
+		chmodSync(dir, 0o000);
+		const result = await runApplePhotos(dir, ["photos"]);
+		const skip = skips(result.messages).find((s) => s.stream === "photos");
+		assert.ok(skip, "expected a photos SKIP_RESULT for a closed export dir");
+		assert.equal(skip?.reason, "export_not_found");
+		assert.match(skip?.message ?? "", /Privacy & Security/);
+		assert.match(
+			progressMessages(result.messages, "photos").join("\n"),
+			/^Photo export folder can't be opened$/,
+		);
+		assert.equal(records(result.messages, "photos").length, 0);
+		assert.equal(
+			result.messages.some((message) => message.type === "STATE"),
+			false,
+		);
+	} finally {
+		chmodSync(dir, 0o700);
 		await rm(dir, { force: true, recursive: true });
 	}
 });
@@ -613,5 +642,32 @@ test("apple_photos imports a file added after the last run whose mtime is older 
 		);
 	} finally {
 		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("seeded export snapshots keep their keys and read late files after a partial import", async (t) => {
+	for (const seed of [12, 31, 97]) {
+		const latest = new Date("2024-06-10T00:00:00Z");
+		const prior = new Date(seed % 2 ? "1998-07-01T00:00:00Z" : latest.toISOString());
+		const dir = buildExportDirFixture([{ relPath: "first.jpg", contents: Buffer.from(`first ${seed}`), mtime: latest }]);
+		t.after(() => rm(dir, { force: true, recursive: true }));
+		const first = await runApplePhotos(dir, ["photos"]);
+		const firstRow = records(first.messages, "photos")[0];
+		assert.ok(firstRow);
+		const state = states(first.messages).find(s => s.stream === "photos")?.cursor;
+		assert.ok(state);
+		const late = join(dir, "late.jpg");
+		writeFileSync(late, `late ${seed}`);
+		utimesSync(late, prior, prior);
+		const bad = join(dir, "unreadable.xyz");
+		writeFileSync(bad, "");
+		const partial = await runApplePhotos(dir, ["photos"], { photos: state });
+		assert.ok(skips(partial.messages).length > 0, `seed ${seed}`);
+		await rm(bad);
+		const final = await runApplePhotos(dir, ["photos"], { photos: state });
+		const photos = records(final.messages, "photos");
+		assert.deepEqual(photos.map(p => p.filename).sort(), ["first.jpg", "late.jpg"], `seed ${seed}`);
+		assert.equal(photos.find(p => p.filename === "first.jpg")?.id, firstRow.id, `seed ${seed}`);
+		assert.equal(photos.find(p => p.filename === "late.jpg")?.size_bytes, Buffer.byteLength(`late ${seed}`), `seed ${seed}`);
 	}
 });

@@ -325,8 +325,16 @@ test("copyMirroredRemoteDownload: copies the mirrored file once it appears, and 
 	}
 });
 
-test("copyMirroredRemoteDownload: never sleeps past the timeout", async () => {
-	const started = performance.now();
+test("copyMirroredRemoteDownload: never sleeps past the timeout", async (t) => {
+	const sleeps: number[] = [];
+	t.mock.method(
+		globalThis,
+		"setTimeout",
+		(callback: () => void, delay: number) => {
+			sleeps.push(delay);
+			callback();
+		},
+	);
 	const result = await copyMirroredRemoteDownload(
 		{
 			failure: async () => null,
@@ -336,12 +344,9 @@ test("copyMirroredRemoteDownload: never sleeps past the timeout", async () => {
 		"/nonexistent/target",
 		{ PDPP_REMOTE_DOWNLOAD_MIRROR_TIMEOUT_MS: "60" },
 	);
-	const elapsed = performance.now() - started;
 	assert.equal(result, null);
-	assert.ok(
-		elapsed < 200,
-		`a 60ms mirror timeout took ${String(Math.round(elapsed))}ms`,
-	);
+	// The regular poll is 250ms; a 60ms deadline must request only 60ms.
+	assert.deepEqual(sleeps, [60]);
 });
 
 test("copyMirroredRemoteDownload: a file that lands during the last sleep is still taken at the deadline", async (t) => {

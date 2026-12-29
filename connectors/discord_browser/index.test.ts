@@ -18,6 +18,8 @@ import type {
 import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import type { EnsureSessionArgs } from "../../packages/polyfill-connectors/src/session-establish.ts";
 import { savedState } from "../../packages/polyfill-connectors/src/save-rule-test-helper.ts";
+import { desktop } from "../_conformance/host-model/hosts.ts";
+import { runSyncs } from "../_conformance/host-model/run-syncs.ts";
 import {
 	APP_URL,
 	collectDiscordBrowser,
@@ -3055,4 +3057,223 @@ test("the re-read for edits stops after a week or 100 messages, and never leaves
 		),
 		2,
 	);
+});
+
+test("a round that completes as the message budget runs out says no servers are left", async () => {
+	// 30 servers of 200 messages each: five servers fill a run's budget, so
+	// the sixth run reads the last five and runs out exactly as the round
+	// completes, before the repeats behind them in the queue.
+	const ids = manyServers(30);
+	const api = discordApi(
+		Object.fromEntries(ids.map((id) => [id, messagesBy(OWNER, 200)])),
+	);
+	const { runs } = await dailySyncs(6, api);
+	assert.deepEqual(
+		runs.map(({ left }) => left.length > 0),
+		[true, true, true, true, true, false],
+	);
+	assert.ok(
+		!runs
+			.at(-1)
+			?.lines.some((line) => /left for the next run|continues where/u.test(line)),
+		"the round-ending run does not defer to the next run",
+	);
+	const searched = new Set(runs.flatMap(({ searched }) => [...searched]));
+	assert.deepEqual([...searched].sort(), [...ids].sort());
+});
+
+test("a message deleted between two pages does not hide the one after it", async () => {
+	const all = messagesBy(OWNER, 50);
+	let listed = all;
+	const fake = fakeDiscord({
+		respond: discordApi({ [SERVER_A]: all }, (path) => {
+			const url = new URL(path, ORIGIN);
+			if (!url.pathname.endsWith("/messages/search")) return undefined;
+			const offset = Number(url.searchParams.get("offset"));
+			// One message of the first page is deleted after that page is read.
+			if (offset > 0) listed = all.filter((message) => message !== all[3]);
+			return {
+				status: 200,
+				body: {
+					total_results: listed.length,
+					messages: listed
+						.slice(offset, offset + SEARCH_PAGE)
+						.map((message) => [message]),
+				},
+			};
+		}),
+	});
+	const h = harness(fake, ["messages"]);
+	await collectDiscordBrowser(h.ctx, fast());
+	// The deleted one was already read; every other one is read once.
+	assert.equal(h.of("messages").length, 50);
+	assert.equal(new Set(h.of("messages").map((record) => record.id)).size, 50);
+	assert.deepEqual(
+		searches(fake).map((call) => call.path.split("offset=")[1]),
+		["0", "25", "24"],
+	);
+});
+
+// The one that cannot be read ends the first page, alone or before a readable one.
+for (const [at, deleted] of [[24, 1], [23, 2]] as const) {
+	test(`a message that cannot be read is counted once when a page is read again: number ${at}`, async () => {
+		const all = messagesBy(OWNER, 60);
+		let listed = all;
+		const fake = fakeDiscord({ respond: discordApi({ [SERVER_A]: all }, (path) => {
+			const url = new URL(path, ORIGIN);
+			if (!url.pathname.endsWith("/messages/search")) return undefined;
+			const offset = Number(url.searchParams.get("offset"));
+			// Messages not read yet are deleted after the first page.
+			if (offset > 0) listed = all.filter((_, index) => index < 40 || index >= 40 + deleted);
+			return ok({
+				total_results: listed.length,
+				messages: listed.slice(offset, offset + SEARCH_PAGE)
+					.map((message) => message === all[at] ? [{ hit: true }] : [message]),
+			});
+		}) });
+		const h = harness(fake, ["messages"], {}, { collectionMode: "incremental" });
+		const lines = await captureDiagnostics(() => collectDiscordBrowser(h.ctx, fast()));
+		assert.equal(lines.filter((line) => line.includes("search_hits_unreadable")).length, 1);
+		const saved = h.cursor("messages") as { servers: Record<string, { repair?: { unreadable?: number }[] }> };
+		assert.deepEqual(saved.servers[SERVER_A]?.repair?.map((range) => range.unreadable), [1]);
+	});
+}
+
+test("a server entry that cannot be read keeps the saved places and is said", async () => {
+	const servers = {
+		[SERVER_A]: messagesBy(OWNER, 3),
+		[SERVER_B]: messagesBy(OWNER, 2),
+	};
+	const first = harness(fakeDiscord({ respond: discordApi(servers) }));
+	await collectDiscordBrowser(first.ctx, fast());
+	const places = (h: ReturnType<typeof harness>) =>
+		(h.cursor("messages") as { servers: Record<string, unknown> }).servers;
+	const second = harness(
+		fakeDiscord({
+			respond: discordApi(servers, (path) =>
+				path === "/users/@me/guilds"
+					? ok([{ id: SERVER_A, name: "Synthetic" }, { name: "Synthetic" }])
+					: undefined,
+			),
+		}),
+		ALL,
+		{ messages: first.cursor("messages") },
+	);
+	await collectDiscordBrowser(second.ctx, fast());
+	// With no new position sent, the app keeps the one it has.
+	const kept = second.cursor("messages") ? second : first;
+	assert.deepEqual(places(kept)[SERVER_B], places(first)[SERVER_B]);
+	assert.match(
+		JSON.stringify(second.messages),
+		/1 server in your Discord list could not be read/,
+	);
+	assert.ok(
+		second
+			.skips()
+			.some((skip) =>
+				String(skip.message).includes(
+					"1 Discord server or message could not be read",
+				),
+			),
+	);
+});
+
+test("with a server entry that stays unreadable, a full refresh still reads old messages again", async () => {
+	const listing = messagesBy(OWNER, 60, NOW - DAY_MS, DAY_MS);
+	const answer = (messages: typeof listing) =>
+		fakeDiscord({
+			respond: discordApi({ [SERVER_A]: messages }, (path) =>
+				path === "/users/@me/guilds"
+					? ok([{ id: SERVER_A, name: "Synthetic" }, { name: "Synthetic" }])
+					: undefined,
+			),
+		});
+	const refresh = { collectionMode: "full_refresh" } as const;
+	const first = harness(answer(listing), ALL, {}, refresh);
+	await collectDiscordBrowser(first.ctx, fast());
+	const edited = listing.map((message, index) =>
+		index === 55
+			? { ...message, edited_timestamp: "2026-09-30T12:00:00.000Z" }
+			: message,
+	);
+	const second = harness(
+		answer(edited),
+		ALL,
+		{ messages: first.cursor("messages") },
+		refresh,
+	);
+	await collectDiscordBrowser(second.ctx, fast());
+	assert.equal(
+		second.of("messages").find((record) => record.id === listing[55]?.id)
+			?.edited_timestamp,
+		"2026-09-30T12:00:00.000Z",
+	);
+	const said = second.messages.filter(
+		(message) => "stream" in message && message.stream === "messages",
+	);
+	assert.ok(
+		said.some((message) =>
+			/1 server in your Discord list could not be read/u.test(
+				JSON.stringify(message),
+			),
+		),
+	);
+});
+
+test("a full refresh of the desktop app keeps the messages of a server whose entry it cannot read", async () => {
+	const inA = messagesBy(OWNER, 3);
+	const inB = messagesBy(OWNER, 2, NOW - 2 * DAY_MS);
+	const servers = { [SERVER_A]: inA, [SERVER_B]: inB };
+	let entryUnreadable = false;
+	const notices: EmittedMessage[][] = [];
+	const ids = (messages: typeof inA) => messages.map(({ id }) => id).sort();
+	const { syncs } = await runSyncs({
+		host: desktop,
+		manifest: JSON.parse(
+			readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
+		),
+		validateRecord,
+		streams: ["messages"],
+		collect: async (ctx) => {
+			const sent: EmittedMessage[] = [];
+			notices.push(sent);
+			await collectDiscordBrowser(
+				{
+					...ctx,
+					page: fakeDiscord({
+						respond: discordApi(servers, (path) =>
+							entryUnreadable && path === "/users/@me/guilds"
+								? ok([{ id: SERVER_A, name: "Synthetic" }, { name: "Synthetic" }])
+								: undefined,
+						),
+					}).page,
+					emit: async (message: EmittedMessage) => {
+						if (message.type === "SKIP_RESULT") sent.push(message);
+						await ctx.emit(message);
+					},
+				} as unknown as DiscordCollectContext,
+				fast(),
+			);
+		},
+		fullRefresh: [1, 2, 3],
+		changes: {
+			2: () => {
+				entryUnreadable = true;
+			},
+			4: () => {
+				inA.push(...messagesBy(OWNER, 1, NOW - 1000));
+			},
+		},
+		rows: () => ({ messages: ids([...inA, ...inB]) }),
+		maxSyncs: 4,
+	});
+	assert.deepEqual(notices[0], [], "a healthy account gets no notice");
+	for (const sync of [1, 2]) {
+		assert.deepEqual(
+			syncs[sync]?.keys.messages?.sort(),
+			ids([...inA.slice(0, 3), ...inB]),
+			`sync ${sync + 1}`,
+		);
+	}
+	assert.deepEqual(syncs[3]?.keys.messages?.sort(), ids([...inA, ...inB]));
 });

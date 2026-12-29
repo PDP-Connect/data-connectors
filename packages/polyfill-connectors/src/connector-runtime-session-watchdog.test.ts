@@ -750,7 +750,9 @@ test("browser sign-in terminal codes survive production session establishment an
 
 // ─── bounded capture during teardown ────────────────────────────────────────
 
-test("captureBrowserPage returns within its deadline when captureDom hangs (wedged renderer)", async () => {
+test("captureBrowserPage returns within its deadline when captureDom hangs (wedged renderer)", {
+	timeout: 6_000,
+}, async (t) => {
 	// The teardown path captures `runtime-error` on the wedged page. If captureDom
 	// (page.content/title/ariaSnapshot) hangs, the bounded capture must still
 	// return so teardown — and the terminal DONE / release — is not re-hung.
@@ -765,14 +767,20 @@ test("captureBrowserPage returns within its deadline when captureDom hangs (wedg
 	};
 	const hangingCapture = fakeCapture as CaptureSession;
 
-	const start = Date.now();
-	await captureBrowserPage(hangingCapture, makeStubPage(), "runtime-error", 20);
-	const elapsed = Date.now() - start;
-	assert.equal(captureDomStarted, true);
-	assert.ok(
-		elapsed < 1000,
-		`captureBrowserPage should return promptly on a hang (took ${String(elapsed)}ms)`,
+	const waits: number[] = [];
+	t.mock.method(
+		globalThis,
+		"setTimeout",
+		(callback: () => void, delay: number) => {
+			waits.push(delay);
+			queueMicrotask(callback);
+		},
 	);
+	await captureBrowserPage(hangingCapture, makeStubPage(), "runtime-error", 20);
+	assert.equal(captureDomStarted, true);
+	// The supplied deadline, not a generous outer teardown timeout, must
+	// release the hanging capture even when the scheduler is delayed.
+	assert.deepEqual(waits, [20]);
 });
 
 test("captureBrowserPage skips a closed page without invoking captureDom", async () => {

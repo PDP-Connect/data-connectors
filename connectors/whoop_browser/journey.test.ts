@@ -573,7 +573,13 @@ test("whoop_browser: sign-in and collection keep one headless Patchright page", 
 				under_way: { at: "2026-09-05T12:00:00.000Z", began: null },
 			};
 			assert.deepEqual(
-				h.protocolMessages.filter((m) => m.type === "STATE"),
+				h.protocolMessages
+					.filter((m) => m.type === "STATE")
+					.map(({ cursor: saved, ...message }) => {
+						// The watched activities have their own tests.
+						const { watched: _, ...rest } = saved as Record<string, unknown>;
+						return { ...message, cursor: rest };
+					}),
 				STREAMS.map((stream) => ({ type: "STATE", stream, cursor })),
 			);
 

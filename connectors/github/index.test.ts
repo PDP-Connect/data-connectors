@@ -1140,8 +1140,10 @@ test("collectPullRequests: provider/list failure counterweight — a cap-truncat
 		},
 		{ 2026: 1023 },
 	);
-	const { ctx, coverages } = makeCtx(["pull_requests"]);
-	await assert.rejects(() => collectPullRequests(ctx), isRetryableGithubGap);
+	const { ctx, coverages, states } = makeCtx(["pull_requests"]);
+	// The run's own page limit ends this read with a saved place, so a later sync goes on.
+	await collectPullRequests(ctx);
+	assert.match(JSON.stringify(states), /search_resume/);
 
 	assert.equal(
 		coverages.filter((c) => c.stream === "pull_requests").length,

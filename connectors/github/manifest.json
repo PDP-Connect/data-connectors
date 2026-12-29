@@ -9,7 +9,7 @@
 	},
 	"connector_key": "github",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-	"version": "0.7.21",
+	"version": "0.7.22",
 	"display_name": "GitHub",
 	"brand": {
 		"icon": "icon.svg",
@@ -743,7 +743,7 @@
 			"description": "Gists the user has created (public and secret).",
 			"display": {
 				"label": "Your gists",
-				"detail": "Gist description, visibility, URL, up to 10 files per gist with filename/language/size/raw URL, comment count, created/updated timestamps."
+				"detail": "Gist description, visibility, URL, each file's name, language, size and raw URL, comment count, created/updated timestamps."
 			},
 			"semantics": "mutable_state",
 			"schema": {

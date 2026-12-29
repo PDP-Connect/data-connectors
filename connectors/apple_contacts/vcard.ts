@@ -401,9 +401,11 @@ export function parseVCards(raw: string): ParsedVCard[] {
 /** CATEGORIES parsed out of rawProperties, kept separate from ParsedVCard's
  *  core fields since group membership is a distinct concern (see index.ts). */
 export function categoriesOf(card: ParsedVCard): string[] {
-	const prop = card.rawProperties.find((p) => p.name === "CATEGORIES");
-	if (!prop) {
-		return [];
-	}
-	return splitList(prop.value).filter(Boolean);
+	return [
+		...new Set(
+			card.rawProperties
+				.filter((p) => p.name === "CATEGORIES")
+				.flatMap((p) => splitList(p.value).filter(Boolean)),
+		),
+	];
 }

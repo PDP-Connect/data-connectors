@@ -61,7 +61,7 @@ import {
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type GoogleAccessToken,
-	isGoogleOAuthGrantInvalid,
+	googleTokenRefreshFailure,
 	refreshGoogleAccessToken,
 	resolveGoogleOAuthCredentials,
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
@@ -91,6 +91,26 @@ export const normalizeGoogleContactsTerminalError: NormalizeTerminalError =
 			retryable: false,
 			sentence:
 				"DataConnect may not read your Google Contacts, so sign in again and allow it.",
+		},
+		{
+			hint: "refresh_credentials",
+			match: /\bgoogle_contacts_auth_failed\b/i,
+			retryable: false,
+			sentence: "Your Google Contacts sign-in has expired, so sign in again.",
+		},
+		{
+			hint: "not_retriable",
+			match: /google_contacts_oauth_client_rejected/i,
+			retryable: false,
+			sentence:
+				"Google did not accept this connector's app settings, so its setup needs fixing.",
+		},
+		{
+			hint: "retry_by_runtime",
+			match: /google_contacts_token_unavailable/i,
+			retryable: true,
+			sentence:
+				"Google could not be reached to renew your sign-in, so this run will be tried again.",
 		},
 	]);
 
@@ -152,7 +172,11 @@ export interface GoogleContactsState {
 }
 
 function displayName(person: Person): string | null {
-	return person.names[0]?.displayName ?? null;
+	return (
+		person.names.find((name) => name.primary === true)?.displayName ??
+		person.names[0]?.displayName ??
+		null
+	);
 }
 
 function personRecord(person: Person): RecordData {
@@ -572,10 +596,7 @@ export async function collectGoogleContacts(
 			try {
 				return await refreshGoogleAccessToken(credentials);
 			} catch (error) {
-				if (isGoogleOAuthGrantInvalid(error)) {
-					throw new Error("google_contacts_auth_failed", { cause: error });
-				}
-				throw error;
+				throw googleTokenRefreshFailure("google_contacts", error);
 			}
 		});
 

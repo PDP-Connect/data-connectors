@@ -79,6 +79,7 @@ import type {
 	CaptureSession,
 	LocatorProbe,
 } from "../../packages/polyfill-connectors/src/fixture-capture.ts";
+import { type NotedMissing, notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { savePlaywrightDownload } from "../../packages/polyfill-connectors/src/playwright-download.ts";
 import {
 	extractStatementContentFingerprint,
@@ -1517,6 +1518,8 @@ export interface EmitDeps {
 	emit: EmitFn;
 	emitRecord: EmitRecordFn;
 	emittedAt: string;
+	/** Which app is syncing, for the notice of missing days. */
+	host?: NotedMissing["ctx"] | undefined;
 	/** Asked before a delete is sent. Absent: the host takes deletes. */
 	isRecordSelected?: BrowserCollectContext["isRecordSelected"] | undefined;
 	maxSeenByAccount: Record<string, TransactionCursor>;
@@ -1544,6 +1547,8 @@ export interface EmitDeps {
 	 *  Optional so legacy callers/tests emit unconditionally. */
 	transactionsFingerprintCursor?: FingerprintCursor | undefined;
 	txState: TransactionsStateShape;
+	/** Account tiles not read, while a saved account was not listed. */
+	unreadAccounts?: number | undefined;
 	wantsAccounts: boolean;
 	wantsBalances: boolean;
 	wantsCurrentActivity: boolean;
@@ -1867,8 +1872,33 @@ export async function emitTransactionsForAccount(
 		// An export limited by the request's own dates may start after the prior
 		// position, so the days between the two may not have been read.
 		const limited = Boolean(deps.requested.get("transactions")?.time_range);
+		// The saved day is the day of a row Chase listed. A file that starts after
+		// it, or has no rows, lacks that row: hold the day, until a second file
+		// starts on the same day or later. No rows counts as after every day.
+		const { late_start: heldStart, ...rest } = prior ?? {};
+		const [firstDate] = transactions.flatMap((t) => (t.date ? [t.date] : [])).sort();
+		const late =
+			!limited &&
+			Boolean(prior?.max_seen_date) &&
+			(firstDate === undefined || firstDate > (prior?.max_seen_date as string));
+		if (
+			late &&
+			(!heldStart || (firstDate !== undefined && firstDate < heldStart))
+		) {
+			deps.maxSeenByAccount[account.internal_id] = {
+				...prior,
+				late_start: firstDate ?? today,
+			};
+			await deps.emit({
+				type: "PROGRESS",
+				stream: "transactions",
+				message:
+					"A Chase file started later than expected. The next sync asks for those days again.",
+			});
+			return rejected;
+		}
 		deps.maxSeenByAccount[account.internal_id] = {
-			...(prior ?? {}),
+			...rest,
 			// An export can hold a transaction dated in the future. That does not
 			// prove it has the days up to then.
 			max_seen_date: maxDate < today ? maxDate : today,
@@ -1877,6 +1907,11 @@ export async function emitTransactionsForAccount(
 				(activity === "date_range" && !limited && prior?.no_gaps === true),
 			last_activity: activity,
 			last_fetched_at: deps.emittedAt,
+			// An accepted empty file moves no day. Without this the next one is
+			// held again, at every other sync.
+			...(late && firstDate === undefined && heldStart
+				? { late_start: heldStart }
+				: {}),
 		};
 	}
 	return rejected;
@@ -1927,7 +1962,7 @@ function accountsInActivityList(
 
 /**
  * The days on which an earlier version stored a charge that is on the dashboard
- * now, by record id. That version stored pending charges, and gave a charge
+ * now, by record id, and the ids of the posted rows it is now. That version stored pending charges, and gave a charge
  * without a Chase id a new id on each day, with that day's date in it.
  */
 function findStoredPendingCopies(
@@ -1935,8 +1970,8 @@ function findStoredPendingCopies(
 	rows: readonly CurrentActivityRow[],
 	cursor: FingerprintCursor | undefined,
 	today: string,
-): Map<string, string> {
-	const found = new Map<string, string>();
+): Map<string, { day: string; postedIds: Set<string> }> {
+	const found = new Map<string, { day: string; postedIds: Set<string> }>();
 	for (const row of rows.filter((r) => !r.ui_transaction_id)) {
 		for (let back = 0; back <= RECENT_ACTIVITY_DAYS; back += 1) {
 			const day = addDays(today, -back);
@@ -1948,7 +1983,11 @@ function findStoredPendingCopies(
 				status: "pending",
 			});
 			if (cursor?.priorFingerprint(id)) {
-				found.set(id, day);
+				const copy = found.get(id) ?? { day, postedIds: new Set<string>() };
+				if (row.status !== "pending") {
+					copy.postedIds.add(currentActivityId(account.internal_id, row));
+				}
+				found.set(id, copy);
 			}
 		}
 	}
@@ -2485,6 +2524,24 @@ export type AccountDetailOutcome =
 			balanceEmitted?: boolean;
 	  };
 
+/** Chase answered "no activity" instead of a file. */
+export async function processNoActivity(
+	deps: EmitDeps,
+	account: ChaseAccount,
+	activity: ActivityKind,
+): Promise<AccountDetailOutcome> {
+	await emitNoActivityProgress(deps, activity);
+	// It is a file without rows: it lacks the saved day's row too.
+	if (
+		deps.wantsTransactions &&
+		activity === "date_range" &&
+		!deps.requested.get("transactions")?.time_range
+	) {
+		await emitTransactionsForAccount(deps, account, activity, []);
+	}
+	return classifyNoActivityOutcome(account.internal_id, activity);
+}
+
 export function classifyNoActivityOutcome(
 	accountId: string,
 	activity: ActivityKind,
@@ -2553,8 +2610,7 @@ async function processAccountDownload(
 		downloadOpts,
 	);
 	if ("noActivity" in result) {
-		await emitNoActivityProgress(deps, result.activity);
-		return classifyNoActivityOutcome(account.internal_id, result.activity);
+		return processNoActivity(deps, account, result.activity);
 	}
 	if (!result.downloaded) {
 		await deps.emit({
@@ -2747,6 +2803,38 @@ export async function emitTransactionsDetailCoverage(
 	deps: EmitDeps,
 	outcomes: readonly AccountDetailOutcome[],
 ): Promise<void> {
+	// Accounts whose saved day this run held, for a file that began after it.
+	// One notice for all: a stream has one report of what is missing.
+	const held = Object.entries(deps.maxSeenByAccount).filter(
+		([id, { late_start }]) =>
+			late_start && late_start !== deps.txState.per_account?.[id]?.late_start,
+	).length;
+	const unread = deps.unreadAccounts ?? 0;
+	if (deps.wantsTransactions && held + unread > 0) {
+		const count = {
+			ctx: deps.host ?? {},
+			considered: held + unread,
+			covered: 0,
+			stream: "transactions",
+			notedInState: true,
+		} as const;
+		// Two calls: the repo's check of saved places reads each reason here.
+		for (const message of unread
+			? notedMissing({
+					...count,
+					reason: "account_unreadable_deferred",
+					message:
+						"Chase's account list could not be read in full, so some transactions were not read. A later sync asks again.",
+				})
+			: notedMissing({
+					...count,
+					reason: "transactions_late_start_deferred",
+					message:
+						"A Chase file started later than expected, so some days are missing. The next sync asks for them again.",
+				})) {
+			await deps.emit(message);
+		}
+	}
 	if (!(deps.wantsTransactions && deps.wantsAccounts)) {
 		return;
 	}
@@ -3041,7 +3129,8 @@ export async function runCurrentActivity(
 		fingerprintCursor,
 		today,
 	);
-	for (const [id, day] of copies) {
+	const stored = fingerprintCursor?.toState() ?? {};
+	for (const [id, { day, postedIds }] of copies) {
 		if (isOutsideTimeRange(range, day, "date")) {
 			// The runtime would withhold this delete. A later sync makes it.
 			continue;
@@ -3053,7 +3142,15 @@ export async function runCurrentActivity(
 		if (deps.isRecordSelected?.("current_activity", deletion) === false) {
 			continue;
 		}
-		await deps.emitRecord("current_activity", deletion);
+		// Named only when one posted row can be it, and that row is stored.
+		const [postedId, another] = postedIds;
+		await deps.emitRecord(
+			"current_activity",
+			deletion,
+			postedId && !another && stored[postedId]
+				? { replacedBy: [postedId] }
+				: {},
+		);
 		deletedIds.push(id);
 	}
 	if (rows.length === 0) {
@@ -3326,6 +3423,44 @@ export async function runStatements(
 
 // ─── Main ─────────────────────────────────────────────────────────────────
 
+/**
+ * Prune per-account cursors for accounts discovery no longer returns. An
+ * orphaned cursor is indistinguishable from a live one, so without this an
+ * account that vanished from discovery is skipped silently, forever, with no
+ * gap emitted. The caller must not pass an empty discovery.
+ */
+export async function forgetUnlistedAccounts(
+	deps: Pick<EmitDeps, "emit" | "maxSeenByAccount" | "unreadAccounts">,
+	accounts: readonly ChaseAccount[] & { readonly unreadable: number },
+): Promise<void> {
+	const { dropped } = prunePerAccountCursors(
+		deps.maxSeenByAccount,
+		new Set(accounts.map((a) => a.internal_id)),
+	);
+	if (dropped.length === 0) {
+		return;
+	}
+	// A tile Chase drew but we could not read may be any of them, so their
+	// places stay. The transactions report says so, with the other days missing.
+	if (accounts.unreadable > 0) {
+		deps.unreadAccounts = accounts.unreadable;
+		return;
+	}
+	// Surfaced, not swallowed: this may be a closed account (benign) or a
+	// discovery regression (not benign), and the connector does not guess which.
+	await deps.emit({
+		type: "SKIP_RESULT",
+		stream: "transactions",
+		reason: "account_no_longer_discovered",
+		message:
+			"An account with a saved position is no longer listed on the dashboard",
+		diagnostics: { dropped_account_count: dropped.length },
+	});
+	for (const accountId of dropped) {
+		delete deps.maxSeenByAccount[accountId];
+	}
+}
+
 // Guarded so `import "./index.ts"` in tests doesn't spin up the runtime
 // and block the Node event loop on stdin. Only fires when this module
 // IS the process entry point (i.e. `tsx connectors/chase/index.ts`).
@@ -3435,6 +3570,7 @@ if (isMainModule(import.meta.url)) {
 				emit,
 				emitRecord,
 				emittedAt,
+				host: ctx,
 				isRecordSelected: ctx.isRecordSelected,
 				maxSeenByAccount,
 				progress,
@@ -3468,33 +3604,8 @@ if (isMainModule(import.meta.url)) {
 					return; // runtime emits DONE succeeded
 				}
 
-				// Prune per-account cursors for accounts discovery no longer
-				// returns. An orphaned cursor is indistinguishable from a live one,
-				// so without this an account that vanished from discovery is
-				// skipped silently, forever, with no gap emitted. Safe here because
-				// discovery is known non-empty.
-				const { dropped: droppedAccountCursors } = prunePerAccountCursors(
-					deps.maxSeenByAccount,
-					new Set(accounts.map((a) => a.internal_id)),
-				);
-				if (droppedAccountCursors.length > 0) {
-					// Surfaced, not swallowed: this may be a closed account (benign)
-					// or a discovery regression (not benign), and the connector does
-					// not guess which.
-					await emit({
-						type: "SKIP_RESULT",
-						stream: "transactions",
-						reason: "account_no_longer_discovered",
-						message:
-							"An account with a saved position is no longer listed on the dashboard",
-						diagnostics: {
-							dropped_account_count: droppedAccountCursors.length,
-						},
-					});
-					for (const accountId of droppedAccountCursors) {
-						delete deps.maxSeenByAccount[accountId];
-					}
-				}
+				// Safe here because discovery is known non-empty.
+				await forgetUnlistedAccounts(deps, accounts);
 
 				// Snapshot the dashboard overview DOM now while the page is still on
 				// it — the MDS recent-activity table (tr.mds-activity-table__row

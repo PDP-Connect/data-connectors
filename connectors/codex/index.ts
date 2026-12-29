@@ -98,7 +98,9 @@ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/conn
 import { flushAndExitAfterRuntimeAck } from "../../packages/polyfill-connectors/src/connector-exit.ts";
 import {
 	type CarryForwardCursor,
+	type FingerprintCursor,
 	openCarryForwardCursor,
+	openFingerprintCursor,
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	buildLocalCollectionCoverage,
@@ -1912,6 +1914,7 @@ interface EmitSessionsFromRowsArgs {
 	/** Sessions whose body reference changed without any count moving. */
 	forceReemit: ReadonlySet<string>;
 	rolloutAggregates: Map<string, RolloutAggregate>;
+	sendAll: boolean;
 	threadsRows: Iterable<ThreadRow>;
 }
 
@@ -1925,6 +1928,7 @@ function emitSessionsFromRows({
 	cursor,
 	durableCapture,
 	forceReemit,
+	sendAll,
 }: EmitSessionsFromRowsArgs): void {
 	for (const t of threadsRows) {
 		const agg = rolloutAggregates.get(t.id);
@@ -1935,7 +1939,10 @@ function emitSessionsFromRows({
 		const durable = durableCapture(t.id);
 		const record = buildThreadSessionRecord(t.id, t, agg, counts, durable);
 		if (!isSelected("sessions", record)) continue;
-		if (shouldReemitThreadSession(t, agg, prior, forceReemit.has(t.id))) {
+		if (
+			sendAll ||
+			shouldReemitThreadSession(t, agg, prior, forceReemit.has(t.id))
+		) {
 			emitRecord("sessions", record);
 		} else {
 			coverage.unchanged("sessions", record);
@@ -2609,6 +2616,11 @@ async function processRolloutEntry(
 		if (action.kind !== "unsafe_full") action = { kind: "full" };
 	}
 	if (action.kind === "skip") {
+		if (cursor?.sessions_unread && args.requested.has("sessions")) {
+			await noteUnreadSession(args, entry.path, cursor);
+			if (isWholeStreamRequested(args.requested, "sessions"))
+				delete cursor.sessions_unread;
+		}
 		// An unchanged file is normally settled work. It is NOT settled when its
 		// body is still owed: the prior run parsed the lines but did not durably
 		// hold the bytes, so skipping on the offset alone would bury the retry
@@ -2755,12 +2767,24 @@ async function processRolloutEntry(
 			? "moved"
 			: (cursor?.old_keys ?? (rewritten ? "kept" : undefined));
 	// Also beside a line that could not be read: `jsonl_gaps` asks for that one.
-	const readSince = messagePlan
-		? messagePlan.finished.read_since
-		: cursor?.read_since;
-	const callsReadSince = callPlan
-		? callPlan.finished.read_since
-		: cursor?.calls_read_since;
+	// A run of a few chosen records leaves the others of the lines it passed
+	// unsent: without a note the next whole run reads the file again.
+	const noteOf = (
+		stream: string,
+		plan: { finished: { read_since: string | null } } | undefined,
+		before: string | null | undefined,
+	) =>
+		plan
+			? plan.finished.read_since
+			: args.requested.has(stream)
+				? undefined
+				: before;
+	const readSince = noteOf("messages", messagePlan, cursor?.read_since);
+	const callsReadSince = noteOf(
+		"function_calls",
+		callPlan,
+		cursor?.calls_read_since,
+	);
 	args.newFileCursors[cursorKey] = {
 		...builtCursor,
 		...(readSince === undefined ? {} : { read_since: readSince }),
@@ -2773,6 +2797,9 @@ async function processRolloutEntry(
 			: {}),
 		...(sharedLines === undefined ? {} : { shared_lines: sharedLines }),
 		...(rewritten ? { rewritten } : {}),
+		...(isWholeStreamRequested(args.requested, "sessions")
+			? {}
+			: { sessions_unread: true }),
 		...(oldKeys ? { old_keys: oldKeys } : {}),
 		...measured,
 		...(await captureProof(entry.path, builtCursor.size_bytes, marker)),
@@ -2780,6 +2807,29 @@ async function processRolloutEntry(
 	args.newMtimes[entry.path] = mtime;
 	for (const path of gapPaths) delete args.sourceGaps[path];
 	return "parsed";
+}
+
+/** The session of a file that need not be read again, from what was saved of
+ *  it and its first line. No message or tool call is read. */
+async function noteUnreadSession(
+	args: ScanRolloutsArgs,
+	path: string,
+	cursor: RolloutFileCursor,
+): Promise<void> {
+	if (!cursor.session_id) return;
+	const header = await rolloutLineAt(path, 0);
+	const meta = header?.type === "session_meta" ? (header.payload ?? {}) : {};
+	args.rolloutAggregates.set(cursor.session_id, {
+		meta: cursor.forked_from_id
+			? { ...meta, forked_from_id: cursor.forked_from_id }
+			: meta,
+		firstTs: cursor.first_ts,
+		lastTs: cursor.last_ts,
+		// `addUpSessionFiles` totals the files of the session.
+		messageCount: cursor.message_count,
+		functionCallCount: cursor.function_call_count,
+		rolloutPath: path,
+	});
 }
 
 /** Each parse reports one file. Give a session the total of all its files,
@@ -3266,6 +3316,7 @@ interface EmitSessionsArgs {
 	isSelected: (stream: string, record: RecordData) => boolean;
 	forceReemit: ReadonlySet<string>;
 	rolloutAggregates: Map<string, RolloutAggregate>;
+	sendAll: boolean;
 	stateDbPath: string;
 }
 
@@ -3279,6 +3330,7 @@ function emitSessions({
 	cursor,
 	durableCapture,
 	forceReemit,
+	sendAll,
 }: EmitSessionsArgs): void {
 	// Sessions: prefer state_5.sqlite#threads; fall back to rollout-derived
 	// fields only when state_5 doesn't have the session. Session PK stays the
@@ -3306,6 +3358,7 @@ function emitSessions({
 			cursor,
 			durableCapture,
 			forceReemit,
+			sendAll,
 		});
 	} finally {
 		db.close();
@@ -3544,6 +3597,7 @@ function coerceRolloutFileCursor(value: unknown): RolloutFileCursor | null {
 			? { open_calls: Object.fromEntries(openCalls) }
 			: {}),
 		...(sharedLines !== null ? { shared_lines: sharedLines } : {}),
+		...(v.sessions_unread === true ? { sessions_unread: true as const } : {}),
 		...(v.rewritten === true || v.old_keys === "kept"
 			? { rewritten: true as const }
 			: {}),
@@ -3725,6 +3779,7 @@ async function assertRequestedCodexSources(
 }
 
 interface EmitStateCursorsArgs {
+	sentSessions: FingerprintCursor;
 	sourceGaps: Record<string, RolloutSourceGap>;
 	newFileCursors: Record<string, RolloutFileCursor>;
 	newMtimes: Record<string, number>;
@@ -3735,6 +3790,7 @@ interface EmitStateCursorsArgs {
 }
 
 function emitStateCursors({
+	sentSessions,
 	sourceGaps,
 	requested,
 	newFileCursors,
@@ -3743,7 +3799,8 @@ function emitStateCursors({
 	sessionsSourceMtimeMs,
 	threadFingerprints,
 }: EmitStateCursorsArgs): void {
-	if (requested.has("sessions")) {
+	// After a run of a few chosen sessions the others are still owed.
+	if (isWholeStreamRequested(requested, "sessions")) {
 		emit({
 			type: "STATE",
 			stream: "sessions",
@@ -3752,6 +3809,7 @@ function emitStateCursors({
 				source_mtime_ms: sessionsSourceMtimeMs,
 				thread_fingerprints: threadFingerprints.toState(),
 				source_gaps: sourceGaps,
+				fingerprints: sentSessions.toState(),
 			},
 		});
 	}
@@ -3868,7 +3926,7 @@ async function emitGatedInventoryStream(input: {
 	records: readonly RecordData[];
 	stream: string;
 }): Promise<void> {
-	const cursor = openInventoryFingerprintCursor(input.priorState);
+	const cursor = openInventoryFingerprintCursor(input.priorState, input.collectionMode);
 	const retained = new Map<string, string>();
 	for (const record of input.records) {
 		if (!input.isSelected(input.stream, record)) {
@@ -3970,6 +4028,9 @@ function makeCodexEmitRecord(deps: {
 	coverage: LocalCollectionCoverage;
 	emittedAt: string;
 	resFilters: ReadonlyMap<string, ReadonlySet<string> | null>;
+	/** The session rows as last sent. */
+	sentSessions: FingerprintCursor;
+	sendAllSessions: boolean;
 }): {
 	counters: { total: number };
 	emitRecord: (s: string, d: RecordData) => void;
@@ -3995,6 +4056,14 @@ function makeCodexEmitRecord(deps: {
 			});
 			return;
 		}
+		// A session is looked at for several reasons; send it only when it
+		// differs from what was last sent.
+		if (
+			s === "sessions" &&
+			!deps.sentSessions.shouldEmit(d) &&
+			!deps.sendAllSessions
+		)
+			return;
 		emit({
 			type: "RECORD",
 			stream: s,
@@ -4069,13 +4138,26 @@ async function collect({
 	const positions = withOwnPositions(startMsg);
 	const fileMtimes = readFileMtimes(positions);
 	const fileCursors = readPriorFileCursors(positions);
+	// No sessions were ever saved, or all are asked again: every file read
+	// before owes its session.
+	const sendAllSessions = startMsg.collection_mode === "full_refresh";
+	if (
+		requested.has("sessions") &&
+		(sendAllSessions || !positions.state?.sessions)
+	) {
+		for (const cursor of Object.values(fileCursors))
+			cursor.sessions_unread = true;
+	}
 
 	const nowIso = (): string => new Date().toISOString();
 	const emittedAt = nowIso();
+	const sentSessions = openFingerprintCursor(positions.state?.sessions);
 	const { counters, emitRecord } = makeCodexEmitRecord({
 		coverage,
 		emittedAt,
 		resFilters,
+		sentSessions,
+		sendAllSessions,
 	});
 
 	const needRollouts =
@@ -4208,6 +4290,7 @@ async function collect({
 					threadFingerprints.prior(id)?.retained_sha256 ?? undefined,
 			}),
 			forceReemit: backfilledSessions,
+			sendAll: sendAllSessions,
 		});
 		await waitForEmitDrain();
 	}
@@ -4223,6 +4306,7 @@ async function collect({
 	}
 
 	emitStateCursors({
+		sentSessions,
 		sourceGaps,
 		requested,
 		newFileCursors,

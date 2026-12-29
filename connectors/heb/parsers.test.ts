@@ -928,6 +928,23 @@ test("parseOrderDate normalizes a long-form US date to YYYY-MM-DD", () => {
 	assert.equal(parseOrderDate("July 14, 2026"), "2026-07-14");
 });
 
+test("parseOrderDate keeps H-E-B's day in every time zone", (t) => {
+	const zone = process.env.TZ;
+	t.after(() => {
+		if (zone === undefined) delete process.env.TZ;
+		else process.env.TZ = zone;
+	});
+	for (const tz of ["Asia/Tokyo", "UTC", "America/Chicago"]) {
+		process.env.TZ = tz;
+		assert.equal(parseOrderDate("July 14, 2026"), "2026-07-14", tz);
+		assert.equal(parseOrderDate("2026-07-14"), "2026-07-14", tz);
+		assert.equal(parseOrderDate(" 2026-07-14\n"), "2026-07-14", tz);
+		assert.equal(parseOrderDate("2026-07-14T23:30:00.000Z"), "2026-07-14", tz);
+		assert.equal(parseOrderDate("2026-07-14 23:30:00Z"), "2026-07-14", tz);
+		assert.equal(parseOrderDate("2026-07-14T23:30:00-05:00"), "2026-07-15", tz);
+	}
+});
+
 test("parseOrderDate returns null for unparseable input", () => {
 	assert.equal(parseOrderDate("not a date"), null);
 	assert.equal(parseOrderDate(null), null);

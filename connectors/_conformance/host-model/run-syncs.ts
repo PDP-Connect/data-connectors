@@ -27,7 +27,7 @@ import {
 	portableUnprovenEnumerationSkip,
 } from "../../../packages/polyfill-connectors/src/unproven-enumeration.ts";
 import type { Host, StreamFacts, SyncRun } from "./hosts.ts";
-import { ServerMessages } from "./server-messages.ts";
+import { isDropped, ServerMessages } from "./server-messages.ts";
 
 /**
  * The runtime's own `itemNotRead` (#997). Until the runtime has it, no
@@ -62,6 +62,13 @@ export interface SyncPlan {
 	timeRangeFieldFor?: EmitDeps["timeRangeFieldFor"];
 	/** Changes to the source, by the number of the sync they come before (1 is the first). */
 	changes?: Record<number, () => void>;
+	/**
+	 * Streams of `streams` that the person left out: they are not asked for, and
+	 * the host stores nothing of them. Rows are not expected while they are off.
+	 */
+	leftOut?: readonly string[];
+	/** The first sync that asks for the left-out streams again. */
+	turnedOnAt?: number;
 	/** Syncs that ask for a full refresh, by number. */
 	fullRefresh?: readonly number[];
 	/** Requests (or any unit) used so far, and the most one sync may use. */
@@ -135,13 +142,17 @@ export async function runOnce(
 	plan: Omit<SyncPlan, "rows">,
 	kept: Pick<Kept, "gaps" | "positions">,
 	fullRefresh = false,
+	leftOut: ReadonlySet<string> = new Set(plan.leftOut),
 ): Promise<SyncRun & { error?: string }> {
 	const { host } = plan;
 	const requested = new Map<string, StreamScope>(
 		plan.streams
 			.map((s) => (typeof s === "string" ? { name: s } : s))
+			.filter((s) => !leftOut.has(s.name))
 			.map((s) => [s.name, s]),
 	);
+	assert.ok(requested.size > 0, "a sync needs one stream that is not left out");
+	const dropped = host.name === "server" ? leftOut : new Set<string>();
 	const timeRangeFieldFor = plan.timeRangeFieldFor ?? (() => null);
 	// The real runtime would skip the stream; in a test this is a mistake.
 	for (const [stream, scope] of requested)
@@ -165,7 +176,11 @@ export async function runOnce(
 			]),
 		),
 	);
-	const lines = new ServerMessages(plan.manifest.streams, requested.keys());
+	const lines = new ServerMessages(
+		plan.manifest.streams,
+		requested.keys(),
+		dropped,
+	);
 	const send = async (message: EmittedMessage): Promise<void> => {
 		messages.push(...requestedOnly.shown(message).map(saved));
 	};
@@ -181,7 +196,10 @@ export async function runOnce(
 		...{ storedGaps: host.storedGapReasons },
 		conditionalRecords: host.conditionalRecords,
 	});
-	const knownGaps = host.storedGapReasons.size ? [...kept.gaps.values()] : [];
+	// The server hands a sync the gaps of the streams it asks for.
+	const knownGaps = host.storedGapReasons.size
+		? [...kept.gaps.values()].filter((gap) => requested.has(gap.stream))
+		: [];
 	const state =
 		fullRefresh && !host.fullRefreshGetsState ? {} : saved(kept.positions);
 	const firstSync = Object.keys(state).length === 0;
@@ -279,6 +297,7 @@ export async function runOnce(
 		done,
 		fullRefresh,
 		knownGaps,
+		leftOut: dropped,
 		manifest: plan.manifest.streams,
 		requested,
 		withheldAtOrAfterUntil: records.withheldAtOrAfterUntil,
@@ -289,9 +308,10 @@ export async function runOnce(
 /** Applies the host's decision to what it had. */
 function store(host: Host, kept: Kept, run: SyncRun): string[] {
 	const decision = host.decide(run);
+	const messages = run.messages.filter((m) => !isDropped(m, run.leftOut));
 	if (decision.rows) {
 		for (const stream of decision.replaced) kept.rows.get(stream)?.clear();
-		for (const message of run.messages) {
+		for (const message of messages) {
 			if (message.type !== "RECORD") continue;
 			const rows = kept.rows.get(message.stream);
 			if (message.op === "delete") {
@@ -302,7 +322,7 @@ function store(host: Host, kept: Kept, run: SyncRun): string[] {
 			else rows?.add(keyOf(message.key));
 		}
 	}
-	for (const message of run.messages) {
+	for (const message of messages) {
 		if (message.type === "STATE" && decision.positions.includes(message.stream))
 			kept.positions[message.stream] = message.cursor;
 		if (message.type === "DETAIL_GAP_RECOVERED")
@@ -413,7 +433,12 @@ export async function runSyncs(plan: SyncPlan): Promise<SyncReport> {
 		0,
 		...Object.keys(changes).map(Number),
 		...fullRefresh,
+		plan.turnedOnAt ?? 0,
 	);
+	/** The streams that are off in the sync of this number. */
+	const off = (at: number): ReadonlySet<string> =>
+		new Set(at >= (plan.turnedOnAt ?? Infinity) ? [] : plan.leftOut);
+	const on = (): string[] => streams.filter((s) => !off(sync).has(s));
 	assert.ok(lastPlanned <= maxSyncs, "a change is planned after maxSyncs");
 	let idle = 0;
 	let complete: string[] = [];
@@ -425,11 +450,16 @@ export async function runSyncs(plan: SyncPlan): Promise<SyncReport> {
 		const [sourceBefore, heldBefore] = [source(), held()];
 		const [contentsBefore, usedBefore] = [contents(), work?.used() ?? 0];
 
-		const run = await runOnce(plan, kept, fullRefresh.includes(sync));
+		const run = await runOnce(
+			plan,
+			kept,
+			fullRefresh.includes(sync),
+			off(sync),
+		);
 		complete = store(host, kept, run);
 
 		const [sourceAfter, heldAfter] = [source(), held()];
-		for (const stream of streams) {
+		for (const stream of on()) {
 			const ever = everInSource.get(stream) ?? new Set();
 			for (const s of [sourceBefore, sourceAfter])
 				for (const key of s.get(stream) ?? []) ever.add(key);
@@ -454,14 +484,14 @@ export async function runSyncs(plan: SyncPlan): Promise<SyncReport> {
 		});
 		if (sync < lastPlanned) continue;
 		idle = contents() === contentsBefore ? idle + 1 : 0;
-		finished = streams.every(
+		finished = on().every(
 			(s) =>
 				complete.includes(s) &&
 				absentFrom(sourceAfter.get(s), heldAfter.get(s)).length === 0,
 		);
 	}
 	const lastSync = `after ${sync} syncs (the last: ${report.syncs.at(-1)?.end})`;
-	for (const stream of streams)
+	for (const stream of on())
 		checkEnd(
 			stream,
 			source(),

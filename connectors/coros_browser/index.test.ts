@@ -176,8 +176,17 @@ async function inPage<T>(globals: Globals, run: () => Promise<T>): Promise<T> {
  * does: outside this module, so a helper tsx adds here (`__name`) is not in scope.
  */
 const evaluatingPage = {
-	evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) =>
-		new Function("arg", `return (${String(fn)})(arg);`)(arg) as unknown,
+	evaluate: async (
+		fn: (arg: unknown) => unknown,
+		arg: unknown,
+		_options?: unknown,
+		isolatedContext = true,
+	) =>
+		// As in Patchright: the app's variables are only in the page's own world.
+		new Function(
+			"arg",
+			`${isolatedContext ? "const window = {};" : ""} return (${String(fn)})(arg);`,
+		)(arg) as unknown,
 } as unknown as CorosCollectContext["page"];
 
 test("pageFetch: the in-page function is self-contained, with no tsx __name helper", async () => {
@@ -531,6 +540,7 @@ test("collect: a first run delivers every stream and a cursor for each day strea
 			floor: "2016-01-01",
 			history_from: "2016-01-01",
 			next_day: "2026-11-12",
+			last_whole_walk: TODAY,
 			account: ACCOUNT,
 		},
 		planned_workouts: {
@@ -1610,6 +1620,7 @@ test("collect: a cut daily-metrics history walk reads newest first, skips, and r
 		floor: "2016-01-01",
 		history_from: "2016-01-01",
 		next_day: "2026-11-12",
+		last_whole_walk: TODAY,
 		account: ACCOUNT,
 	});
 });
@@ -1935,4 +1946,203 @@ test("collect: planned workouts still read four weeks ahead on every run, with a
 		history_from: "2016-01-01",
 		next_day: "2026-12-09",
 	});
+});
+
+for (const [name, wrong, ids, activityReads, skips] of [
+	["one wrong empty answer is read again", [0], 3, 2, 0],
+	["a list that answers short twice stays owed and is said", [0, 1], 0, 2, 1],
+	["a healthy list is read once", [], 3, 1, 0],
+] as const) {
+	test(`collect: fewer rows than COROS counts: ${name}`, async () => {
+		const data = fixtureData();
+		const base = data.activities[1] as Record<string, unknown>;
+		data.activities = Array.from({ length: 3 }, (_, i) => ({
+			...base,
+			labelId: `47600000000000${String(1000 + i)}`,
+		}));
+		let reads = 0;
+		const { page, paths } = fakePage(
+			corosApi(data, (_data, path) => {
+				if (!path.startsWith("/activity/query?")) return;
+				const read = reads++;
+				if (!(wrong as readonly number[]).includes(read)) return;
+				return {
+					status: 200,
+					contentType: "application/json",
+					body: JSON.stringify({
+						result: "0000",
+						data: { count: 3, pageNumber: 1, totalPage: 0, dataList: [] },
+					}),
+				};
+			}),
+		);
+		const { ctx, records, messages } = context(
+			page,
+			{ activities: undefined },
+			{ activities: { v: 1, floor: "2016-01-01", next_day: "2026-11-09" } },
+		);
+		await collectCorosBrowser(ctx, FAST, NOW);
+		assert.equal(idsOf(records, "activities").length, ids);
+		assert.equal(skipsOf(messages).length, skips);
+		const saved = messages.flatMap((m) =>
+			m.type === "STATE" ? [m.cursor as { history_debt?: unknown[] }] : []);
+		assert.equal(saved.at(-1)?.history_debt?.length ?? 0, skips, "the days are read again");
+		assert.equal(
+			paths.filter((path) => path.startsWith("/activity/query?")).length,
+			activityReads,
+		);
+	});
+}
+
+/** Two syncs of four activities: the first gets the given answers in turn. */
+async function answersThenSteady(
+	answers: ReadonlyArray<
+		readonly [count: number | undefined, from: number, to: number]
+	>,
+) {
+	const data = fixtureData();
+	const base = data.activities[1] as Record<string, unknown>;
+	const rows = Array.from({ length: 4 }, (_, i) => ({
+		...base,
+		labelId: `47600000000000${String(1000 + i)}`,
+	}));
+	data.activities = rows;
+	let unsteady = true;
+	let reads = 0;
+	const { page } = fakePage(
+		corosApi(data, (_data, path) => {
+			const answer = answers[reads % answers.length];
+			if (!unsteady || !answer || !path.startsWith("/activity/query?")) return;
+			reads += 1;
+			const [count, from, to] = answer;
+			return {
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					result: "0000",
+					data: {
+						count,
+						pageNumber: 1,
+						totalPage: 1,
+						dataList: rows.slice(from, to),
+					},
+				}),
+			};
+		}),
+	);
+	let position: unknown = { v: 1, floor: "2016-01-01", next_day: "2026-11-09" };
+	const sync = async () => {
+		const run = context(page, { activities: undefined }, { activities: position });
+		await collectCorosBrowser(run.ctx, FAST, NOW);
+		position = run.messages
+			.flatMap((m) => (m.type === "STATE" ? [m.cursor] : []))
+			.at(-1);
+		return {
+			ids: idsOf(run.records, "activities").length,
+			said: skipsOf(run.messages).length,
+			owed: (position as { history_debt?: unknown[] }).history_debt?.length ?? 0,
+		};
+	};
+	const first = await sync();
+	unsteady = false;
+	return [first, await sync()];
+}
+
+for (const [name, answers, ids] of [
+	[
+		"some rows, then none and a count of none",
+		[
+			[4, 0, 2],
+			[0, 0, 0],
+		],
+		2,
+	],
+	[
+		"no rows, then none and a count of none",
+		[
+			[4, 0, 0],
+			[0, 0, 0],
+		],
+		0,
+	],
+	[
+		"some rows, then a whole answer that lacks one of them",
+		[
+			[4, 0, 2],
+			[1, 2, 3],
+		],
+		3,
+	],
+] as const) {
+	test(`collect: ${name}, keeps the period owed`, async () => {
+		assert.deepEqual(await answersThenSteady(answers), [
+			{ ids, said: 1, owed: 1 },
+			{ ids: 4, said: 0, owed: 0 },
+		]);
+	});
+}
+
+test("collect: the same rows again without a count keep the period owed", async () => {
+	assert.deepEqual(
+		await answersThenSteady([
+			[4, 0, 2],
+			[undefined, 0, 2],
+		]),
+		[
+			{ ids: 2, said: 1, owed: 1 },
+			{ ids: 4, said: 0, owed: 0 },
+		],
+	);
+});
+
+test("collect: two short answers that together hold every counted activity complete the period", async () => {
+	const [first] = await answersThenSteady([
+		[4, 0, 3],
+		[4, 1, 4],
+	]);
+	assert.deepEqual(first, { ids: 4, said: 0, owed: 0 });
+});
+
+test("collect: two short answers that differ: the rows of both are kept and the days stay owed", async () => {
+	const data = fixtureData();
+	const base = data.activities[1] as Record<string, unknown>;
+	const rows = Array.from({ length: 4 }, (_, i) => ({
+		...base,
+		labelId: `47600000000000${String(1000 + i)}`,
+	}));
+	data.activities = rows;
+	// COROS counts 4 and gives another two of them each time.
+	let unsteady = true;
+	let reads = 0;
+	const { page } = fakePage(
+		corosApi(data, (_data, path) => {
+			if (!unsteady || !path.startsWith("/activity/query?")) return;
+			const dataList = reads++ % 2 === 0 ? rows.slice(0, 2) : rows.slice(1, 3);
+			return {
+				status: 200,
+				contentType: "application/json",
+				body: JSON.stringify({
+					result: "0000",
+					data: { count: 4, pageNumber: 1, totalPage: 1, dataList },
+				}),
+			};
+		}),
+	);
+	let position: unknown = { v: 1, floor: "2016-01-01", next_day: "2026-11-09" };
+	const sync = async () => {
+		const run = context(page, { activities: undefined }, { activities: position });
+		await collectCorosBrowser(run.ctx, FAST, NOW);
+		position = run.messages
+			.flatMap((m) => (m.type === "STATE" ? [m.cursor] : []))
+			.at(-1);
+		return {
+			ids: idsOf(run.records, "activities").length,
+			said: skipsOf(run.messages).length,
+			owed: (position as { history_debt?: unknown[] }).history_debt?.length ?? 0,
+		};
+	};
+	for (let i = 0; i < 2; i += 1)
+		assert.deepEqual(await sync(), { ids: 3, said: 1, owed: 1 });
+	unsteady = false;
+	assert.deepEqual(await sync(), { ids: 4, said: 0, owed: 0 });
 });

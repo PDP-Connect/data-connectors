@@ -7,6 +7,7 @@
 // node:vm sandbox with a synthetic React fiber tree.
 
 import assert from "node:assert/strict";
+import { assertLeftOut } from "../_conformance/host-model/left-out.ts";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import vm from "node:vm";
@@ -3906,3 +3907,18 @@ test("a failed per-chat revision probe leaves only that chat owed", async () => 
 	assert.ok(h.records("messages").some((r) => r.session_id === MAIN_CHAT));
 	assert.deepEqual(h.failures, []);
 });
+
+test("each kind of data left out, and turned on again", () =>
+	assertLeftOut(
+		() => {
+			const { gateway } = fakeGateway();
+			return {
+				manifest: JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8")),
+				validateRecord,
+				streams: ALL_STREAMS,
+				collect: (ctx) => collectMuseWith(ctx, gateway),
+			};
+		},
+		// The connector says it: messages need their conversations.
+		{ skip: (leftOut) => leftOut.includes("conversations") && !leftOut.includes("messages") },
+	));

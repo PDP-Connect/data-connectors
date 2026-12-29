@@ -67,6 +67,16 @@ test("summarizes the activity page's heartrate stream samples", () => {
 	assert.equal(parseHeartRateStream("not json"), null);
 });
 
+test("a long synthetic heart-rate stream does not exceed the argument limit", () => {
+	const samples = Array.from({ length: 200_000 }, (_, index) =>
+		index === 199_999 ? 200 : 100,
+	);
+	assert.deepEqual(parseHeartRateStream(JSON.stringify({ heartrate: samples })), {
+		average: 20_000_100 / 200_000,
+		maximum: 200,
+	});
+});
+
 test("reads an activity's exposed gear identifier and preserves absence", () => {
 	assert.equal(activityGearId({ athlete_gear_id: 123 }), "123");
 	assert.equal(activityGearId({ bike_id: "456" }), "456");

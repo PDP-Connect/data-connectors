@@ -72,7 +72,6 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-http-governor.ts";
 import {
 	type CollectContext,
-	createConnectorFailure,
 	emitDetailCoverage,
 	type NormalizeTerminalError,
 	type RecordData,
@@ -84,7 +83,7 @@ import {
 } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import {
 	type GoogleAccessToken,
-	GoogleOAuthError,
+	googleTokenRefreshFailure,
 	refreshGoogleAccessToken,
 	resolveGoogleOAuthCredentials,
 } from "../../packages/polyfill-connectors/src/google-oauth.ts";
@@ -102,6 +101,7 @@ import {
 	type CalendarEventDateTime,
 	CalendarEventsUnreadableError,
 	type CalendarListEntry,
+	type EventsPage,
 	CalendarListUnreadableError,
 	CalendarSyncTokenExpiredError,
 	GoogleCalendarClient,
@@ -153,69 +153,6 @@ export const normalizeGoogleCalendarTerminalError: NormalizeTerminalError =
 		},
 	]);
 
-const LEADING_OAUTH_ERROR_RE = /^\s*\{\s*"error"\s*:\s*"([a-z_]+)"(?=\s*[,}])/;
-
-/**
- * The OAuth `error` code in a token-endpoint answer, when it carries one. The
- * shared helper keeps only the first 500 characters of the answer, so a long
- * `error_description` can cut the JSON short; the code comes first in Google's
- * answers, so a cut answer is read for its `error` field directly.
- */
-function oauthErrorCode(error: GoogleOAuthError): string | null {
-	try {
-		const parsed: unknown = JSON.parse(error.bodySnippet);
-		const code =
-			typeof parsed === "object" && parsed !== null
-				? (parsed as { error?: unknown }).error
-				: undefined;
-		return typeof code === "string" ? code : null;
-	} catch {
-		// The clipped prefix must begin with the object's own error property.
-		return LEADING_OAUTH_ERROR_RE.exec(error.bodySnippet)?.[1] ?? null;
-	}
-}
-
-/**
- * What a failed access-token refresh means. Only an `invalid_grant` answer
- * says the owner's grant is dead, so only it asks them to sign in again (the
- * shared helper calls every 400/401 a dead grant). A rejected app
- * registration stops the run without blaming the owner's sign-in; a 5xx, a
- * rate limit or a transport failure is worth trying again next run.
- */
-function refreshFailure(error: unknown): unknown {
-	if (error instanceof GoogleOAuthError) {
-		if (
-			(error.status === 400 || error.status === 401) &&
-			oauthErrorCode(error) === "invalid_grant"
-		) {
-			return new Error("google_calendar_auth_failed", { cause: error });
-		}
-		if (error.status >= 500 || error.status === 429) {
-			return createConnectorFailure(
-				"google_calendar_token_unavailable",
-				`google_oauth_token_error: ${error.status}`,
-				{ cause: error, retryable: true },
-			);
-		}
-		if (error.status >= 400) {
-			return createConnectorFailure(
-				"google_calendar_oauth_client_rejected",
-				`google_oauth_token_error: ${error.status}`,
-				{ cause: error, retryable: false },
-			);
-		}
-		return error;
-	}
-	// fetch rejects with a TypeError when the request never got an answer.
-	if (error instanceof TypeError) {
-		return createConnectorFailure(
-			"google_calendar_token_unavailable",
-			"google_oauth_token_request_failed",
-			{ cause: error, retryable: true },
-		);
-	}
-	return error;
-}
 const MAX_PAGES_PER_CALENDAR = 200;
 
 const httpGovernor = createConnectorHttpGovernor({
@@ -262,6 +199,16 @@ interface EventsCalendarState {
 	readonly refused?: readonly string[];
 	readonly starts?: Record<string, string>;
 	readonly unconfirmed?: readonly string[];
+	readonly zone_backfill?: ZoneBackfill;
+}
+
+interface ZoneBackfill {
+	readonly done?: true;
+	readonly page_token?: string;
+	/** The selection this read ran under, when it was not everything. */
+	readonly scope?: string;
+	/** Events that lost their zone since the page above was issued. */
+	readonly zoneless?: readonly string[];
 }
 
 interface GoogleCalendarState {
@@ -339,8 +286,12 @@ function eventRecord(
 		deleted: isDeleted(event),
 		start: startInstant(start, timeZone),
 		start_date: start?.date ?? null,
+		start_tzid:
+			start?.date && !start.dateTime ? null : zoneName(event.start?.timeZone),
 		end: event.end?.dateTime ?? null,
 		end_date: event.end?.date ?? null,
+		end_tzid:
+			start?.date && !start.dateTime ? null : zoneName(event.end?.timeZone),
 		all_day: Boolean(start?.date && !start.dateTime),
 		organizer_email: event.organizer?.email ?? null,
 		organizer_display_name: event.organizer?.displayName ?? null,
@@ -366,6 +317,21 @@ function eventRecord(
  *  state without a human-visible content change (e.g. recurrence expansion
  *  bookkeeping); the rest of the record is the real content signal. */
 const EVENT_FINGERPRINT_EXCLUDE = ["updated"] as const;
+const LEGACY_ZONE_EXCLUDE = [
+	...EVENT_FINGERPRINT_EXCLUDE,
+	"start_tzid",
+	"end_tzid",
+] as const;
+
+/** Null zone metadata changes no historical content. Keep old fingerprints
+ * for those rows; a previously non-null zone removed still differs. */
+function eventFingerprint(record: RecordData): string {
+	return recordFingerprint(record, [
+		...EVENT_FINGERPRINT_EXCLUDE,
+		...(record.start_tzid == null ? ["start_tzid"] : []),
+		...(record.end_tzid == null ? ["end_tzid"] : []),
+	]);
+}
 
 /** A cancelled date of a series is not a deleted event: the series goes on. */
 function isDeleted(event: CalendarEvent): boolean {
@@ -411,6 +377,9 @@ interface StoredEvents {
 	readonly removeAll: () => Promise<void>;
 	/** False for an event DataConnect cannot take. */
 	readonly take: (event: CalendarEvent) => Promise<boolean>;
+	readonly enrichZone: (event: CalendarEvent) => Promise<void>;
+	/** Events that this sync stored without a zone. */
+	readonly zoneless: Set<string>;
 	readonly toState: () => Pick<
 		EventsCalendarState,
 		"fingerprints" | "refused" | "starts" | "unconfirmed"
@@ -430,6 +399,7 @@ function openStoredEvents(args: {
 	const unconfirmed = new Set(prior?.unconfirmed ?? []);
 	const refused = new Set(prior?.refused ?? []);
 	const refusedNow = new Set<string>();
+	const zoneless = new Set<string>();
 	const googleId = (id: string): string =>
 		id.slice(eventRecordId(calendar.id, "").length);
 	const deletedSeries = new Set<string>();
@@ -544,16 +514,36 @@ function openStoredEvents(args: {
 				if (!prior?.refused?.includes(id)) refusedNow.add(id);
 				return false;
 			}
-			const fingerprint = recordFingerprint(record, EVENT_FINGERPRINT_EXCLUDE);
+			const fingerprint = eventFingerprint(record);
 			if (fingerprints.get(id) !== fingerprint) {
 				await ctx.emitRecord("events", record);
 				fingerprints.set(id, fingerprint);
 				if (start) starts.set(id, start);
 			}
+			// Also when nothing is sent: a row without zones looks unchanged then.
+			if (!record.all_day && !record.start_tzid && !record.end_tzid)
+				zoneless.add(id);
 			if (fingerprints.has(event.id) || mayHaveUnnamedRow(id))
 				await remove(event.id, start);
 			return true;
 		},
+		async enrichZone(event) {
+			// Backfill never creates/removes rows or settles existing read gaps.
+			// A resumed page can describe an older snapshot: only upgrade an
+			// exact legacy projection, not a row changed by a newer delta. A row
+			// that lost its zone looks like a legacy one, so those are named.
+			if (event.status === "cancelled") return;
+			if (zoneless.has(eventRecordId(calendar.id, event.id))) return;
+			const record = eventRecord(calendar, event);
+			if (record.start_tzid == null && record.end_tzid == null) return;
+			const priorFingerprint = fingerprints.get(record.id);
+			if (priorFingerprint !== recordFingerprint(record, LEGACY_ZONE_EXCLUDE))
+				return;
+			if (!selected(record) || !canBeTaken("events", record)) return;
+			await ctx.emitRecord("events", record);
+			fingerprints.set(record.id, eventFingerprint(record));
+		},
+		zoneless,
 		toState: () => ({
 			fingerprints: Object.fromEntries(fingerprints),
 			starts: Object.fromEntries(starts),
@@ -778,6 +768,45 @@ function calendarPosition(args: {
 		...(syncedSince ? { synced_since: syncedSince } : {}),
 		...stored.toState(),
 	};
+}
+
+/** A zone name longer than the schema takes must not cost the event. */
+const zoneName = (name: string | null | undefined): string | null =>
+	name && name.length <= 128 ? name : null;
+
+/** One page of an independent, additive metadata read. It must not change
+ * the ordinary change token or run full-list reconciliation. */
+async function backfillZones(
+	calendarId: string,
+	client: CalendarClientLike,
+	stored: StoredEvents,
+	prior: ZoneBackfill | undefined,
+): Promise<ZoneBackfill> {
+	const pageToken = prior?.page_token;
+	let page: EventsPage;
+	try {
+		page = await requestCalendar(() =>
+			client.listEventsPage(calendarId, {
+				...(pageToken ? { pageToken } : {}),
+			}),
+		);
+	} catch (error) {
+		// Only the independent page cursor is discarded when Google rejects it.
+		// Whatever stops this read, the ordinary changes above were read and
+		// their position must be saved.
+		return pageToken && (isCalendarBadRequest(error) || isSyncTokenExpired(error))
+			? {}
+			: (prior ?? {});
+	}
+	if (
+		page.nextPageToken === pageToken ||
+		(!page.nextPageToken && !page.nextSyncToken)
+	)
+		return prior ?? {};
+	for (const event of page.events) await stored.enrichZone(event);
+	return page.nextPageToken
+		? { page_token: page.nextPageToken }
+		: { done: true };
 }
 
 /** Structural shape the connector needs from a Calendar client — lets tests
@@ -1015,7 +1044,7 @@ export async function collectGoogleCalendar(
 			try {
 				return await refreshGoogleAccessToken(credentials);
 			} catch (error) {
-				throw refreshFailure(error);
+				throw googleTokenRefreshFailure("google_calendar", error);
 			}
 		});
 
@@ -1129,7 +1158,18 @@ export async function collectGoogleCalendar(
 	const newlyRefused: (readonly [calendarId: string, eventId: string])[] = [];
 	let rateLimitedEvents = false;
 	let hasEventsCheckpoint = false;
-	const since = ctx.requested.get("events")?.time_range?.since;
+	const eventsScope = ctx.requested.get("events");
+	const since = eventsScope?.time_range?.since;
+	// A row outside the selection gets no zone, so another selection reads again.
+	// An earlier start date reads the calendar in full by itself.
+	const zoneSelection = {
+		until: eventsScope?.time_range?.until ?? null,
+		resources: eventsScope?.resources ?? null,
+	};
+	const zoneScope =
+		zoneSelection.until || zoneSelection.resources
+			? { scope: recordFingerprint(zoneSelection) }
+			: {};
 
 	const opened = new Map<string, StoredEvents>();
 	const openStored = (calendar: CalendarListEntry): StoredEvents => {
@@ -1190,9 +1230,17 @@ export async function collectGoogleCalendar(
 		await ctx.progress("Syncing Google Calendar events", { stream: "events" });
 		const widened = startsEarlier(since, priorCalendarState?.synced_since);
 		const syncEvents = widened ? syncWidenedCalendarEvents : syncCalendarEvents;
+		let deltaPages = 0;
+		const countingClient: CalendarClientLike = {
+			listCalendars: () => client.listCalendars(),
+			listEventsPage: (id, options) => {
+				deltaPages += 1;
+				return client.listEventsPage(id, options);
+			},
+		};
 		const result = await syncEvents({
 			calendarId: entry.id,
-			client,
+			client: countingClient,
 			ctx,
 			maxPages: maxPagesPerCalendar - (retries.get(entry.id) ?? 0),
 			priorSyncToken: readAgain ? undefined : priorCalendarState.sync_token,
@@ -1241,17 +1289,60 @@ export async function collectGoogleCalendar(
 		});
 		// A transient failure leaves this calendar's prior state intact and uncovered.
 		if (result === null) continue;
-		nextEventsState[entry.id] = calendarPosition({
-			primary: entry.id === (eventsPrimary ?? primary),
-			result,
-			stored,
-			// A widened sync cut off while still reading changes has not started
-			// its full listing, so the next sync must still see the old limit.
-			syncedSince:
-				widened && result.truncated && result.nextSyncToken
-					? priorCalendarState?.synced_since
-					: since,
-		});
+		const priorBackfill = priorCalendarState?.zone_backfill;
+		let zoneBackfill =
+			priorBackfill?.scope === zoneScope.scope ? priorBackfill : undefined;
+		// A page issued before this sync can still show the zone of an event that
+		// lost it since.
+		if (zoneBackfill?.page_token) {
+			for (const id of zoneBackfill.zoneless ?? []) stored.zoneless.add(id);
+			if (stored.zoneless.size > 0)
+				zoneBackfill = { ...zoneBackfill, zoneless: [...stored.zoneless] };
+		}
+		if (!result.truncated && result.nextSyncToken) {
+			if (
+				readAgain ||
+				// A listing that an earlier sync began can have been begun by a
+				// version that did not store zones: its first rows have none.
+				(!priorCalendarState?.sync_token &&
+					!priorCalendarState?.next_page_token) ||
+				result.fullResync ||
+				Object.keys(priorCalendarState.fingerprints ?? {}).length === 0
+			) {
+				zoneBackfill = { done: true, ...zoneScope };
+			} else if (
+				!zoneBackfill?.done &&
+				deltaPages + (retries.get(entry.id) ?? 0) < maxPagesPerCalendar
+			) {
+				const read = await backfillZones(
+					entry.id,
+					client,
+					stored,
+					zoneBackfill,
+				);
+				zoneBackfill = {
+					...read,
+					...(read.page_token && stored.zoneless.size > 0
+						? { zoneless: [...stored.zoneless] }
+						: {}),
+					...zoneScope,
+				};
+			}
+		}
+		nextEventsState[entry.id] = {
+			...calendarPosition({
+				primary: entry.id === (eventsPrimary ?? primary),
+				result,
+				stored,
+				// A widened sync cut off while still reading changes has not started
+				// its full listing, so the next sync must still see the old limit.
+				syncedSince:
+					widened && result.truncated && result.nextSyncToken
+						? priorCalendarState?.synced_since
+						: since,
+			}),
+			...(zoneBackfill ? { zone_backfill: zoneBackfill } : {}),
+		};
 		refusedEvents += stored.refused().length;
 		for (const eventId of stored.refusedNow())
 			newlyRefused.push([entry.id, eventId]);
@@ -1352,8 +1443,9 @@ if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "google_calendar",
 		validateRecord,
+		// "fetch failed" is what Node says when the network is lost.
 		retryablePattern:
-			/429|5\d\d|timeout|temporar|rate|unavailable|google_calendar_api_error/i,
+			/429|5\d\d|timeout|temporar|rate|unavailable|google_calendar_api_error|fetch failed|ECONN|ETIMEDOUT/i,
 		isTombstone: isCalendarTombstone,
 		auth: {
 			kind: "env",

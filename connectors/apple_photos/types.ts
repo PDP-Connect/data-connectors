@@ -12,6 +12,8 @@ import type {
 
 export interface ApplePhotosState {
 	last_modified?: string;
+	/** What the records of the stored photos said, see `UnchangedUploads`. */
+	fingerprints?: Record<string, string>;
 	/** Content ids whose full picture was sent in a saved import. */
 	hydrated_ids?: string[];
 	/** Record ids whose originals the service refused for size; retried next run. */

@@ -597,6 +597,7 @@ interface StreamRef {
 	failedValidation: number;
 	/** Dropped because an identical record had already been seen this run. */
 	duplicates: number;
+	differingDuplicates: number;
 	/** Earliest and latest start_date actually emitted. */
 	coveredFrom: string | undefined;
 	coveredTo: string | undefined;
@@ -639,6 +640,7 @@ function newStreamRef(): StreamRef {
 		emitted: 0,
 		failedValidation: 0,
 		duplicates: 0,
+		differingDuplicates: 0,
 		coveredFrom: undefined,
 		coveredTo: undefined,
 		earliestSeen: undefined,
@@ -690,6 +692,21 @@ interface Lane {
 
 type DataStream = (typeof DATA_STREAMS)[number];
 
+/** A saved date is evidence of a complete ordinary import, not a row cursor. */
+function savedExportDate(
+	state: Record<string, unknown> | undefined,
+	stream: DataStream,
+): string | undefined {
+	const saved = state?.[stream];
+	if (!saved || typeof saved !== "object" || !("exported_at" in saved)) return;
+	const value = saved.exported_at;
+	if (typeof value !== "string") return;
+	const timestamp = Date.parse(value);
+	if (Number.isFinite(timestamp) && new Date(timestamp).toISOString() === value)
+		return value;
+	return undefined;
+}
+
 /** A lane for each requested data stream, and none for any other. */
 function buildLanes(
 	requested: ReadonlyMap<string, StreamScope>,
@@ -715,8 +732,8 @@ function buildLanes(
 }
 
 /** Remember the identity of a record the reader is receiving. Bounded; stops remembering rather than growing without limit. */
-function remember(lane: Lane, id: string): void {
-	if (!lane.identities.add(lane.tag, id)) {
+function remember(lane: Lane, id: string, measurementHash: string): void {
+	if (!lane.identities.add(lane.tag, id, measurementHash)) {
 		// Past the budget: a later copy of this identity will be emitted, so
 		// the receipt says its duplicate count is a floor.
 		lane.ref.duplicateCapReached = true;
@@ -812,6 +829,35 @@ function chargeUnreadableElement(
 	return chargeUnreadable(lane);
 }
 
+/** Compare actual retained measurements, not devices or presentation metadata. */
+function measurementFingerprint(
+	rec: HealthRecordOut | WorkoutRecordOut,
+): string {
+	if ("value" in rec)
+		return hashId(JSON.stringify([rec.value ?? rec.value_raw, rec.unit]));
+	const statistics =
+		rec.statistics
+			?.map((s) =>
+				JSON.stringify([
+					s.type,
+					s.unit,
+					s.average,
+					s.maximum,
+					s.minimum,
+					s.sum,
+				]),
+			)
+			.sort() ?? null;
+	return hashId(
+		JSON.stringify([
+			rec.duration_minutes,
+			rec.total_distance_km,
+			rec.total_energy_burned_kcal,
+			statistics,
+		]),
+	);
+}
+
 /**
  * Emit a built record if the reader is to receive it, and account for it on
  * the receipt only then. Window and resource list come first, since they
@@ -839,7 +885,10 @@ async function admit(
 		settleNotEmitted(el, gaps);
 		return false;
 	}
+	const measurementHash = measurementFingerprint(rec);
 	if (lane.identities.has(lane.tag, rec.id)) {
+		if (lane.identities.differs(lane.tag, rec.id, measurementHash))
+			ref.differingDuplicates += 1;
 		ref.duplicates += 1;
 		gaps.duplicatesDiscarded += 1;
 		settleNotEmitted(el, gaps);
@@ -853,7 +902,7 @@ async function admit(
 		settleNotEmitted(el, gaps);
 		return false;
 	}
-	remember(lane, rec.id);
+	remember(lane, rec.id, measurementHash);
 	ref.emitted += 1;
 	ref.coveredFrom =
 		ref.coveredFrom === undefined || rec.start_date < ref.coveredFrom
@@ -1204,7 +1253,15 @@ function outcomeOf(
 
 export async function collectAppleHealth(
 	dir: string,
-	{ requested, emit, emitRecord, progress }: Pick<CollectContext, "requested" | "emit" | "emitRecord" | "progress">,
+	{
+		requested,
+		emit,
+		emitRecord,
+		progress,
+		state,
+		collectionMode,
+	}: Pick<CollectContext, "requested" | "emit" | "emitRecord" | "progress"> &
+		Partial<Pick<CollectContext, "state" | "collectionMode">>,
 ): Promise<void> {
 		const gaps = newGapCounts();
 		const lanes = buildLanes(requested);
@@ -1236,8 +1293,8 @@ export async function collectAppleHealth(
 		});
 		// An import that read nothing, only the part of an export before a cut, or
 		// an older export than the newest sends a notice for every requested list: an app that replaces a list on a full read keeps the
-		// stored rows of a list with a notice. No position is lost by it, since
-		// this connector saves none. The receipts get no notice of their own.
+		// stored rows of a list with a notice. A freshness date advances only after
+		// a completed ordinary import. The receipts get no notice of their own.
 		const skipLists = async (
 			reason: ImportSkipReason,
 			message: string,
@@ -1352,15 +1409,37 @@ export async function collectAppleHealth(
 			exported_at: resolved.exportedAt,
 		};
 
-		// No cursor and no STATE: every import emits every record in the
-		// window. A later export carries records dated before the newest an
-		// earlier export held, from a watch that syncs late or a reading entered
-		// by hand, and a cursor would skip them for good. Re-sending is safe:
-		// the streams are mutable_state and ids hash required fields only, so a
-		// record already held is upserted. No tombstone is emitted, so a record
-		// deleted in Health stays; an edit to a field in a record's id arrives
-		// beside the old record, and any other edit replaces it.
-		const run: RunContext = { emitRecord, gaps, lanes, provenance };
+		// This metadata does not skip any row of an equal or newer export.
+		// Full refresh keeps its existing explicit replacement behavior; not
+		// every host supplies its previous position for a full refresh.
+		const exportedAt = provenance.exported_at;
+		const checkAge = collectionMode !== "full_refresh";
+		const olderLanes = new Set<Lane>();
+		const readingLanes = new Map(lanes);
+		if (!exportedAt) {
+			await progress(
+				"This Apple Health export has no usable export date, so its age cannot be checked. It will be imported as before.",
+			);
+		} else if (checkAge) {
+			for (const [stream, lane] of lanes) {
+				const savedDate = savedExportDate(state, stream);
+				if (savedDate && exportedAt < savedDate) {
+					olderLanes.add(lane);
+					readingLanes.delete(stream);
+					await emit({
+						type: "SKIP_RESULT",
+						stream,
+						reason: "older_export",
+						message: `This Apple Health export dated ${exportedAt} is older than the ${savedDate} export already imported for this kind of data. Import the newest export, or a newer one, instead.`,
+					});
+				}
+			}
+		}
+		if (readingLanes.size === 0 && olderLanes.size > 0) {
+			await emitReceipts(empty("older_export"), provenance);
+			return;
+		}
+		const run: RunContext = { emitRecord, gaps, lanes: readingLanes, provenance };
 
 		connectorDiagnostic("apple_health", "stream_parse_start", {
 			phase: "emit",
@@ -1375,7 +1454,7 @@ export async function collectAppleHealth(
 			// The same test an ordinary record passes before it is counted, so a
 			// dropped element is judged by the same standard.
 			chargeUnreadable: (kind, head): boolean =>
-				chargeUnreadableElement(lanes, kind, head),
+				chargeUnreadableElement(readingLanes, kind, head),
 			onProgress: (rc, wc): Promise<void> => {
 				connectorDiagnostic("apple_health", "stream_parse_progress", {
 					phase: "emit",
@@ -1393,6 +1472,20 @@ export async function collectAppleHealth(
 		});
 
 		await reportGapSummary(gaps, truncated, progress);
+		const differing = [...readingLanes.values()].reduce(
+			(total, lane) => total + lane.ref.differingDuplicates,
+			0,
+		);
+		if (differing > 0) {
+			const qualifier = [...readingLanes.values()].some(
+				(lane) => lane.ref.duplicateCapReached,
+			)
+				? "At least "
+				: "";
+			await progress(
+				`${qualifier}${noun(differing, "reading or workout was", "readings or workouts were")} left out because the values differed from those kept for the same type and time.`,
+			);
+		}
 		const newerTooLarge = resolved.newerTooLarge !== undefined;
 		if (truncated) {
 			await skipEveryList(
@@ -1408,7 +1501,7 @@ export async function collectAppleHealth(
 			await skipLists(
 				"records_unreadable",
 				"Some entries in your Apple Health export could not be read. The other entries were imported.",
-				[...lanes]
+				[...readingLanes]
 					.filter(
 						([, { ref }]) =>
 							ref.unreadable + ref.failedValidation > 0 || ref.mayLackUntyped,
@@ -1417,18 +1510,43 @@ export async function collectAppleHealth(
 			);
 		}
 		await emitReceipts(
-			(lane) => outcomeOf(lane, truncated, newerTooLarge, passedOver > 0),
+			(lane) =>
+				olderLanes.has(lane)
+					? empty("older_export")()
+					: outcomeOf(lane, truncated, newerTooLarge, passedOver > 0),
 			provenance,
 		);
+		// Do not stamp a missing kind, a restricted read, or a partial export.
+		// Only a complete nonempty read is trusted for the next import, including the initial read.
+		if (exportedAt && !truncated && !newerTooLarge && passedOver === 0) {
+			for (const [stream, lane] of readingLanes) {
+				if (
+					lane.resources !== null ||
+					lane.range.since ||
+					lane.range.until ||
+					lane.ref.emitted === 0 ||
+					lane.ref.unreadable + lane.ref.failedValidation > 0 ||
+					lane.ref.mayLackUntyped
+				)
+					continue;
+				await emit({
+					type: "STATE",
+					stream,
+					cursor: { exported_at: exportedAt },
+				});
+			}
+		}
 }
 
-if (isMainModule(import.meta.url)) runConnector({
-	name: "apple_health",
-	validateRecord,
-	// With no cursor, full_refresh and incremental read the same records.
-	async collect(ctx) {
-		const dir = process.env.APPLE_HEALTH_EXPORT_DIR ||
-			join(homedir(), ".pdpp/imports/apple_health");
-		await collectAppleHealth(dir, ctx);
-	},
-});
+if (isMainModule(import.meta.url))
+	runConnector({
+		name: "apple_health",
+		validateRecord,
+		// Full refresh retains its existing behavior; ordinary imports remember only export dates.
+		async collect(ctx) {
+			const dir =
+				process.env.APPLE_HEALTH_EXPORT_DIR ||
+				join(homedir(), ".pdpp/imports/apple_health");
+			await collectAppleHealth(dir, ctx);
+		},
+	});

@@ -2680,9 +2680,13 @@ test("ynabCollect: a budget accounts 503 preserves independent streams and reads
 			action: "retry_by_runtime",
 			retryable: true,
 		});
-		assert.equal(hasCommittedState(messages, stream), false);
 		assert.equal(coverageFor(messages, stream), undefined);
 	}
+	assert.deepEqual(budgetsWithPlace(messages, "accounts"), [BUDGET_A, budgetC]);
+	assert.deepEqual(budgetsWithPlace(messages, "transactions"), [
+		BUDGET_A,
+		budgetC,
+	]);
 	assert.deepEqual(
 		emitted
 			.filter((record) => record.stream === "accounts")
@@ -2763,7 +2767,8 @@ for (const [shape, data] of [
 					action: "retry_by_runtime",
 					retryable: true,
 				});
-				assert.equal(hasCommittedState(messages, stream), false);
+				if (stream !== "account_stats")
+					assert.deepEqual(budgetsWithPlace(messages, stream), [BUDGET_B]);
 				assert.equal(
 					emitted.some(
 						(record) =>
@@ -3153,4 +3158,306 @@ test("full refresh replays current budgets, accounts, payee locations and scoped
  calls.length=0;
  const refresh=makeCtx(streams,saved);refresh.ctx.collectionMode="full_refresh";await ynabCollect(refresh.ctx,request);
  assert.deepEqual(ids(refresh),prior);assert.deepEqual(calls,[1,1]);
+});
+
+const LIST_STREAMS = [
+	"accounts",
+	"category_groups",
+	"categories",
+	"payees",
+	"payee_locations",
+	"transactions",
+	"scheduled_transactions",
+	"months",
+	"month_categories",
+];
+
+/** Two budgets with one row in every list. `fail` answers for a path instead. */
+function twoFullBudgets(fail: (path: string) => unknown = () => undefined) {
+	const calls: string[] = [];
+	const rowId = (budgetId: string) =>
+		budgetId === BUDGET_A ? ACCOUNT_1 : ACCOUNT_2;
+	const request: YnabRequest = async <T>(path: string): Promise<T> => {
+		calls.push(path);
+		const answer = fail(path);
+		if (answer instanceof Error) throw answer;
+		if (answer !== undefined) return answer as T;
+		if (path === "/budgets") {
+			return {
+				data: { budgets: [BUDGET_A, BUDGET_B].map(budgetSummary) },
+			} as T;
+		}
+		const [, , budgetId = "", list = "", month] = path.split("/");
+		const id = rowId(budgetId);
+		const category = {
+			id,
+			name: "Groceries",
+			hidden: false,
+			deleted: false,
+			budgeted: 100,
+			activity: -10,
+			balance: 90,
+		};
+		const april = {
+			month: "2026-04-01",
+			income: 100,
+			budgeted: 100,
+			activity: -10,
+			to_be_budgeted: 0,
+			deleted: false,
+			categories: [category],
+		};
+		if (month) return { data: { month: april } } as T;
+		const rows: Record<string, unknown[]> = {
+			accounts: [account(id)],
+			categories: [
+				{
+					id,
+					name: "Everyday",
+					hidden: false,
+					deleted: false,
+					categories: [category],
+				},
+			],
+			payees: [{ id, name: "Grocery store", deleted: false }],
+			payee_locations: [payeeLocation(id, id)],
+			transactions: [txn(id, { account_id: id })],
+			scheduled_transactions: [scheduledTxn(id, { account_id: id })],
+			months: [april],
+		};
+		const key = list === "categories" ? "category_groups" : list;
+		return { data: { [key]: rows[list], server_knowledge: 40 } } as T;
+	};
+	return { calls, request };
+}
+
+function savedPlaces(
+	messages: readonly EmittedMessage[],
+	state: Record<string, unknown> = {},
+): Record<string, unknown> {
+	const saved = { ...state };
+	for (const message of messages) {
+		if (message.type === "STATE") {
+			saved[message.stream] = structuredClone(message.cursor);
+		}
+	}
+	return saved;
+}
+
+const down = () => new YnabHttpError(503, "ynab_http_503");
+
+/** The budgets with a place of their own in the last STATE of a stream. */
+function budgetsWithPlace(
+	messages: readonly EmittedMessage[],
+	stream: string,
+): string[] {
+	const place = savedPlaces(messages)[stream];
+	return Object.keys((place ?? {}) as object);
+}
+
+for (const [list, unread, answer] of [
+	["categories", ["category_groups", "categories"], down],
+	[
+		"categories",
+		["category_groups", "categories"],
+		() => ({ data: { category_groups: [{ id: ACCOUNT_1, categories: [null] }] } }),
+	],
+	["payees", ["payees"], down],
+	["payees", ["payees"], () => new SyntaxError("not JSON")],
+	["payees", ["payees"], () => ({ data: { payees: null } })],
+	["payee_locations", ["payee_locations"], down],
+	["scheduled_transactions", ["scheduled_transactions"], down],
+	[
+		"scheduled_transactions",
+		["scheduled_transactions"],
+		() => ({
+			data: {
+				scheduled_transactions: [
+					scheduledTxn(ACCOUNT_1, { account_id: ACCOUNT_1 }),
+					{ ...scheduledTxn(ACCOUNT_2), subtransactions: {} },
+				],
+			},
+		}),
+	],
+	["months", ["months", "month_categories"], down],
+] as const) {
+	test(`ynabCollect: ${list} that one budget does not give (${String(answer)}) wait for the next sync, and the rest arrives`, async () => {
+		const path = `/budgets/${BUDGET_A}/${list}`;
+		const first = makeCtx(LIST_STREAMS);
+		await ynabCollect(
+			first.ctx,
+			twoFullBudgets((asked) => (asked === path ? answer() : undefined))
+				.request,
+		);
+		const budgetsOf = (run: typeof first, stream: string) =>
+			run.emitted
+				.filter((row) => row.stream === stream)
+				.map(({ data }) => data.budget_id);
+		for (const stream of LIST_STREAMS) {
+			const missing = (unread as readonly string[]).includes(stream);
+			assert.deepEqual(
+				budgetsOf(first, stream),
+				missing ? [BUDGET_B] : [BUDGET_A, BUDGET_B],
+				stream,
+			);
+			assert.deepEqual(
+				budgetsWithPlace(first.messages, stream),
+				missing ? [BUDGET_B] : [BUDGET_A, BUDGET_B],
+				stream,
+			);
+			assert.deepEqual(
+				first.messages.flatMap((message) =>
+					message.type === "SKIP_RESULT" && message.stream === stream
+						? [message.message]
+						: [],
+				),
+				missing
+					? [
+							`YNAB ${stream.replaceAll("_", " ")} could not be read for one or more budgets, and the next sync asks for them again.`,
+						]
+					: [],
+				stream,
+			);
+			if (missing) assert.equal(coverageFor(first.messages, stream), undefined);
+		}
+
+		const next = makeCtx(LIST_STREAMS, savedPlaces(first.messages));
+		await ynabCollect(next.ctx, twoFullBudgets().request);
+		assert.deepEqual(
+			next.messages.filter((message) => message.type === "SKIP_RESULT"),
+			[],
+		);
+		for (const stream of unread) {
+			assert.ok(budgetsOf(next, stream).includes(BUDGET_A), stream);
+			assert.ok(hasCommittedState(next.messages, stream), stream);
+		}
+	});
+}
+
+test("ynabCollect: a month with a damaged category is asked for again, and the rest arrives", async () => {
+	const path = `/budgets/${BUDGET_A}/months/2026-04-01`;
+	const damaged = { data: { month: { month: "2026-04-01", categories: [null] } } };
+	const first = makeCtx(LIST_STREAMS);
+	await ynabCollect(
+		first.ctx,
+		twoFullBudgets((asked) => (asked === path ? damaged : undefined)).request,
+	);
+	const next = makeCtx(LIST_STREAMS, savedPlaces(first.messages));
+	await ynabCollect(next.ctx, twoFullBudgets().request);
+	const budgetsOf = (run: typeof first) =>
+		run.emitted
+			.filter((row) => row.stream === "month_categories")
+			.map(({ data }) => data.budget_id);
+	assert.deepEqual(budgetsOf(first), [BUDGET_B]);
+	assert.ok(budgetsOf(next).includes(BUDGET_A));
+});
+
+for (const list of ["categories", "payees", "payee_locations"]) {
+	test(`ynabCollect: ${list} that fail in a later sync delete nothing and keep their place`, async () => {
+		const first = makeCtx(LIST_STREAMS);
+		await ynabCollect(first.ctx, twoFullBudgets().request);
+		const saved = savedPlaces(first.messages);
+		const later = makeCtx(LIST_STREAMS, structuredClone(saved));
+		await ynabCollect(
+			later.ctx,
+			twoFullBudgets((path) =>
+				path === `/budgets/${BUDGET_B}/${list}` ? down() : undefined,
+			).request,
+		);
+		assert.equal(
+			later.emitted.some(({ data }) => data.deleted === true),
+			false,
+		);
+		const after = savedPlaces(later.messages, saved);
+		assert.deepEqual(
+			(after[list] as Record<string, unknown>)[BUDGET_B],
+			(saved[list] as Record<string, unknown>)[BUDGET_B],
+		);
+	});
+}
+
+test("ynabCollect: one bad list in each budget does not end the sync", async () => {
+	const { ctx, messages } = makeCtx(LIST_STREAMS);
+	await ynabCollect(
+		ctx,
+		twoFullBudgets((path) =>
+			[
+				`/budgets/${BUDGET_A}/payees`,
+				`/budgets/${BUDGET_B}/scheduled_transactions`,
+			].includes(path)
+				? down()
+				: undefined,
+		).request,
+	);
+	assert.deepEqual(
+		messages.flatMap((message) =>
+			message.type === "SKIP_RESULT" ? [message.stream] : [],
+		).sort(),
+		["payees", "scheduled_transactions"],
+	);
+});
+
+for (const error of [
+	new Error("ynab_auth_failed"),
+	new Error("ynab_rate_limited"),
+	new Error("fetch failed"),
+]) {
+	test(`ynabCollect: ${error.message} in the middle ends the sync`, async () => {
+		const { ctx, messages } = makeCtx(LIST_STREAMS);
+		const ynab = twoFullBudgets((path) =>
+			path === `/budgets/${BUDGET_A}/payees` ? error : undefined,
+		);
+		await assert.rejects(ynabCollect(ctx, ynab.request), error);
+		assert.equal(ynab.calls.at(-1), `/budgets/${BUDGET_A}/payees`);
+		assert.equal(
+			messages.some((message) => message.type === "STATE"),
+			false,
+		);
+	});
+}
+
+test("ynabCollect: two damaged lists in a row leave every other list its place", async () => {
+	const { ctx, messages } = makeCtx(LIST_STREAMS);
+	await ynabCollect(
+		{
+			...ctx,
+			reportStreamFailure: () =>
+				assert.fail("a reported failure costs every stream its place"),
+		},
+		twoFullBudgets((path) =>
+			/\/(payees|payee_locations)$/.test(path)
+				? new SyntaxError("not JSON")
+				: undefined,
+		).request,
+	);
+	for (const stream of LIST_STREAMS)
+		assert.deepEqual(
+			budgetsWithPlace(messages, stream),
+			["payees", "payee_locations"].includes(stream)
+				? []
+				: [BUDGET_A, BUDGET_B],
+			stream,
+		);
+});
+
+test("ynabCollect: a YNAB that is down ends the sync at the second list", async () => {
+	const { ctx } = makeCtx(LIST_STREAMS);
+	const ynab = twoFullBudgets((path) =>
+		path === "/budgets" ? undefined : down(),
+	);
+	await assert.rejects(ynabCollect(ctx, ynab.request), /ynab_http_503/);
+	assert.deepEqual(ynab.calls, [
+		"/budgets",
+		`/budgets/${BUDGET_A}/accounts`,
+		`/budgets/${BUDGET_A}/categories`,
+	]);
+});
+
+test("ynabCollect: transactions and the list after them both failing end the sync with YNAB's error", async () => {
+	const { ctx } = makeCtx(LIST_STREAMS);
+	const ynab = twoFullBudgets((path) =>
+		/\/(payee_locations|transactions)$/.test(path) ? down() : undefined,
+	);
+	await assert.rejects(ynabCollect(ctx, ynab.request), /ynab_http_503/);
+	assert.equal(ynab.calls.at(-1), `/budgets/${BUDGET_A}/transactions`);
 });

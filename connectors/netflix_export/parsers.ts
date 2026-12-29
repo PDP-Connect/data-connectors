@@ -208,8 +208,6 @@ async function readFileBounded(filePath: string): Promise<string | null> {
 		}
 
 		return content + decoder.end();
-	} catch {
-		return null;
 	} finally {
 		await fd.close();
 	}
@@ -230,7 +228,17 @@ export async function parseCSVFile(filePath: string): Promise<{
 		return sizeCheck;
 	}
 
-	const content = await readFileBounded(filePath);
+	let content: string | null;
+	try {
+		content = await readFileBounded(filePath);
+	} catch {
+		return {
+			headers: [],
+			rows: [],
+			malformedCount: 0,
+			error: "CSV file could not be read",
+		};
+	}
 	if (content === null) {
 		return {
 			headers: [],
@@ -589,7 +597,9 @@ export function parseDirectHistoryDate(
 	}
 
 	const selfEvidentOrder = unambiguousOrderFor(components);
-	const effectiveOrder = selfEvidentOrder ?? order;
+	// An equal day and month is the same day in either order.
+	const effectiveOrder =
+		selfEvidentOrder ?? order ?? (components.a === components.b ? "DMY" : null);
 	if (!effectiveOrder) {
 		// Ambiguous row, and no dataset-level order was established (or supplied).
 		return null;
@@ -1061,4 +1071,34 @@ export function extractViewingActivityArtifactFromFile(
 		message:
 			"Choose ViewingActivity.csv, or the .zip archive from netflix.com/account/getmyinfo.",
 	};
+}
+
+/** Said by the check before an import and by the import itself. */
+export const AMBIGUOUS_DATE_ORDER_MESSAGE =
+	"Some dates in this Netflix viewing history CSV need DD/MM or MM/DD order, but the rows either do not establish an order or disagree. Re-export with unambiguous dates, or supply a file whose date-order evidence is consistent.";
+
+/**
+ * True when at least one direct_history row's date is genuinely ambiguous
+ * without a dataset-inferred order: no-order parsing fails, but at least
+ * one explicit field order builds a record. Malformed dates that fail both
+ * orders remain per-row skips rather than blocking the entire import.
+ * Used only after inferDirectHistoryDateOrderFromRows already found no
+ * disambiguating row, to distinguish "no ambiguous dates at all" (fine, the
+ * whole file might just be empty/malformed for unrelated reasons) from
+ * "genuinely all-ambiguous, needs a typed coverage gap."
+ */
+export function hasAmbiguousDirectHistoryDates(
+	rows: Record<string, string | undefined>[],
+): boolean {
+	return rows.some((row) => {
+		const dateRaw = rowValue(row, "date");
+		if (!dateRaw) {
+			return false;
+		}
+		return (
+			buildViewingActivityRecord(row, "direct_history", null) === null &&
+			(buildViewingActivityRecord(row, "direct_history", "DMY") !== null ||
+				buildViewingActivityRecord(row, "direct_history", "MDY") !== null)
+		);
+	});
 }

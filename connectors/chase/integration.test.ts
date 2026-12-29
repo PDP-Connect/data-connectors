@@ -990,10 +990,11 @@ test("transactions: the whole history is exported once, not on each sync", async
 			"2026-08-10T18:00:00.000Z",
 		).activity;
 	assert.equal(next(), "all");
+	const saved = makeTx({ date: "2026-08-01", fitid: "S" });
 	const tx = makeTx({ date: "2026-08-02", fitid: "A" });
-	await emitTransactionsForAccount(deps, account, "all", [tx]);
+	await emitTransactionsForAccount(deps, account, "all", [saved, tx]);
 	assert.equal(next(), "date_range");
-	await emitTransactionsForAccount(deps, account, "date_range", [tx]);
+	await emitTransactionsForAccount(deps, account, "date_range", [saved, tx]);
 	assert.equal(next(), "date_range");
 });
 

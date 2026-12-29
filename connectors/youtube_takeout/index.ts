@@ -39,6 +39,11 @@ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/conn
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
+	ExportFileError,
+	NoListError,
+	readJsonList,
+} from "../../packages/polyfill-connectors/src/json-list.ts";
+import {
 	adsLeftOutMessage,
 	isAdEntry,
 	type WatchHistoryEntry,
@@ -510,6 +515,21 @@ function canonicalCursorTimestamp(value: unknown): string | undefined {
 		: undefined;
 }
 
+const DAMAGED_WATCH_HISTORY = {
+	type: "SKIP_RESULT",
+	stream: WATCH_HISTORY_STREAM,
+	reason: "export_file_damaged",
+	message: "This file is damaged or incomplete. Download the export again.",
+} as const;
+
+function readWatchHistory(path: string): AsyncGenerator<WatchHistoryEntry> {
+	return readJsonList(
+		path,
+		undefined,
+		() => {},
+	) as AsyncGenerator<WatchHistoryEntry>;
+}
+
 async function collectWatchHistory(
 	ctx: CollectContext,
 	root: string,
@@ -521,34 +541,37 @@ async function collectWatchHistory(
 	}
 	const path = join(root, "history", "watch-history.json");
 	const fact = coverage.get(WATCH_HISTORY_STREAM);
-	let json: WatchHistoryEntry[] | null = null;
+	// The file can be larger than the memory. So it is read twice, one entry
+	// at a time: first to count what the person is told before the import,
+	// then to import. A damaged file gives the entries before the damage.
+	let total = 0;
+	let ads = 0;
 	try {
-		if (existsSync(path)) {
-			json = JSON.parse(await readFile(path, "utf8"));
+		for await (const entry of readWatchHistory(path)) {
+			total += 1;
+			if (isAdEntry(entry)) ads += 1;
 		}
 	} catch (error) {
-		if (error instanceof SyntaxError) {
-			if (fact) fact.expected_file_present = true;
-			await ctx.emit({
-				type: "SKIP_RESULT",
-				stream: WATCH_HISTORY_STREAM,
-				reason: "export_file_damaged",
-				message:
-					"This file is damaged or incomplete. Download the export again.",
-			});
+		if (!(error instanceof NoListError || error instanceof ExportFileError)) {
+			throw error;
+		}
+		if (total === 0) {
+			const damaged = error instanceof ExportFileError && error.damaged;
+			if (fact) fact.expected_file_present = damaged;
+			await ctx.emit(
+				damaged
+					? DAMAGED_WATCH_HISTORY
+					: {
+							type: "SKIP_RESULT",
+							stream: WATCH_HISTORY_STREAM,
+							reason: "file_not_found_in_export",
+							message: `Watch history was not found at the expected path (${path}).`,
+						},
+			);
 			return;
 		}
 	}
-	if (fact) fact.expected_file_present = Array.isArray(json);
-	if (!Array.isArray(json)) {
-		await ctx.emit({
-			type: "SKIP_RESULT",
-			stream: WATCH_HISTORY_STREAM,
-			reason: "file_not_found_in_export",
-			message: `Watch history was not found at the expected path (${path}).`,
-		});
-		return;
-	}
+	if (fact) fact.expected_file_present = true;
 	// A Takeout archive is a full snapshot, and a later archive can hold
 	// entries no newer than the newest entry of an earlier one (history a
 	// device uploads late, entries that share a timestamp). So every entry is
@@ -557,19 +580,19 @@ async function collectWatchHistory(
 	// time seen.
 	let latest = canonicalCursorTimestamp(streamState?.last_timestamp);
 	// Ads are left out on purpose, so they do not count as unreadable.
-	if (fact) fact.enumerated_count = json.filter((e) => !isAdEntry(e)).length;
+	if (fact) fact.enumerated_count = total - ads;
 	connectorDiagnostic("youtube_takeout", "watch_history_emit_start", {
 		phase: "emit",
 		pass: "emit",
 		stream: WATCH_HISTORY_STREAM,
-		total_items: json.length,
+		total_items: total,
 	});
 	await ctx.emit({
 		type: "PROGRESS",
 		stream: WATCH_HISTORY_STREAM,
-		message: `Reading ${json.length} YouTube watch history ${json.length === 1 ? "entry" : "entries"}`,
+		message: `Reading ${total} YouTube watch history ${total === 1 ? "entry" : "entries"}`,
 	});
-	const adsLeftOut = adsLeftOutMessage(json);
+	const adsLeftOut = adsLeftOutMessage(ads);
 	if (adsLeftOut) {
 		await ctx.emit({
 			type: "PROGRESS",
@@ -577,17 +600,34 @@ async function collectWatchHistory(
 			message: adsLeftOut,
 		});
 	}
-	for (const entry of json) {
-		const record = buildWatchHistoryRecordFromEntry(entry);
-		if (!record) {
-			continue;
+	try {
+		for await (const entry of readWatchHistory(path)) {
+			const record = buildWatchHistoryRecordFromEntry(entry);
+			if (!record) {
+				continue;
+			}
+			await ctx.emitRecord(WATCH_HISTORY_STREAM, { ...record });
+			if (fact) fact.emitted_count += 1;
+			const watchedAt = canonicalCursorTimestamp(record.watched_at);
+			if (watchedAt && (!latest || watchedAt > latest)) {
+				latest = watchedAt;
+			}
 		}
-		await ctx.emitRecord(WATCH_HISTORY_STREAM, { ...record });
-		if (fact) fact.emitted_count += 1;
-		const watchedAt = canonicalCursorTimestamp(record.watched_at);
-		if (watchedAt && (!latest || watchedAt > latest)) {
-			latest = watchedAt;
+	} catch (error) {
+		if (!(error instanceof ExportFileError)) {
+			throw error;
 		}
+		await ctx.emit(
+			error.damaged
+				? DAMAGED_WATCH_HISTORY
+				: {
+						type: "SKIP_RESULT",
+						stream: WATCH_HISTORY_STREAM,
+						reason: "export_file_unreadable",
+						message: error.message,
+					},
+		);
+		return;
 	}
 	await ctx.emit({
 		type: "STATE",

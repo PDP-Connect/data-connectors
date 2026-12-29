@@ -15,7 +15,7 @@
 				},
 				"connector_key": "amazon",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/amazon",
-				"version": "0.2.54",
+				"version": "0.2.55",
 				"display_name": "Amazon",
 				"brand": {
 					"icon": "icon.svg",
@@ -448,6 +448,8 @@
 					"selector_drift": "The page layout changed and we couldn't find what we needed",
 					"source_auth_or_challenge": "We need you to sign in or pass a verification check to continue",
 					"amazon_no_orders_on_store": "This Amazon account shows no orders on the store we read, so pick the store where you shop and connect again",
+					"amazon_order_unread_deferred": "Some of your Amazon orders could not be read, so a later sync tries them again",
+					"amazon_short_page_deferred": "Amazon did not show some of your orders, so a later sync asks for them again",
 					"order_history_deferred": "Your Amazon order history is too long for one sync, so the next syncs read the rest",
 					"amazon_stopped_early": "Amazon stopped showing older orders part way, so connect again later to read the rest"
 				}
@@ -468,7 +470,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.96",
+				"version": "0.2.97",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -1191,7 +1193,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.14",
+				"version": "0.4.15",
 				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
@@ -1958,7 +1960,7 @@
 				},
 				"connector_key": "apple-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-contacts",
-				"version": "0.1.41",
+				"version": "0.1.42",
 				"display_name": "Apple Contacts",
 				"runtime_requirements": {
 					"bindings": {
@@ -2360,7 +2362,7 @@
 				},
 				"connector_key": "apple-health",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-health",
-				"version": "0.2.23",
+				"version": "0.2.24",
 				"display_name": "Apple Health",
 				"runtime_requirements": {
 					"bindings": {
@@ -3875,6 +3877,7 @@
 									"type": "string",
 									"enum": [
 										"covered_in_full",
+										"older_export",
 										"nothing_in_range",
 										"awaiting_upload",
 										"source_unreadable",
@@ -3973,6 +3976,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"older_export": "This export is older than the newest export already imported for this kind of data. Import the newest export, or a newer one, instead.",
 					"covered_in_full": "Everything of this kind in your export for this period was imported.",
 					"nothing_in_range": "Your export had no data of this kind matching this request. That's not a problem - there was simply nothing to read.",
 					"awaiting_upload": "Nothing to read yet. On your iPhone open Health, tap your picture, and choose Export All Health Data. Upload the export.zip here when it's ready.",
@@ -4000,7 +4004,7 @@
 				},
 				"connector_key": "apple-photos",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/apple-photos",
-				"version": "0.1.46",
+				"version": "0.1.47",
 				"display_name": "Apple Photos",
 				"runtime_requirements": {
 					"bindings": {
@@ -4158,7 +4162,7 @@
 					"photo_blob_upload_too_large": "Some photos or videos are larger than this service accepts, so their originals were not uploaded yet.",
 					"photo_blob_upload_incomplete": "Some photos could not be uploaded. Retry to upload their bytes.",
 					"photo_blob_upload_needs_attention": "Some photos were rejected during upload and need attention before you retry.",
-					"photo_file_read_incomplete": "Some photo files could not be read. Retry to import them.",
+					"photo_file_read_incomplete": "Some photo files or folders could not be read. Retry to import them.",
 					"export_not_found": "We couldn't find an export to import",
 					"source_incomplete": "Some files weren't imported because their file type isn't supported"
 				}
@@ -4179,7 +4183,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.29",
+				"version": "0.1.30",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -4452,7 +4456,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.46",
+				"version": "0.2.47",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -5072,7 +5076,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.52",
+				"version": "0.3.53",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -6719,7 +6723,7 @@
 				},
 				"connector_key": "claude-code",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/claude-code",
-				"version": "0.3.62",
+				"version": "0.3.63",
 				"display_name": "Claude Code",
 				"brand": {
 					"icon": "icon.svg",
@@ -7821,7 +7825,7 @@
 				},
 				"connector_key": "codex",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/codex",
-				"version": "0.3.48",
+				"version": "0.3.49",
 				"display_name": "Codex",
 				"brand": {
 					"icon": "icon.svg",
@@ -8699,7 +8703,7 @@
 				},
 				"connector_key": "coros-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/coros-browser",
-				"version": "0.1.22",
+				"version": "0.1.23",
 				"display_name": "COROS",
 				"brand": {
 					"icon": "icon.svg",
@@ -9221,7 +9225,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.42",
+				"version": "0.1.43",
 				"display_name": "Discord",
 				"brand": {
 					"icon": "icon.svg",
@@ -9680,7 +9684,7 @@
 				},
 				"connector_key": "doordash",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/doordash",
-				"version": "0.2.49",
+				"version": "0.2.50",
 				"display_name": "DoorDash",
 				"brand": {
 					"icon": "icon.svg",
@@ -9883,7 +9887,7 @@
 							"fields": true,
 							"resources": true
 						},
-						"incremental": false,
+						"incremental": true,
 						"relationships": [
 							{
 								"name": "order",
@@ -9925,7 +9929,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.32",
+				"version": "0.1.33",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -10363,7 +10367,7 @@
 				},
 				"connector_key": "fitbit",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/fitbit",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "Fitbit",
 				"brand": {
 					"icon": "icon.svg",
@@ -10496,7 +10500,7 @@
 							"fields": true,
 							"resources": true
 						},
-						"incremental": false,
+						"incremental": true,
 						"query": {
 							"range_filters": {
 								"start_time": ["gte", "gt", "lte", "lt"],
@@ -10515,7 +10519,7 @@
 					{
 						"name": "daily_summaries",
 						"required": false,
-						"description": "One record per local day with activity data, read from the steps, distance, active minutes and resting heart rate files in the owner's Google Takeout export. Days that carry only zeros, such as the days Fitbit pads its files with after the export date, are not records.",
+						"description": "One record per local day with activity data, read from the steps, distance, active minutes and resting heart rate files in the owner's Google Takeout export. Days that carry only zeros, such as the days Fitbit pads its files with after the export date, are not records. When an export lacks a daily reading an earlier import delivered, that day is withheld rather than replacing its reading with a blank. If seven or more days of one kind are missing, the run reports the import partial, naming the affected months and kind. An export older than the newest export with a saved import position is refused, so it cannot turn those corrected records back. What you delete in Fitbit stays here.",
 						"display": {
 							"label": "Your Fitbit daily activity",
 							"detail": "For each day: steps, distance, lightly, moderately and very active minutes, and resting heart rate. Steps and distance are added up by day in the time zone set in your Fitbit profile when you exported, so on days you spent in another time zone they can differ from the totals the Fitbit app showed. No calories, floors or heart rate through the day, and no location."
@@ -10589,7 +10593,7 @@
 							"fields": true,
 							"resources": true
 						},
-						"incremental": false,
+						"incremental": true,
 						"query": {
 							"range_filters": {
 								"date": ["gte", "gt", "lte", "lt"],
@@ -10685,7 +10689,7 @@
 							"fields": true,
 							"resources": true
 						},
-						"incremental": false,
+						"incremental": true,
 						"query": {
 							"range_filters": {
 								"date": ["gte", "gt", "lte", "lt"],
@@ -10701,6 +10705,7 @@
 					}
 				],
 				"reason_display_messages": {
+					"older_export": "This export is older than the newest export already imported, so nothing was imported from it. Upload the newest export, or a newer export, instead.",
 					"awaiting_upload": "Nothing to read yet. Request your Fitbit data from Google Takeout at takeout.google.com, selecting only Fitbit (it may be listed as Google Health), with file type .zip and file size 2 GB. Google emails you a download link, usually the same day. Upload every ZIP file from that link here, together: this import can't always tell if one is missing.",
 					"collection_interrupted": "Part of your export couldn't be read to the end, so some of your data is missing. Request a fresh export from Google Takeout and upload the new download.",
 					"device_storage_unavailable": "This device couldn't finish reading your export. Nothing is wrong with the export itself. Try the import again, and check that the device has free storage space.",
@@ -10726,7 +10731,7 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.26",
+				"version": "0.1.27",
 				"display_name": "Garmin",
 				"brand": {
 					"icon": "icon.svg",
@@ -10753,7 +10758,7 @@
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "high",
 						"background_safe": false,
-						"rationale": "Collection reads the daily summaries, sleep, HRV, training status, activities and daily heart rate that connect.garmin.com loads for the owner's own signed-in session, from inside that page, with the page's own request token; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Garmin's own sign-in page. The first run reads from the start of the grant, or, when the grant sets no start, the last 90 days first and then the owner's whole older history: it walks backwards in 28-day chunks, newest chunk first, across as many runs as pacing allows, until it reaches 1 January 2008, the year Garmin Connect launched; empty chunks do not end it, so an owner who took a long break from their watch still gets the records from before it. The 2008 floor is this connector's assumption, not a limit Garmin enforces. A stream is incomplete until that walk reaches 2008, a chunk that fails is read again on a later run, and a cursor saved before the walk existed starts it below its floor on the next run with no grant start. A grant start bounds the history read instead. Sleep, HRV and activities are read in windows of at most 28 days because Garmin's sleep range refuses wider windows (29 days answers 400). Each later run first re-reads recent days and then continues from where the last run stopped; once the history walk has ended, a run reads only recent days and new data. It re-reads the last fifteen days of daily summaries, training status and daily heart rate, which Garmin may still be scoring or a watch may still be syncing. It re-reads sleep, HRV and activities from four weeks before the last run's day, so a night or an activity that a watch syncs up to four weeks late is still collected. Days whose records did not read cleanly are kept and read again on later runs until they do, up to 366 such days per stream: past that, the oldest are no longer kept, and the run reports how many. For sleep, HRV and activities, the whole four-week window that held such a record is kept. A run stops re-reading kept days for a stream once a week of them, or one four-week window, still fails. One run reads at most 90 days per daily stream and 40 four-week windows per range stream, re-reads included. A window holding more activities than one request returns is read again in smaller parts. Requests go one at a time with pauses."
+						"rationale": "Collection reads the daily summaries, sleep, HRV, training status, activities and daily heart rate that connect.garmin.com loads for the owner's own signed-in session, from inside that page, with the page's own request token; every request is a read. The first run and an expired session need the owner to sign in through the browser handoff, on Garmin's own sign-in page. The first run reads from the start of the grant, or, when the grant sets no start, the last 90 days first and then the owner's whole older history: it walks backwards in 28-day chunks, newest chunk first, across as many runs as pacing allows, until it reaches 1 January 2008, the year Garmin Connect launched; empty chunks do not end it, so an owner who took a long break from their watch still gets the records from before it. The 2008 floor is this connector's assumption, not a limit Garmin enforces. A stream is incomplete until that walk reaches 2008, a chunk that fails is read again on a later run, and a cursor saved before the walk existed starts it below its floor on the next run with no grant start. A grant start bounds the history read instead. Sleep, HRV and activities are read in windows of at most 28 days because Garmin's sleep range refuses wider windows (29 days answers 400). Each later run first re-reads recent days and then continues from where the last run stopped; once the history walk has ended, a run reads recent days and new data, and at most one older window of activities, so that an activity uploaded late is found; those windows go round the last twelve months, and once through the years before. It re-reads the last fifteen days of daily summaries, training status and daily heart rate, which Garmin may still be scoring or a watch may still be syncing. It re-reads sleep, HRV and activities from four weeks before the last run's day, so a night or an activity that a watch syncs up to four weeks late is still collected. Days whose records did not read cleanly are kept and read again on later runs until they do, up to 366 such days per stream: past that, the oldest are no longer kept, and the run reports how many. For sleep, HRV and activities, the whole four-week window that held such a record is kept. A run stops re-reading kept days for a stream once a week of them, or one four-week window, still fails. One run reads at most 90 days per daily stream and 40 four-week windows per range stream, re-reads included. A window holding more activities than one request returns is read again in smaller parts. Requests go one at a time with pauses."
 					},
 					"public_listing": {
 						"tier": "development"
@@ -11351,7 +11356,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.21",
+				"version": "0.7.22",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -12085,7 +12090,7 @@
 						"description": "Gists the user has created (public and secret).",
 						"display": {
 							"label": "Your gists",
-							"detail": "Gist description, visibility, URL, up to 10 files per gist with filename/language/size/raw URL, comment count, created/updated timestamps."
+							"detail": "Gist description, visibility, URL, each file's name, language, size and raw URL, comment count, created/updated timestamps."
 						},
 						"semantics": "mutable_state",
 						"schema": {
@@ -12493,7 +12498,7 @@
 				},
 				"connector_key": "github-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github-browser",
-				"version": "0.3.45",
+				"version": "0.3.46",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -13902,7 +13907,7 @@
 				},
 				"connector_key": "goodreads",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/goodreads",
-				"version": "0.1.6",
+				"version": "0.1.7",
 				"display_name": "Goodreads",
 				"brand": {
 					"icon": "icon.svg",
@@ -14920,7 +14925,7 @@
 				},
 				"connector_key": "google-calendar",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-calendar",
-				"version": "0.1.46",
+				"version": "0.1.47",
 				"display_name": "Google Calendar",
 				"brand": {
 					"icon": "icon.svg",
@@ -15118,12 +15123,20 @@
 								"start_date": {
 									"type": ["string", "null"]
 								},
+								"start_tzid": {
+									"type": ["string", "null"],
+									"description": "The time zone Google gives for the start of the event. For a repeating event, later dates are worked out in this zone."
+								},
 								"end": {
 									"type": ["string", "null"],
 									"format": "date-time"
 								},
 								"end_date": {
 									"type": ["string", "null"]
+								},
+								"end_tzid": {
+									"type": ["string", "null"],
+									"description": "The time zone Google gives for the end of the event."
 								},
 								"all_day": {
 									"type": "boolean"
@@ -15223,7 +15236,7 @@
 				},
 				"connector_key": "google-contacts",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-contacts",
-				"version": "0.1.40",
+				"version": "0.1.41",
 				"display_name": "Google Contacts",
 				"brand": {
 					"icon": "icon.svg",
@@ -15487,7 +15500,7 @@
 				},
 				"connector_key": "google-maps",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps",
-				"version": "0.1.41",
+				"version": "0.1.42",
 				"display_name": "Google Maps",
 				"brand": {
 					"icon": "icon.svg",
@@ -15770,7 +15783,7 @@
 				},
 				"connector_key": "google-maps-data-portability",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-maps-data-portability",
-				"version": "0.1.30",
+				"version": "0.1.31",
 				"display_name": "Google Maps",
 				"brand": {
 					"icon": "icon.svg",
@@ -16169,7 +16182,7 @@
 				},
 				"connector_key": "google-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-takeout",
-				"version": "0.1.48",
+				"version": "0.1.49",
 				"display_name": "Google Takeout",
 				"brand": {
 					"icon": "icon.svg",
@@ -16508,8 +16521,8 @@
 				"reason_display_messages": {
 					"directory_read_failed": "We couldn't read a folder in your Google Takeout export",
 					"export_file_damaged": "This file is damaged or incomplete. Download the export again.",
-					"export_file_unreadable": "A file in your Google Takeout export could not be read, so nothing from it was imported",
-					"history_files_unreadable": "One or more files of your Google Takeout export are damaged. Everything in the other files was imported. Download the export again to get the rest.",
+					"export_file_unreadable": "A file in your Google Takeout export could not be read to its end. Import it again.",
+					"history_files_unreadable": "One or more history files could not be read completely. Download the export again to finish the import.",
 					"history_not_found": "We couldn't find any history to import. In Google Takeout, choose JSON as the file format for your history and activity",
 					"location_records_malformed": "Your Google Takeout location history file is in a format we couldn't read, so no locations were imported",
 					"photo_blob_upload_incomplete": "Some photos or videos could not be uploaded. Retry to upload their bytes.",
@@ -16537,7 +16550,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.45",
+				"version": "0.1.46",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -17014,7 +17027,7 @@
 				},
 				"connector_key": "heb",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/heb",
-				"version": "0.6.52",
+				"version": "0.6.53",
 				"display_name": "H-E-B",
 				"brand": {
 					"icon": "icon.svg",
@@ -17623,7 +17636,7 @@
 				},
 				"connector_key": "ical",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ical",
-				"version": "0.1.40",
+				"version": "0.1.41",
 				"display_name": "Calendar",
 				"runtime_requirements": {
 					"bindings": {
@@ -18027,7 +18040,7 @@
 				},
 				"connector_key": "imessage",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-				"version": "0.1.43",
+				"version": "0.1.44",
 				"display_name": "iMessage",
 				"brand": {
 					"icon": "icon.svg",
@@ -18273,7 +18286,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.30",
+				"version": "0.1.31",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -19188,7 +19201,7 @@
 				},
 				"connector_key": "jellyfin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/jellyfin",
-				"version": "0.2.42",
+				"version": "0.2.43",
 				"display_name": "Jellyfin",
 				"brand": {
 					"icon": "icon.svg",
@@ -19465,7 +19478,7 @@
 				},
 				"connector_key": "linkedin",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/linkedin",
-				"version": "0.3.65",
+				"version": "0.3.66",
 				"display_name": "LinkedIn",
 				"brand": {
 					"icon": "icon.svg",
@@ -20095,7 +20108,7 @@
 				},
 				"connector_key": "meta",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/meta",
-				"version": "0.4.67",
+				"version": "0.4.68",
 				"display_name": "Instagram",
 				"brand": {
 					"icon": "icon.svg",
@@ -20456,7 +20469,7 @@
 				},
 				"connector_key": "mountain-project",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/mountain-project",
-				"version": "0.1.23",
+				"version": "0.1.24",
 				"display_name": "Mountain Project",
 				"brand": {
 					"icon": "icon.svg",
@@ -20843,6 +20856,7 @@
 					"mountain_project_rows_deferred": "Some rows of your Mountain Project export could not be read and were not saved. Everything else was saved, and each sync tries again.",
 					"stream_collection_failed": "Mountain Project could not be read completely this time. Nothing already saved was lost.",
 					"export_shorter_than_profile_count": "Your Mountain Project export had fewer entries than your profile counts, so this list may be incomplete. Everything in the export was saved.",
+					"mountain_project_count_unchecked_deferred": "Your Mountain Project profile page showed no exact count, so this list could not be checked against it. Everything in the export was saved.",
 					"mountain_project_auth_failed": "Your Mountain Project session has ended. Sign in to Mountain Project again to continue.",
 					"mountain_project_interrupted": "The Mountain Project page was closed or left during the sync. Sync again to continue.",
 					"mountain_project_rate_limited": "Mountain Project is limiting requests right now. The sync will try again later.",
@@ -21485,7 +21499,7 @@
 				},
 				"connector_key": "netflix-export",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-				"version": "0.1.46",
+				"version": "0.1.47",
 				"display_name": "Netflix",
 				"brand": {
 					"icon": "icon.svg",
@@ -21660,7 +21674,7 @@
 				},
 				"connector_key": "notion",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/notion",
-				"version": "0.1.41",
+				"version": "0.1.42",
 				"display_name": "Notion",
 				"brand": {
 					"icon": "icon.svg",
@@ -22564,7 +22578,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.30",
+				"version": "0.1.31",
 				"display_name": "Perplexity",
 				"brand": {
 					"icon": "icon.svg",
@@ -22596,7 +22610,7 @@
 						"rationale": "Collection reads the JSON that www.perplexity.ai serves the owner's own signed-in session, through the page's own fetch. Perplexity shows a Cloudflare human check on signed-in pages, so the owner may need to complete it before collection continues. A valid session refreshes without a prompt; the first run and an expired session need the owner to sign in through the browser handoff."
 					},
 					"public_listing": {
-						"tier": "development"
+						"tier": "preview"
 					}
 				},
 				"streams": [
@@ -22962,7 +22976,7 @@
 				},
 				"connector_key": "polar-flow",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/polar-flow",
-				"version": "0.1.25",
+				"version": "0.1.26",
 				"display_name": "Polar Flow",
 				"brand": {
 					"icon": "icon.svg",
@@ -23757,7 +23771,7 @@
 				},
 				"connector_key": "readwise",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/readwise",
-				"version": "0.1.11",
+				"version": "0.1.12",
 				"display_name": "Readwise",
 				"brand": {
 					"icon": "icon.svg",
@@ -24876,7 +24890,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.58",
+				"version": "0.2.59",
 				"display_name": "Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -25014,7 +25028,7 @@
 				},
 				"connector_key": "signal",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/signal",
-				"version": "0.1.8",
+				"version": "0.1.9",
 				"display_name": "Signal",
 				"brand": {
 					"icon": "icon.svg",
@@ -25324,7 +25338,7 @@
 				},
 				"connector_key": "slack",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/slack",
-				"version": "0.7.11",
+				"version": "0.7.12",
 				"display_name": "Slack",
 				"brand": {
 					"icon": "icon.svg",
@@ -28139,7 +28153,7 @@
 				},
 				"connector_key": "spotify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-				"version": "0.1.84",
+				"version": "0.1.85",
 				"display_name": "Spotify",
 				"brand": {
 					"icon": "icon.svg",
@@ -28644,7 +28658,7 @@
 				},
 				"connector_key": "steam",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-				"version": "0.1.44",
+				"version": "0.1.45",
 				"display_name": "Steam",
 				"brand": {
 					"icon": "icon.svg",
@@ -28690,6 +28704,7 @@
 					}
 				},
 				"reason_display_messages": {
+					"steam_forbidden_auth_or_visibility": "Steam refused this request, so check the API key and that your game details are public.",
 					"steam_optional_resource_unavailable": "Steam did not make this optional account data available",
 					"steam_response_malformed": "Steam sent an unreadable answer, so this data was skipped and a later sync retries",
 					"steam_friend_persona_batch_incomplete": "Some friend names and avatars could not be refreshed from Steam, and a later sync retries"
@@ -29276,7 +29291,7 @@
 				},
 				"connector_key": "strava-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/strava-browser",
-				"version": "0.1.74",
+				"version": "0.1.75",
 				"display_name": "Strava",
 				"brand": {
 					"icon": "icon.svg",
@@ -29478,7 +29493,7 @@
 				},
 				"connector_key": "tiktok",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/tiktok",
-				"version": "0.3.35",
+				"version": "0.3.36",
 				"display_name": "TikTok",
 				"brand": {
 					"icon": "icon.svg",
@@ -30228,7 +30243,7 @@
 				},
 				"connector_key": "twitter-archive",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/twitter-archive",
-				"version": "0.1.43",
+				"version": "0.1.44",
 				"display_name": "X",
 				"brand": {
 					"icon": "icon.svg",
@@ -30681,7 +30696,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.47",
+				"version": "0.2.48",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -31770,7 +31785,7 @@
 				},
 				"connector_key": "whatsapp",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp",
-				"version": "0.2.47",
+				"version": "0.2.48",
 				"display_name": "WhatsApp",
 				"brand": {
 					"icon": "icon.svg",
@@ -32077,6 +32092,7 @@
 					"date_order_unknown": "We could not tell day from month in that WhatsApp export, so we did not import it. Export that chat again once it has a message from the 13th of a month or later",
 					"empty_export": "That WhatsApp export did not contain any messages to import",
 					"import_exceeds_bounded_read_policy": "That export was too large to safely read in one run",
+					"media_damaged": "Some media files in that WhatsApp export are damaged, so we did not import them. Export that chat again",
 					"media_exceeds_bounded_read_policy": "Some media files in that WhatsApp export were too large to safely import",
 					"no_exports_found": "We couldn't find any exports yet",
 					"several_chats_in_export": "That WhatsApp ZIP holds more than one chat, so we did not import it. Import one chat per ZIP",
@@ -32100,7 +32116,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "0.1.30",
+				"version": "1.0.0",
 				"display_name": "WhatsApp",
 				"brand": {
 					"icon": "icon.svg",
@@ -32123,6 +32139,9 @@
 					}
 				},
 				"capabilities": {
+					"record_identity": {
+						"generation": 1
+					},
 					"human_interaction": ["manual_action"],
 					"refresh_policy": {
 						"recommended_mode": "manual",
@@ -32544,9 +32563,128 @@
 						"incremental": false,
 						"coverage_strategy": "full_inventory",
 						"freshness_strategy": "scheduled_window"
+					},
+					{
+						"name": "attachments",
+						"required": false,
+						"description": "Photos, videos, voice messages and documents from the phone's WhatsApp Media folder, found through a WhatsApp backup. The browser is never asked for a file.",
+						"display": {
+							"label": "Your WhatsApp photos, videos and files",
+							"detail": "Photos, videos, voice messages and documents of your chats, with the message each came with. They need a WhatsApp backup with its Media folder. Files that could be opened only once are left out."
+						},
+						"semantics": "mutable_state",
+						"schema": {
+							"type": "object",
+							"properties": {
+								"id": {
+									"type": "string",
+									"description": "The id of the message the file came with."
+								},
+								"chat_id": {
+									"type": "string",
+									"description": "The chat the file was sent in."
+								},
+								"message_id": {
+									"type": ["string", "null"],
+									"description": "The message the file belongs to; null when that message was left out."
+								},
+								"filename": {
+									"type": "string",
+									"description": "The file's name: the one it was sent with, else the one the phone gave it.",
+									"x_pdpp_role": "primary-title"
+								},
+								"content_type": {
+									"type": "string",
+									"description": "The file's type."
+								},
+								"size_bytes": {
+									"type": ["integer", "null"],
+									"description": "The file's size in bytes."
+								},
+								"content_sha256": {
+									"type": ["string", "null"],
+									"description": "The SHA-256 of the file's content, null when the file is not stored."
+								},
+								"sent_at": {
+									"type": ["string", "null"],
+									"description": "When the message was sent.",
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
+								},
+								"hydration_status": {
+									"type": "string",
+									"enum": ["failed", "hydrated", "missing", "too_large"],
+									"description": "hydrated: the file is stored. missing: it was not in the given folder. too_large: the server does not take a file of this size. failed: it could not be stored yet."
+								},
+								"hydration_error": {
+									"type": ["string", "null"],
+									"description": "Why the file could not be stored."
+								},
+								"blob_ref": {
+									"type": ["object", "null"],
+									"properties": {
+										"blob_id": {
+											"type": "string"
+										},
+										"mime_type": {
+											"type": "string"
+										},
+										"sha256": {
+											"type": "string"
+										},
+										"size_bytes": {
+											"type": "integer"
+										}
+									},
+									"required": ["blob_id", "mime_type", "sha256", "size_bytes"],
+									"description": "The stored file; null when it is not stored."
+								}
+							},
+							"required": [
+								"id",
+								"chat_id",
+								"message_id",
+								"filename",
+								"content_type",
+								"size_bytes",
+								"content_sha256",
+								"sent_at",
+								"hydration_status",
+								"hydration_error",
+								"blob_ref"
+							]
+						},
+						"primary_key": ["id"],
+						"cursor_field": "sent_at",
+						"consent_time_field": "sent_at",
+						"selection": {
+							"fields": true,
+							"resources": true
+						},
+						"incremental": false,
+						"relationships": [
+							{
+								"name": "chat",
+								"stream": "chats",
+								"foreign_key": "chat_id",
+								"cardinality": "has_one"
+							},
+							{
+								"name": "message",
+								"stream": "messages",
+								"foreign_key": "message_id",
+								"cardinality": "has_one"
+							}
+						],
+						"coverage_strategy": "parent_detail_accounting",
+						"freshness_strategy": "manual_as_of"
 					}
 				],
 				"reason_display_messages": {
+					"attachments_deferred": "More photos, videos and files come with the next sync.",
+					"backup_deferred": "Photos, videos and files come from a WhatsApp backup with its Media folder. None was used in this sync.",
+					"file_store_unavailable": "This server has no place to store files, so your photos, videos and files are not here yet.",
+					"media_folder_deferred": "Your WhatsApp backup came without its Media folder, so your photos, videos and files are not here yet.",
 					"scope_not_supported": "WhatsApp messages can only be imported together with their chats. Select both to import your messages."
 				},
 				"mobile": {
@@ -32579,7 +32717,7 @@
 				},
 				"connector_key": "wholefoods",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/wholefoods",
-				"version": "0.3.68",
+				"version": "0.3.69",
 				"display_name": "Whole Foods",
 				"brand": {
 					"icon": "icon.svg",
@@ -33445,7 +33583,7 @@
 				},
 				"connector_key": "whoop-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whoop-browser",
-				"version": "0.1.21",
+				"version": "0.1.22",
 				"display_name": "WHOOP",
 				"brand": {
 					"icon": "icon.svg",
@@ -33866,7 +34004,7 @@
 				},
 				"connector_key": "x-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-				"version": "0.1.41",
+				"version": "0.1.42",
 				"display_name": "X",
 				"brand": {
 					"icon": "icon.svg",
@@ -34566,7 +34704,7 @@
 				},
 				"connector_key": "ynab",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/ynab",
-				"version": "0.3.52",
+				"version": "0.3.53",
 				"display_name": "YNAB",
 				"brand": {
 					"icon": "icon.svg",
@@ -34628,6 +34766,10 @@
 				},
 				"reason_display_messages": {
 					"ynab_budget_transaction_window_unavailable": "The transactions of one YNAB budget could not be read, so the next sync tries them again.",
+					"ynab_list_unread": "YNAB did not give one of the lists of one or more budgets, so the next sync asks for it again.",
+					"ynab_list_unread_deferred": "YNAB did not give one of the lists of one or more budgets, so the next sync asks for it again.",
+					"ynab_month_history_deferred": "Your monthly category history takes more than one sync, so the next syncs read the rest.",
+					"ynab_months_unread_deferred": "YNAB did not give some months of your category history, so the next sync asks for them again.",
 					"ynab_transaction_unrepresentable": "YNAB sent a transaction this connector cannot read, also after several tries, so it was not saved.",
 					"stream_collection_failed": "YNAB couldn't load the accounts for one or more budgets, so try syncing again to finish"
 				},
@@ -36107,7 +36249,7 @@
 				},
 				"connector_key": "youtube",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube",
-				"version": "0.2.76",
+				"version": "0.2.77",
 				"mobile": {
 					"pageshim": {
 						"entry": "youtube.ts",
@@ -36642,7 +36784,7 @@
 				},
 				"connector_key": "youtube-takeout",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/youtube-takeout",
-				"version": "0.1.10",
+				"version": "0.1.11",
 				"display_name": "YouTube",
 				"brand": {
 					"icon": "icon.svg",
@@ -37126,6 +37268,7 @@
 					"records_unreadable": "Some entries in your export couldn't be read and were skipped — everything else imported normally.",
 					"source_unreadable": "The import folder contains a .zip, not an extracted export. Extract it and point the import directory at the extracted contents.",
 					"export_file_damaged": "This file is damaged or incomplete. Download the export again.",
+					"export_file_unreadable": "A file in your export could not be read to its end. Import it again.",
 					"playlist_not_identified": "Some playlist videos were imported without a link to their playlist, because the export doesn't say which playlist they belong to.",
 					"file_not_found_in_export": "This stream's expected file was not found in your Takeout export. Google's Takeout export contents can vary; check the expected path and report a mismatch if you expected data here."
 				}

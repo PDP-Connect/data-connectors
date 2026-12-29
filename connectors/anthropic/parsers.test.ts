@@ -1415,3 +1415,14 @@ test("empty archived_at is not an archived project", () => {
 	assert.equal(parsed.project.is_archived, false);
 	assert.equal(parsed.project.archived_at, null);
 });
+
+test("a chat without a readable message list has an unknown count, an empty list has 0", () => {
+	const chat = { uuid: "c-1", name: "Invented chat" };
+	for (const chat_messages of [undefined, null, "refused", {}]) {
+		const parsed = parseConversation({ ...chat, chat_messages });
+		assert.equal(parsed?.conversation.message_count, null);
+		assert.deepEqual(parsed?.messages, []);
+	}
+	const empty = parseConversation({ ...chat, chat_messages: [] });
+	assert.equal(empty?.conversation.message_count, 0);
+});

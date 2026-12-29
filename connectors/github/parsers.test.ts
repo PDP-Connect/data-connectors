@@ -192,6 +192,55 @@ test("parseNextLink: no rel=next → null", () => {
 	assert.equal(parseNextLink(link), null);
 });
 
+// GitHub documents a middle-page Link header with the previous link before
+// the next link. Follow the parser's actual returned paths through invented
+// pages, without contacting the service.
+// https://docs.github.com/en/rest/using-the-rest-api/using-pagination-in-the-rest-api
+test("parseNextLink: a middle page with prev first still reaches the last issue", () => {
+	const path = (page: number) =>
+		`/repositories/10001/issues?per_page=2&page=${page}`;
+	const link = (page: number, rel: string) =>
+		`<${API_BASE}${path(page)}>; rel="${rel}"`;
+	const pages = new Map([
+		[
+			path(1),
+			{ ids: [101, 102], link: [link(2, "next"), link(3, "last")].join(", ") },
+		],
+		[
+			path(2),
+			{
+				ids: [103, 104],
+				link: [
+					link(1, "prev"),
+					link(3, "next"),
+					link(3, "last"),
+					link(1, "first"),
+				].join(", "),
+			},
+		],
+		[
+			path(3),
+			{ ids: [105], link: [link(2, "prev"), link(1, "first")].join(", ") },
+		],
+	]);
+	const visited: string[] = [];
+	const records: unknown[] = [];
+	let next: string | null = path(1);
+	while (next !== null) {
+		assert.ok(
+			!visited.includes(next),
+			"the link must advance rather than revisit a page",
+		);
+		visited.push(next);
+		const response = pages.get(next);
+		assert.ok(response, "the next link must name an actual fixture page");
+		records.push(...response.ids.map((id) => issueRecord({ id }).id));
+		next = parseNextLink(response.link);
+	}
+	assert.deepEqual(visited, [path(1), path(2), path(3)]);
+	assert.deepEqual(records, ["101", "102", "103", "104", "105"]);
+});
+
 // ─── labelNames / assigneeNames / reviewerLogins ─────────────────────────
 
 test("labelNames: mixed strings and objects, skips objects without name", () => {
@@ -513,6 +562,62 @@ test("issueRecord: repository_url fallback when repository object missing", () =
 	const it: GitHubIssue = { id: 1, repository_url: `${API_BASE}/repos/a/b` };
 	const r = issueRecord(it);
 	assert.equal(r.repository_full_name, "a/b");
+});
+
+// These are ordinary GET issue snapshots after a close, changed closing
+// reason and reopen. They must remain the same issue but keep its latest
+// source-reported state reason, even when its open/closed state has not changed.
+test("issueRecord: a changed closing reason is not lost across issue snapshots", () => {
+	const original: GitHubIssue = {
+		id: 201,
+		number: 7,
+		title: "Invented issue",
+		repository_url: `${API_BASE}/repos/example-fixture/project`,
+		created_at: "2026-01-01T00:00:00Z",
+		updated_at: "2026-01-01T00:00:00Z",
+		state: "open",
+		state_reason: null,
+	};
+	const completed: GitHubIssue = {
+		...original,
+		state: "closed",
+		state_reason: "completed",
+		closed_at: "2026-01-02T00:00:00Z",
+		updated_at: "2026-01-02T00:00:00Z",
+	};
+	const notPlanned: GitHubIssue = {
+		...completed,
+		state_reason: "not_planned",
+		updated_at: "2026-01-03T00:00:00Z",
+	};
+	const reopened: GitHubIssue = {
+		...notPlanned,
+		state: "open",
+		state_reason: "reopened",
+		closed_at: null,
+		updated_at: "2026-01-04T00:00:00Z",
+	};
+	const records = [original, completed, notPlanned, reopened].map(issueRecord);
+	assert.deepEqual(
+		records.map((row) => [row.id, row.state, row.state_reason]),
+		[
+			["201", "open", null],
+			["201", "closed", "completed"],
+			["201", "closed", "not_planned"],
+			["201", "open", "reopened"],
+		],
+	);
+	assert.deepEqual(
+		records.map((row) => row.updated_at),
+		[
+			original.updated_at,
+			completed.updated_at,
+			notPlanned.updated_at,
+			reopened.updated_at,
+		],
+	);
+	for (const row of records)
+		assert.equal(issuesSchema.safeParse(row).success, true);
 });
 
 // ─── pullRequestRecord ───────────────────────────────────────────────────

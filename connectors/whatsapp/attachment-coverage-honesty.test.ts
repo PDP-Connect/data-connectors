@@ -18,6 +18,7 @@ import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import { deflateRawSync } from "node:zlib";
 import {
 	connectorEntrypoint,
 	packageRoot as PACKAGE_ROOT,
@@ -191,10 +192,77 @@ test("WhatsApp attachments - media that fails to extract reads as a coverage sho
 			1,
 			"the missing upload credential is reported exactly once for the run",
 		);
-		assert.equal(mediaSkips[0]?.reason, "media_exceeds_bounded_read_policy");
+		assert.equal(mediaSkips[0]?.reason, "media_damaged");
 		// Named on attachments it would hold back that stream's saved position,
 		// which is how a later run knows that a file is stored.
 		assert.equal(mediaSkips[0]?.stream, "chats");
+	} finally {
+		await rm(importRoot, { force: true, recursive: true });
+	}
+});
+
+test("WhatsApp attachments - a damaged file and one that is too large are told apart, each with its count", async () => {
+	const importRoot = await mkdtemp(join(tmpdir(), "pdpp-whatsapp-both-"));
+	try {
+		await writeFile(
+			join(importRoot, "Alice export.zip"),
+			makeZip([
+				{ name: "WhatsApp Chat - Alice.txt", data: CHAT_EXPORT },
+				{
+					// Sound, but larger than the archive says and than the limit.
+					name: "IMG-20240605-WA0001.jpg",
+					data: deflateRawSync(Buffer.alloc(5000, 1)),
+					corruptDeflate: true,
+				},
+				{
+					name: "IMG-20240605-WA0002.jpg",
+					data: Buffer.from([9, 9, 9, 9]),
+					corruptDeflate: true,
+				},
+				{
+					name: "IMG-20240605-WA0003.jpg",
+					data: Buffer.from([8, 8, 8, 8]),
+					corruptDeflate: true,
+				},
+				{ name: "IMG-20240605-WA0004.jpg", data: Buffer.from([1, 2, 3, 4]) },
+			]),
+		);
+
+		const result = await runConnectorProtocolSubprocess({
+			cwd: PACKAGE_ROOT,
+			entrypoint: WHATSAPP_ENTRYPOINT,
+			env: {
+				PDPP_BLOB_UPLOAD_TOKEN: "",
+				PDPP_RS_URL: "",
+				RS_URL: "",
+				TZ: "America/Chicago",
+				WHATSAPP_EXPORT_DIR: importRoot,
+				WHATSAPP_MAX_ARCHIVE_BYTES: "4000",
+			},
+			start: {
+				scope: {
+					streams: [
+						{ name: "chats" },
+						{ name: "messages" },
+						{ name: "attachments" },
+					],
+				},
+				type: "START",
+			},
+		});
+
+		const told = result.messages.flatMap((message) =>
+			message.type === "SKIP_RESULT" && message.reason.startsWith("media_")
+				? [[message.reason, message.message.split(" ")[0]]]
+				: [],
+		);
+		assert.deepEqual(told, [
+			["media_damaged", "2"],
+			["media_exceeds_bounded_read_policy", "1"],
+		]);
+		const coverage = attachmentCoverage(result.messages);
+		assert.equal(coverage?.considered, 4);
+		assert.equal(coverage?.covered, 1);
 	} finally {
 		await rm(importRoot, { force: true, recursive: true });
 	}

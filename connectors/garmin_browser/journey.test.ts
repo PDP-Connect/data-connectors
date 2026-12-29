@@ -541,7 +541,22 @@ test("garmin_browser: sign-in and collection keep one headless Patchright page",
 				heart_rate: dayCursor,
 			};
 			assert.deepEqual(
-				h.protocolMessages.filter((m) => m.type === "STATE"),
+				h.protocolMessages.flatMap((m) => {
+					if (m.type !== "STATE" || m.stream !== "activities")
+						return m.type === "STATE" ? [m] : [];
+					// The marks of the delivered activities stand beside the days.
+					const {
+						fingerprints,
+						activity_fingerprint_scope: scope,
+						...cursor
+					} = m.cursor as Record<string, unknown>;
+					assert.equal(
+						Object.keys(fingerprints as object).length,
+						COUNTS.activities,
+					);
+					assert.equal(typeof scope, "string");
+					return [{ ...m, cursor }];
+				}),
 				STREAMS.map((stream) => ({
 					type: "STATE",
 					stream,

@@ -392,6 +392,12 @@ class FakeWebApp {
 		(this.window["document"] as { cookie: string }).cookie = "guest_id=v1%3A1";
 	}
 
+	/** The owner switches to another account in the same browser. */
+	switchAccount(): void {
+		(this.window["document"] as { cookie: string }).cookie =
+			"guest_id=v1%3A1; twid=u%3D1900000000000000002; ct0=synthetic-csrf-token";
+	}
+
 	/** X sends the page to its sign-in flow. */
 	sendToSignIn(): void {
 		(this.window["location"] as { pathname: string }).pathname =
@@ -1186,7 +1192,7 @@ test("a page already on the home timeline is not loaded again", async () => {
 	assert.deepEqual(app.clicks, ["/i/history"]);
 });
 
-test("a later run stops each list at the first post already collected", async () => {
+test("a later run stops post lists at the first match and action lists after bounded overlap", async () => {
 	const first = new FakeWebApp();
 	const h1 = harness(first);
 	await collectXBrowser(h1.ctx, FAST);
@@ -1200,16 +1206,18 @@ test("a later run stops each list at the first post already collected", async ()
 	assert.deepEqual(h.ids("bookmarks"), []);
 	assert.deepEqual(h.ids("likes"), []);
 	assert.deepEqual(h.skips(), {});
-	// One response per list, the one the app loads on opening it. No scroll.
+	// Post lists still use one response. Action lists each need exactly one extra page.
 	assert.deepEqual(requestLog(app), [
 		"HomeTimeline",
 		"UserByScreenName",
 		"UserOriginalsTimeline",
 		"UserRepliesTimeline",
 		"Bookmarks",
+		"Bookmarks@synthetic-bookmarks-bottom-1",
 		"Likes",
+		"Likes@synthetic-likes-bottom-1",
 	]);
-	assert.equal(app.scrolls, 0);
+	assert.equal(app.scrolls, 2);
 	assert.deepEqual(h.states(), h1.states());
 });
 
@@ -1252,7 +1260,7 @@ test("a later run saves only what is newer, past a known pinned post", async () 
 	assert.deepEqual(h.ids("posts"), ["1990000000000000888"]);
 	assert.deepEqual(h.ids("likes"), ["1990000000000000999"]);
 	assert.deepEqual(h.ids("bookmarks"), []);
-	assert.equal(app.scrolls, 0);
+	assert.equal(app.scrolls, 2); // One extra page per action-ordered view.
 	const states = h.states() as Record<string, { head_ids: string[] }>;
 	assert.equal(states["likes"]?.head_ids[0], "1990000000000000999");
 	assert.deepEqual(states["likes"]?.head_ids.slice(1), LIKE_IDS);
@@ -1747,6 +1755,23 @@ test("a sign-out during the drawer click stops the run before the route fallback
 		line.startsWith("[x_browser-diagnostic] run "),
 	);
 	assert.match(run ?? "", /"stop":"sign_in_required"/);
+});
+
+test("bookmarks that arrive after a change of account are not saved", async () => {
+	const app = new FakeWebApp();
+	app.onRequest = ({ operation }) => {
+		if (operation === "Bookmarks") {
+			app.switchAccount();
+		}
+	};
+	const h = harness(app);
+	await collectXBrowser(h.ctx, FAST);
+	assert.deepEqual(h.ids("bookmarks"), []);
+	assert.deepEqual(h.skips(), {
+		bookmarks: "sign_in_required",
+		likes: "run_stopped_early",
+	});
+	assert.deepEqual(Object.keys(h.states()), ["posts"]);
 });
 
 test("losing the twid cookie mid-run stops the run as sign-in required", async () => {
@@ -3660,4 +3685,22 @@ test("posts older than a requested range are read when the range is removed", as
 		},
 	);
 	assert.deepEqual([...new Set(collected)].sort(), [NEWEST, NEWER, OLD_POST].sort());
+});
+
+test("one page that repeats posts already read does not end the list", async () => {
+	const older = "1970000000000000001";
+	const { collected, runs } = await syncUntilComplete("posts", () => ({
+		...fixturePages(),
+		UserOriginalsTimeline: {
+			"": ownerRepliesPage([NEWEST, NEWER], { bottom: "synthetic-b1" }),
+			"synthetic-b1": ownerRepliesPage([NEWEST, NEWER], {
+				bottom: "synthetic-b2",
+			}),
+			"synthetic-b2": ownerRepliesPage([older], { bottom: "synthetic-b3" }),
+			"synthetic-b3": cursorsOnly(false),
+		},
+		UserRepliesTimeline: noReplies,
+	}));
+	assert.equal(runs, 1);
+	assert.ok(collected.includes(older), "the page below the repeat is read");
 });

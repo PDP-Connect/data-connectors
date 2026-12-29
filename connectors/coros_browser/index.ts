@@ -126,6 +126,21 @@ export type PageFetch =
 	  };
 
 /**
+ * Run a page function where the app's own variables exist. Patchright runs
+ * `evaluate` in an isolated world by default: it shares the document and the
+ * cookies, but `window.__INITIAL_STATE__` is undefined there. The phone
+ * host ignores the extra arguments.
+ */
+function evaluateInMainWorld<R, A>(
+	page: Pick<Page, "evaluate">,
+	fn: (arg: A) => R | Promise<R>,
+	arg: A,
+): Promise<R> {
+	// Patchright's fourth `evaluate` argument is `isolatedContext`.
+	return Reflect.apply(page.evaluate, page, [fn, arg, undefined, false]);
+}
+
+/**
  * Reads an API path on the account's regional host, with the token from the app's cookie, read
  * and sent here and never returned. The function runs from its own source in the page, so it
  * declares no named function: tsx would wrap one in a `__name` helper that only exists here. The region comes from the app's region cookie, else from the
@@ -136,7 +151,8 @@ export async function pageFetch(
 	path: string,
 ): Promise<PageFetch> {
 	try {
-		const result = await page.evaluate(
+		const result = await evaluateInMainWorld(
+			page,
 			async ({ origin, path, tokenCookie, regionCookie, hosts }) => {
 				if (location.origin !== origin) {
 					return { kind: "wrong_origin", origin: location.origin };
@@ -506,6 +522,7 @@ async function fetchData(
 // ── Days and cursors ───────────────────────────────────────────────────────
 const CURSOR_VERSION = 2;
 const DATE_CURSOR_VERSION = 3;
+const DAILY_HISTORY_RECHECK_DAYS = 30;
 /**
  * One cursor per day stream: every record whose day lies in [history_from, next_day) has been
  * delivered under the stream's grant, and `floor` is how far back delivery must still reach.
@@ -518,6 +535,10 @@ export interface DayCursor {
 	floor: string;
 	history_from: string;
 	next_day: string;
+	/** Daily metrics: date the last complete walk finished, not when it began. */
+	last_whole_walk?: string;
+	/** The backward walk reached its floor, but still has unfinished work. */
+	whole_walk_pending?: true;
 	/** Windows whose rows were not all readable, though the walk moved past them. */
 	history_debt?: HistoryDebt[];
 	/** The COROS user the position is of. Absent from a position saved before it was kept. */
@@ -588,7 +609,7 @@ export function readCursor(
 		!isDay(history_from)
 	) return null;
 	if (history_from < floor || history_from > next_day) return null;
-	const { account, history_debt, planned, planned_missing, retry } =
+	const { account, history_debt, planned, planned_missing, retry, last_whole_walk, whole_walk_pending } =
 		value as Record<string, unknown>;
 	if (history_debt !== undefined && !Array.isArray(history_debt)) return null;
 	const windows = [
@@ -607,6 +628,8 @@ export function readCursor(
 		floor,
 		history_from,
 		next_day,
+		...(stream === "daily_metrics" && isDay(last_whole_walk) ? { last_whole_walk } : {}),
+		...(stream === "daily_metrics" && whole_walk_pending === true ? { whole_walk_pending: true as const } : {}),
 		...(debt.size > 0 ? { history_debt: [...debt.values()] } : {}),
 		...(typeof account === "string" ? { account } : {}),
 		...(planned && typeof planned === "object" && !Array.isArray(planned)
@@ -651,6 +674,8 @@ export interface DayPlan {
 	kept?: string;
 	/** Oldest day already delivered before this run's history windows, when it builds on one. */
 	history_from: string;
+	/** This run starts or extends a whole daily history walk. */
+	wholeWalk?: true;
 	windows: PlanWindow[];
 }
 /**
@@ -747,16 +772,36 @@ export function planDays(
 		previous.history_from <= addDays(to, 1)
 			? { ...previous, next_day: previous.next_day < end ? previous.next_day : end }
 			: null;
-	const historyFrom = usable
-		? usable.history_from > floor
-			? usable.history_from
-			: floor
-		: recentFrom;
+	const overlapFrom = usable && addDays(usable.next_day, -OVERLAP_DAYS[stream]);
+	// A completed legacy position has no date, so its first monthly recheck is due.
+	// An unfinished backward walk already has a saved place: do not restart it.
+	const monthlyDue =
+		stream === "daily_metrics" &&
+		usable &&
+		usable.history_from <= floor &&
+		!usable.whole_walk_pending &&
+		(!usable.last_whole_walk ||
+			usable.last_whole_walk <= addDays(today, -DAILY_HISTORY_RECHECK_DAYS));
+	// Reuse the ordinary gap windows first, then walk backward below them.
+	// A pause must not make the days since the previous run wait behind history.
+	const historyFrom = monthlyDue
+		? overlapFrom && overlapFrom < recentFrom
+			? overlapFrom > floor
+				? overlapFrom
+				: floor
+			: recentFrom
+		: usable
+			? usable.history_from > floor
+				? usable.history_from
+				: floor
+			: recentFrom;
+	const wholeWalk =
+		stream === "daily_metrics" &&
+		(!usable || monthlyDue || usable.history_from > floor || usable.whole_walk_pending);
 	const windows: PlanWindow[] = windowsOf(recentFrom, to, size).map((w) => ({
 		...w,
 		kind: "recent" as const,
 	}));
-	const overlapFrom = usable && addDays(usable.next_day, -OVERLAP_DAYS[stream]);
 	if (overlapFrom && overlapFrom < recentFrom) {
 		// The overlap counts from the last run, not from today: after a pause its days lie before
 		// the newest window. Read after the newest, oldest first, so the cursor only advances over
@@ -787,6 +832,7 @@ export function planDays(
 		floor,
 		...(usable ? { kept: usable.next_day } : {}),
 		history_from: historyFrom,
+		...(wholeWalk ? { wholeWalk: true as const } : {}),
 		windows,
 	};
 }
@@ -829,7 +875,7 @@ const SHAPELESS = (what: string): Failure => ({
 });
 
 /** Built records of one window, or why the window could not be read. */
-type WindowRead = { ok: true; built: Array<RecordData | null> } | Failure;
+type WindowRead = { ok: true; built: Array<RecordData | null>; short?: true } | Failure;
 
 /** Every record of one window: activities page by page, the others in one request. */
 async function readWindow(
@@ -870,7 +916,42 @@ async function readWindow(
 			);
 		return { ok: true, built };
 	}
+	const first = await readActivities(ctx, window, p, run);
+	if (!first.ok || first.listed.size >= first.count) return first;
+	// COROS counts more activities than its pages gave: read the window once
+	// more. An empty answer, or one without a count, never cancels the first.
+	const second = await readActivities(ctx, window, p, run);
+	if (!second.ok) return second;
+	const byActivity = ({ listed }: typeof first) =>
+		new Map([...listed].map(([row, record]) => [record?.id ?? row, record]));
+	// The activities of both are taken, each once in its later form. The days
+	// stay owed unless the two together hold all that COROS counted.
+	const both = new Map([...byActivity(first), ...byActivity(second)]);
+	const built = [...both.values()];
+	return both.size >= Math.max(first.count, second.count)
+		? { ok: true, built }
+		: { ok: true, built, short: true };
+}
+
+async function readActivities(
+	ctx: CorosCollectContext,
+	window: { from: string; to: string },
+	p: Pacing,
+	run: Run,
+): Promise<
+	| {
+			ok: true;
+			built: Array<RecordData | null>;
+			/** Each different row the pages gave, with its record. */
+			listed: Map<string, RecordData | null>;
+			count: number;
+	  }
+	| Failure
+> {
 	const built: Array<RecordData | null> = [];
+	const listedRows = new Map<string, RecordData | null>();
+	let count = 0;
+	const done = () => ({ ok: true as const, built, listed: listedRows, count });
 	let advertisedTotalPage: number | null = null;
 	let populatedTotalPage = 0;
 	for (let pageNumber = 1; ; pageNumber += 1) {
@@ -911,13 +992,16 @@ async function readWindow(
 			}
 		}
 		built.push(...listed.rows.map(activityRecord));
-		if (listed.rows.length === 0) return { ok: true, built };
+		for (const row of listed.rows)
+			listedRows.set(JSON.stringify(row), activityRecord(row));
+		count = Math.max(count, listed.count ?? 0);
+		if (listed.rows.length === 0) return done();
 		if (listed.totalPage !== null)
 			populatedTotalPage = Math.max(populatedTotalPage, listed.totalPage);
 		if (advertisedTotalPage !== null) {
-			if (pageNumber >= advertisedTotalPage) return { ok: true, built };
+			if (pageNumber >= advertisedTotalPage) return done();
 		} else if (listed.rows.length < PAGE_SIZE) {
-			return { ok: true, built };
+			return done();
 		}
 	}
 }
@@ -1136,8 +1220,10 @@ async function collectDays(
 			}
 		}
 		if (unreadable === unreadableBefore) whole.add(window);
+		// Rows COROS counts and did not give are owed like unreadable ones.
+		const incomplete = unreadable > unreadableBefore || read.short === true;
 		if (window.kind === "history" || window.kind === "debt") {
-			if (unreadable > unreadableBefore) owe(window);
+			if (incomplete) owe(window);
 			else debt.delete(debtKey(window));
 			if (window.kind === "history") historyFrom = window.from;
 			advanced = true;
@@ -1147,7 +1233,7 @@ async function collectDays(
 			failure = SHAPELESS(`Every ${stream} row of one window`);
 			break;
 		}
-		if (unreadable > unreadableBefore) owe(window);
+		if (incomplete) owe(window);
 		// The last gap window meets the newest days, already read this run.
 		const through = addDays(
 			window.kind === "gap" && addDays(window.to, 1) === recentFrom
@@ -1164,6 +1250,9 @@ async function collectDays(
 		readTo = window.to;
 		advanced = true;
 	}
+	// An owed window is read again on every run by itself: it must not hold back the date of a
+	// walk that reached every other day, or one row COROS never repairs ends the monthly recheck.
+	const walkCut = failure !== null;
 	if (debt.size > 0 && failure === null) {
 		failure = {
 			ok: false,
@@ -1234,11 +1323,26 @@ async function collectDays(
 						othersHold.has(id) ||
 						(saved.has(id) && !checked(id))),
 			);
+			const finishedWalk =
+				plan.wholeWalk &&
+				historyFrom <= plan.floor &&
+				nextDay >= addDays(plan.to, 1) &&
+				!walkCut;
+			const lastWalk = finishedWalk
+				? today
+				: ctx.collectionMode !== "full_refresh"
+					? previousCursor?.last_whole_walk
+					: undefined;
 			cursor = {
 				v: DATE_CURSOR_VERSION,
 				floor: plan.floor,
 				history_from: historyFrom,
 				next_day: nextDay,
+				...(stream === "daily_metrics" && lastWalk ? { last_whole_walk: lastWalk } : {}),
+				// At the floor the position alone no longer distinguishes an unfinished walk
+				// from a completed legacy one. Keep that distinction until a run is not cut.
+				...(stream === "daily_metrics" && plan.wholeWalk && !finishedWalk && historyFrom <= plan.floor
+					? { whole_walk_pending: true as const } : {}),
 				...(debt.size > 0 ? { history_debt: [...debt.values()] } : {}),
 				...(owner !== undefined ? { account: owner } : {}),
 				...(stream === "planned_workouts" && account !== null

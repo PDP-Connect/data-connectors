@@ -160,11 +160,17 @@ const NAVIGATION_WAIT_STEPS = 4;
 const MAX_IDLE_STEPS_AT_BOTTOM = 2;
 
 /**
- * Newest ids per stream kept in STATE. A later run stops a stream at the
- * first of these it meets. More than one is kept so that deleting, unliking
+ * Newest ids per stream kept in STATE. Post views stop at the first match;
+ * action-ordered views need an ordered overlap. More than one is kept so that deleting, unliking
  * or unbookmarking the newest post does not send the next run to its cap.
  */
 const HEAD_IDS_KEPT = 50;
+
+/** Four consecutive saved positions withstand up to three re-ordered actions. */
+const ACTION_HEAD_OVERLAP = 4;
+/** The same, when some of the saved posts between them are no longer shown.
+ * Many more, because old posts liked again can stand in this order too. */
+const ACTION_HEAD_IN_ORDER = 20;
 
 /** How far one scroll step moves, in window heights: between these two. */
 const SCROLL_VIEWPORT_SHARE_MIN = 2;
@@ -899,7 +905,20 @@ const VIEW_END_CODE: Readonly<Record<ViewEnd, string>> = {
 	reached_known: "known",
 };
 
+interface OrderedOverlap {
+	index: number;
+	/** Saved posts in a row in their saved order, with or without gaps. */
+	inOrder: number;
+	/** Those without a gap. */
+	length: number;
+}
+
 interface ViewOutcome {
+	/** Ordered overlap with the saved head, and with the head below a gap. */
+	actionOverlap: OrderedOverlap;
+	belowOverlap: OrderedOverlap;
+	/** The observed top in action order, before the old region is confirmed. */
+	actionHead: string[];
 	/** Passed the stored resume anchor, so older posts may be emitted. */
 	anchorPassed: boolean;
 	/** Post immediately above the resume anchor this run leaves behind. */
@@ -924,12 +943,14 @@ interface ViewOutcome {
 	lastSaved: { aboveId: string | null; id: string } | null;
 	/** Oldest post this view has reached for resume purposes. */
 	resumeAfterId: string | null;
-	/** Met a stored head id of this view: everything above it is read. */
+	/** Met the saved boundary of this view: everything above it is read. */
 	sawKnown: boolean;
 	/** Bottom cursor of the last successful replay page, for saved history. */
 	replayCursor: string | null;
 	/** Pages read by replaying the saved bottom cursor. */
 	replayPages: number;
+	/** Pages in a row that held only posts this run had already seen. */
+	repeatedPages: number;
 	/** Replay was unavailable or rejected; the anchor walk took over. */
 	replayFallback: boolean;
 	/** X rejected the saved cursor itself, so it must not be saved again. */
@@ -1159,8 +1180,12 @@ async function drain(run: Run): Promise<Drained> {
 		}
 		run.pageReadFailures = 0;
 		atBottom = reading.atBottom;
+		// Bookmarks names no account. Answers read while another account is
+		// signed in may be theirs, so none is kept; checkSession then stops.
+		const otherAccount =
+			reading.userId !== null && reading.userId !== run.ownerId;
 		for (const entry of reading.entries) {
-			if (run.stop !== null) {
+			if (run.stop !== null || otherAccount) {
 				// The posts count, but none is saved and no place moves.
 				run.postsSeen += entry.postCount;
 				if (refused && isTrustedPage(run, reading) && isProfileAnswer(entry)) {
@@ -1385,6 +1410,29 @@ function isIdOrdered(view: ViewName): boolean {
 	return view === "originals" || view === "replies";
 }
 
+/** A relocated old item is not a boundary. Count adjacent positions in their
+ * saved order, and more of them when posts in between were unliked or are
+ * hidden: no four neighbours may be left then. */
+function actionOverlap(
+	head: readonly string[],
+	match: OrderedOverlap,
+	postId: string,
+	history: ViewHistory,
+): boolean {
+	const index = head.indexOf(postId);
+	match.length = index < 0 ? 0 : index === match.index + 1 ? match.length + 1 : 1;
+	match.inOrder = index < 0 ? 0 : index > match.index ? match.inOrder + 1 : 1;
+	match.index = index;
+	// A short complete list that still remembers its last saved item
+	// can simply be read to the end. Older sparse cursors do not tell us
+	// whether their unremembered items were already copied; use their recorded
+	// boundary rather than resending the entire history.
+	if (history.complete && head.length < ACTION_HEAD_OVERLAP &&
+		history.resumeAfterId !== null && head.includes(history.resumeAfterId)) return false;
+	return index >= 0 && (match.length >= Math.min(ACTION_HEAD_OVERLAP, head.length) ||
+		match.inOrder >= ACTION_HEAD_IN_ORDER);
+}
+
 /**
  * Whether the walk ends at this post because the posts below it were read
  * before. The caller passes a post that stands alone, or a module's newest
@@ -1400,11 +1448,18 @@ function boundaryEnd(
 	const history = plan.history.get(view) ?? NO_HISTORY;
 	const { below } = history;
 	const newestBelow = below?.headIds[0];
+	const ordered = isIdOrdered(view);
+	const storedHead = plan.stored.get(view) ?? [];
+	if (!ordered && outcome.replayPages === 0 && !outcome.sawKnown &&
+		outcome.actionHead.length < HEAD_IDS_KEPT && !outcome.actionHead.includes(postId)) {
+		outcome.actionHead.push(postId);
+	}
 	if (
 		below !== null &&
 		newestBelow !== undefined &&
-		(below.headIds.includes(postId) ||
-			(isIdOrdered(view) && byIdDescending(postId, newestBelow) > 0))
+		(ordered
+			? below.headIds.includes(postId) || byIdDescending(postId, newestBelow) > 0
+			: actionOverlap(below.headIds, outcome.belowOverlap, postId, below.history))
 	) {
 		run.knownSuppressed += 1;
 		if (
@@ -1422,7 +1477,7 @@ function boundaryEnd(
 	}
 	// Only this view's own head: a post the other posts view saved does not say
 	// that this view was read down to it.
-	if (plan.stored.get(view)?.includes(postId)) {
+	if (ordered ? storedHead.includes(postId) : actionOverlap(storedHead, outcome.actionOverlap, postId, history)) {
 		outcome.sawKnown = true;
 		if (history.complete) {
 			run.knownSuppressed += 1;
@@ -1728,15 +1783,19 @@ async function takeTimelinePage(
 		count: plan.emitted.size,
 		message: `Reading your X ${view.label}: ${plan.emitted.size} saved so far`,
 	});
+	const repeated =
+		parsed.items.length > 0 && fresh === 0 && entry.replay !== true;
+	outcome.repeatedPages = repeated ? outcome.repeatedPages + 1 : 0;
 	if (outcome.end !== null) {
 		return;
 	}
 	if (
 		parsed.postResults === 0 ||
 		parsed.bottomCursor === null ||
-		(parsed.items.length > 0 && fresh === 0 && entry.replay !== true)
+		outcome.repeatedPages > 1
 	) {
-		// A page of cursors only, or of posts already seen: the list has ended.
+		// A page of cursors only, or two pages in a row of posts already seen:
+		// the list has ended. X can answer one page twice.
 		// A page of posts X withholds has nothing to read, but the list goes on.
 		// A replay page of already-seen posts still carries a deeper bottom
 		// cursor, so it is progress, not the end.
@@ -2095,6 +2154,9 @@ async function openView(
 
 function emptyOutcome(view: ViewName | null = null): ViewOutcome {
 	return {
+		actionOverlap: { index: -1, inOrder: 0, length: 0 },
+		belowOverlap: { index: -1, inOrder: 0, length: 0 },
+		actionHead: [],
 		anchorPassed: false,
 		backupAnchorId: null,
 		backupAnchorMet: false,
@@ -2110,6 +2172,7 @@ function emptyOutcome(view: ViewName | null = null): ViewOutcome {
 		sawKnown: false,
 		replayCursor: null,
 		replayPages: 0,
+		repeatedPages: 0,
 		replayFallback: false,
 		replayCursorRejected: false,
 		replayDisabled: false,
@@ -2444,8 +2507,13 @@ function headIds(
 	outcomes: readonly ViewOutcome[],
 ): string[] {
 	const gap = outcomes.some((o) => o.view === view && leavesGap(plan, o));
+	const outcome = outcomes.find(o => o.view === view);
+	const actionHead = !isIdOrdered(view) && !gap && plan.history.get(view)?.complete &&
+		outcome?.failure === null && (outcome.end === "reached_known" || outcome.end === "exhausted")
+		? outcome.actionHead : [];
 	const merged = [
 		...new Set([
+			...actionHead,
 			...(plan.newIds.get(view) ?? []),
 			...(gap ? [] : (plan.stored.get(view) ?? [])),
 		]),

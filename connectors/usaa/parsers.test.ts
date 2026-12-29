@@ -993,3 +993,10 @@ test("rowsToTransactions: synthetic pilot-real-shape CSV fixture parses", {
 	assert.equal(txns.length, 4);
 	assert.ok(txns.every((t) => t.source === "csv_export"));
 });
+
+test("an id-less account tile keeps its entity and observation identity across a balance tick", () => {
+	const before = makeAccount({account_id_raw:null,balance_cents:10000,raw_text:"Primary Checking Ending in 1234 $100.00"});
+	const after = makeAccount({account_id_raw:null,balance_cents:9000,raw_text:"Primary Checking Ending in 1234 $90.00"});
+	assert.equal(buildAccountRecord(after,"t").id,buildAccountRecord(before,"t").id);
+	assert.equal(buildAccountStatsRecord(after,"2026-04-23").account_id,buildAccountRecord(before,"t").id);
+});

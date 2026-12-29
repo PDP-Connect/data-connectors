@@ -957,7 +957,9 @@ test("does not certify recent play when both list and total are missing", async 
 				if (
 					message.type === "SKIP_RESULT" &&
 					message.stream === "recently_played_games" &&
-					message.reason === "steam_response_malformed"
+					message.reason === "steam_forbidden_auth_or_visibility" &&
+					typeof message.recovery_hint === "object" &&
+					message.recovery_hint.action === "manual_action_required"
 				)
 					gap = true;
 				if (

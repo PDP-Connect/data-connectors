@@ -250,6 +250,8 @@ export interface ActivityPage {
 	rows: unknown[];
 	/** Pages COROS says the window has, or null when it did not say (absent, zero or negative). */
 	totalPage: number | null;
+	/** Rows COROS says the window has; absent when it did not say, or said none. */
+	count?: number;
 }
 const positivePages = (value: number | null | undefined): number | null => {
 	return typeof value === "number" && Number.isSafeInteger(value) && value > 0
@@ -260,9 +262,11 @@ const positivePages = (value: number | null | undefined): number | null => {
 export function activityPage(data: unknown): ActivityPage | null {
 	const parsed = activityPageSchema.safeParse(data);
 	if (!parsed.success) return null;
+	const count = positivePages(parsed.data.count);
 	return {
 		rows: parsed.data.dataList ?? [],
 		totalPage: positivePages(parsed.data.totalPage),
+		...(count === null ? {} : { count }),
 	};
 }
 

@@ -451,6 +451,9 @@ export async function fetchWebInfoUser(
 	page: Page,
 	navigate = true,
 	delay: (ms: number) => Promise<void> = politeDelay,
+	/** Called when Instagram refuses or shows its login page. Null alone also
+	 *  stands for an answer that never came. */
+	onSignedOut: () => void = () => {},
 ): Promise<InstagramWebInfoUser | null> {
 	if (navigate && !(await ensureInstagramOrigin(page))) {
 		return null;
@@ -469,6 +472,8 @@ export async function fetchWebInfoUser(
 				return {
 					unread_status: response?.status ?? 0,
 					retry_after: response?.headers.get("retry-after") ?? null,
+					login: false,
+					url: response?.url ?? "",
 				};
 			}
 			const html = await response.text();
@@ -517,14 +522,19 @@ export async function fetchWebInfoUser(
 					// Not every data-sjs script is the Polaris viewer blob; skip.
 				}
 			}
-			return null;
+			return {
+				unread_status: response.status,
+				retry_after: null,
+				login: doc.querySelectorAll('input[type="password"], form[action*="/login"], form[action*="/challenge/"]').length > 0,
+				url: response.url,
+			};
 		} catch {
 			return null;
 		}
-			}, INSTAGRAM_ORIGIN)) as InstagramWebInfoUser | { retry_after: string | null; unread_status: number } | null;
-			return answer && "unread_status" in answer
-				? { retryAfter: answer.retry_after, status: answer.unread_status, user: null }
-				: { status: 200, user: answer };
+			}, INSTAGRAM_ORIGIN)) as InstagramWebInfoUser | { login: boolean; retry_after: string | null; unread_status: number; url: string } | null;
+			if (!answer || !("unread_status" in answer)) return { status: 200, user: answer };
+			if (answer.login || authenticationRejected(null, answer.unread_status, answer.url)) onSignedOut();
+			return { retryAfter: answer.retry_after, status: answer.unread_status, user: null };
 		}, delay);
 		return user;
 	} catch {
@@ -1562,7 +1572,7 @@ export async function fetchAllFollowing(
 	username = "",
 	resumeCursor: string | null = null,
 	resumeHeadIds: readonly string[] = [],
-): Promise<{ sourceEnd: boolean; truncated: boolean; users: InstagramFollowingUser[]; ownerBound: boolean; ownerConflict: boolean; nextCursor: string | null; resumed: boolean; headIds: string[] }> {
+): Promise<{ sourceEnd: boolean; truncated: boolean; users: InstagramFollowingUser[]; ownerBound: boolean; ownerConflict: boolean; nextCursor: string | null; resumed: boolean; headIds: string[]; unreadableRows: number }> {
 	const users: InstagramFollowingUser[] = [];
 	let maxId: string | null = null;
 	let lastNextMaxId: string | null = null;
@@ -1571,6 +1581,7 @@ export async function fetchAllFollowing(
 	let sourceEnd = false;
 	let ownerBound = true;
 	let ownerConflict = false;
+	let unreadableRows = 0;
 
 	const walk = await walkPagesWithCeiling({
 		fetchPage: async (pageNumber) => {
@@ -1614,14 +1625,15 @@ export async function fetchAllFollowing(
 			}
 			if (ownerConflict) throw new Error("meta_following_owner_conflict");
 			const pageUsers: InstagramFollowingUser[] = [];
-			let unreadable = false;
 			for (const user of json.users) {
-				const record = user && typeof user === "object" ? followingRecord(user) : null;
-				if (!record || !followingSchema.safeParse(record).success) {
-					unreadable = true;
-					continue;
-				}
-				pageUsers.push(user);
+				try {
+					const record = user && typeof user === "object" ? followingRecord(user) : null;
+					if (record && followingSchema.safeParse(record).success) {
+						pageUsers.push(user);
+						continue;
+					}
+				} catch { /* A malformed row is not a malformed page. */ }
+				unreadableRows += 1;
 			}
 			// Preserve the readable subset of this page as well as earlier pages.
 			users.push(...pageUsers);
@@ -1630,9 +1642,6 @@ export async function fetchAllFollowing(
 					.map((user) => followingRecord(user)?.id)
 					.filter((id): id is string => typeof id === "string" && id.length > 0)
 					.slice(0, RESUME_HEAD_IDS);
-			}
-			if (unreadable) {
-				throw new Error("meta_following_unreadable_row: a mapped following row was unreadable");
 			}
 			await progress?.("Fetched Instagram following page", {
 				item_count: pageUsers.length,
@@ -1674,7 +1683,7 @@ export async function fetchAllFollowing(
 			: error;
 	});
 
-	return { sourceEnd, truncated: walk.truncated, users: dedupeFollowingByUsername(users), ownerBound, ownerConflict, nextCursor: walk.truncated ? lastNextMaxId : null, resumed: seeked, headIds };
+	return { sourceEnd, truncated: walk.truncated, users: dedupeFollowingByUsername(users), ownerBound, ownerConflict, nextCursor: walk.truncated ? lastNextMaxId : null, resumed: seeked, headIds, unreadableRows };
 }
 
 // ─── Ads (Accounts Center DOM scrape) ──────────────────────────────────────
@@ -2904,6 +2913,9 @@ export async function emitInventoryResult(
 	for (const message of fullInventoryCoverage(stream, read, outcome, why, evidence)) await ctx.emit(message);
 	if (outcome === "proven" || outcome === "resumed_to_end") await ctx.emit({ type: "STATE", stream, cursor: position ?? {} });
 	else if (outcome === "deferred" && position) await ctx.emit({ type: "STATE", stream, cursor: position });
+	// A complete singleton profile can remember the delivered enrichment
+	// without changing the existing read-to-end inventory outcome.
+	else if (stream === "profile" && outcome === "read_to_end" && position) await ctx.emit({ type: "STATE", stream, cursor: position });
 }
 
 // ─── Collect ────────────────────────────────────────────────────────────
@@ -3084,6 +3096,19 @@ export async function collectPostInventory(
 	}
 }
 
+/** One small observation marker for a fully enriched row under the same
+ * identity and selection. It carries no profile fields. A legacy position
+ * without the marker is unknown, never proof of a previously delivered row. */
+async function profileEnrichmentMarker(id: string, selection: unknown): Promise<string> {
+	const input = JSON.stringify({id, selection}, (_key,value) =>
+		value && typeof value === "object" && !Array.isArray(value)
+			? Object.fromEntries(Object.keys(value).sort().map(key=>[key,value[key]]))
+			: value,
+	);
+	const digest=await crypto.subtle.digest("SHA-256",new TextEncoder().encode(input));
+	return Array.from(new Uint8Array(digest),byte=>byte.toString(16).padStart(2,"0")).join("");
+}
+
 export async function collectAllStreams(
 	ctx: BrowserCollectContext,
 	/** Pacing delay between paginated pages. Defaults to politeDelay(800ms);
@@ -3097,7 +3122,16 @@ export async function collectAllStreams(
 	const { capture, emitRecord, page, progress, requested } = ctx;
 	const authentication = {blocked: false};
 	authenticationEvidence.set(page, authentication);
-	const mobileOwner = mobile ? await fetchWebInfoUser(page, true, delay) : null;
+	const mobileOwners = new Set<string>();
+	/** Null when Instagram did not say. Two accounts in one sync end it. */
+	const readMobileOwner = async (): Promise<InstagramWebInfoUser | null> => {
+		const user = await fetchWebInfoUser(page, true, delay, () => { authentication.blocked = true; });
+		const owner = user ? profileRecord(user) : null;
+		if (owner) mobileOwners.add(JSON.stringify([owner.id, owner.username]));
+		authentication.blocked ||= mobileOwners.size > 1;
+		return owner ? user : null;
+	};
+	const mobileOwner = mobile ? await readMobileOwner() : null;
 	const pending: Array<{stream: string; read: number; outcome: InventoryOutcome; why?: string; failedRead?: string; evidence?: InventoryEvidence; position?: Record<string, unknown>}> = [];
 	const checkAuthentication = async (): Promise<void> => {
 		const url = mobile ? await page.evaluate(() => location.href) : page.url();
@@ -3136,7 +3170,8 @@ export async function collectAllStreams(
 
 		const needsInstagramIdentity =
 			wantsProfile || wantsPosts || wantsPostLikes || wantsFollowing;
-		const user = needsInstagramIdentity ? await fetchWebInfoUser(page, true, delay) : null;
+		const user = !needsInstagramIdentity ? null
+			: mobile ? await readMobileOwner() : await fetchWebInfoUser(page, true, delay);
 		const identity = user ? profileRecord(user) : null;
 		if (needsInstagramIdentity && !identity) {
 			const unavailable = ["profile", "posts", "post_likes", "following"].filter(
@@ -3178,14 +3213,20 @@ export async function collectAllStreams(
 					profileSourceFieldsAreReadable(trustedProfileUser);
 				const profile = profileRecord(user, counts, trustedProfileUser) ?? identity;
 				const validProfile = profileSchema.safeParse(profile).success;
-				if (validProfile) await emitRecord("profile", profile as RecordData);
-				if (!readableSources || !validProfile || !profileEnrichmentIsComplete(trustedProfileUser)) {
-					await queueInventoryResult(ctx, "profile", validProfile ? 1 : 0, "unproven",
-						"Instagram profile enrichment was incomplete; the emitted profile is a partial record");
+				const completeProfile=readableSources && validProfile && profileEnrichmentIsComplete(trustedProfileUser);
+				const marker=await profileEnrichmentMarker(profile.id,requested.get("profile"));
+				const previous=(ctx.state?.profile as {enrichment_seen?:unknown}|undefined)?.enrichment_seen;
+				const preservePrevious=previous===marker&&!completeProfile;
+				if(validProfile&&!preservePrevious) await emitRecord("profile",profile as RecordData);
+				if(!completeProfile) {
+					await queueInventoryResult(ctx,"profile",validProfile&&!preservePrevious?1:0,"unproven",
+						preservePrevious
+							? "Instagram profile enrichment was incomplete; the previously enriched profile was kept"
+							: "Instagram profile enrichment was incomplete; the emitted profile is a partial record");
 				} else {
-					// Say that the profile was read, so a host can tell it from a
-					// stream that a failed run left silent.
-					await queueInventoryResult(ctx, "profile", 1, "read_to_end");
+					// The usual coverage and the marker of observed delivery.
+					await queueInventoryResult(ctx,"profile",1,"read_to_end",undefined,undefined,undefined,
+						ctx.isRecordSelected?.("profile",profile as RecordData)!==false?{enrichment_seen:marker}:undefined);
 				}
 			}
 		}
@@ -3211,6 +3252,7 @@ export async function collectAllStreams(
 			let followingNextCursor: string | null = null;
 			let followingResumed = false;
 			let followingHeadIds: string[] = [];
+			let followingUnreadableRows = 0;
 			try {
 				const result = await fetchAllFollowing(page, identity.id, capture, progress, delay, identity.username, parseResumeCursor(followingPlace), parseResumeHeadIds(followingPlace));
 				users = result.users;
@@ -3220,6 +3262,7 @@ export async function collectAllStreams(
 				followingNextCursor = result.nextCursor;
 				followingResumed = result.resumed;
 				followingHeadIds = result.headIds;
+				followingUnreadableRows = result.unreadableRows;
 			} catch (error) {
 				readable = false;
 				followingFailedRead = failedWalkRead(error);
@@ -3227,7 +3270,7 @@ export async function collectAllStreams(
 				if (error instanceof PartialWalkFailure) users = [...error.partial];
 			}
 			await emitFollowingRecords(ctx, users);
-			const followingRead = readable && !ownerConflict;
+			const followingRead = readable && !ownerConflict && followingUnreadableRows===0;
 			const followingComplete = followingRead && !followingResumed &&
 				sourceInventoryComplete(users.length, observedFollowingCount, sourceEnd && ownerBound);
 			// The pages between the head and the saved place were read by earlier runs.
@@ -3240,11 +3283,14 @@ export async function collectAllStreams(
 					: followingResumedToEnd ? "resumed_to_end"
 						: followingRead && !followingResumed && sourceReadToEnd(users.length, observedFollowingCount, sourceEnd) ? "read_to_end"
 							: followingRead && followingPosition && placeMoved(ctx.state?.following, followingPosition) ? "deferred" : "unproven",
-				readable ? undefined : "the following read failed before the source's end", followingFailedRead, {
-					source_reason: followingUnprovenWalk ?? unprovenInventoryReason(users.length, observedFollowingCount, sourceEnd),
+				followingUnreadableRows>0 ? `${followingUnreadableRows} following row(s) were unreadable`
+					: readable ? undefined : "the following read failed before the source's end", followingFailedRead, {
+					source_reason: followingUnreadableRows>0 ? "following_unreadable_row"
+						: followingUnprovenWalk ?? unprovenInventoryReason(users.length, observedFollowingCount, sourceEnd),
 					enumeration: {
 						...(observedFollowingCount === null ? {} : { source_total: observedFollowingCount }),
 						owner_named: ownerBound, source_end: sourceEnd,
+						...(followingUnreadableRows>0?{unreadable_rows:followingUnreadableRows}:{}),
 					},
 				}, followingPosition);
 		}
@@ -3323,12 +3369,10 @@ export async function collectAllStreams(
 		}
 		await Promise.all(responseReads);
 		await checkAuthentication();
+		let ownerUnread = false;
 		if (mobile) {
-			const finalOwner = await fetchWebInfoUser(page, true, delay);
-			const before = mobileOwner ? profileRecord(mobileOwner) : null;
-			const after = finalOwner ? profileRecord(finalOwner) : null;
-			authentication.blocked ||= !before || !after ||
-				before.id !== after.id || before.username !== after.username;
+			ownerUnread = !(await readMobileOwner()) || !mobileOwner;
+			if (ownerUnread) await checkAuthentication();
 		}
 		// A signed-out or challenged session is the run's failure, not a list
 		// that failed to prove its end: end the run as a session failure.
@@ -3339,6 +3383,14 @@ export async function collectAllStreams(
 			);
 		}
 		for (const result of pending) {
+			// Nothing proves that these rows are all of one account: the ads pages
+			// name no owner. So no list counts as complete and no place is saved.
+			if (ownerUnread) {
+				await reportCollectionFailure(ctx, result.stream,
+					`Instagram did not say which account is signed in, so the ${result.stream} list could not be confirmed.`,
+					{ items_read: result.read, source_reason: "authenticated_profile_unavailable" });
+				continue;
+			}
 			if (result.failedRead !== undefined) {
 				await reportCollectionFailure(ctx, result.stream,
 					`The ${result.stream} read failed before the source's end.`,

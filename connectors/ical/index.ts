@@ -39,6 +39,11 @@ import type { CalendarSketch, IcalState, IcsEventOut, IcsSource } from "./types.
 
 // A browser saves a second "basic.ics" as "basic (1).ics".
 const COPY_NUMBER_RE = / ?\((\d+)\)$/;
+// A subscription is given up after two minutes without a new byte, and after
+// ten minutes in all.
+const STALL_TIMEOUT_MS = 120_000;
+const CALENDAR_TIMEOUT_MS = 600_000;
+const SUBSCRIPTIONS_AT_ONCE = 4;
 
 /** RFC 5545 §3.1: folding may split a multi-byte UTF-8 sequence; undo it before decoding. */
 function decodeIcs(bytes: Uint8Array): string {
@@ -47,11 +52,32 @@ function decodeIcs(bytes: Uint8Array): string {
 }
 
 async function fetchIcs(url: string): Promise<string> {
-	const res = await fetch(subscriptionAddress(url));
-	if (!res.ok) {
-		throw new Error(`ics_fetch_${res.status}: ${url}`);
+	// Both limits cover the body too.
+	const stalled = new AbortController();
+	const stallTimer = setTimeout(
+		() => stalled.abort(new Error(`ics_fetch_stalled: ${url}`)),
+		STALL_TIMEOUT_MS,
+	);
+	try {
+		const res = await fetch(subscriptionAddress(url), {
+			signal: AbortSignal.any([
+				stalled.signal,
+				AbortSignal.timeout(CALENDAR_TIMEOUT_MS),
+			]),
+		});
+		if (!res.ok) {
+			throw new Error(`ics_fetch_${res.status}: ${url}`);
+		}
+		stallTimer.refresh();
+		const chunks: Uint8Array[] = [];
+		for await (const chunk of res.body ?? []) {
+			stallTimer.refresh();
+			chunks.push(chunk);
+		}
+		return decodeIcs(Buffer.concat(chunks));
+	} finally {
+		clearTimeout(stallTimer);
 	}
-	return decodeIcs(new Uint8Array(await res.arrayBuffer()));
 }
 
 interface SourceRead {
@@ -70,7 +96,12 @@ async function loadLocalSources(
 	try {
 		files = (await readdir(dir)).filter((name) => ICS_EXT_RE.test(name)).sort();
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code === "ENOENT")
+		// Only the default folder may be absent: a named one that is gone was
+		// moved or mistyped.
+		if (
+			(error as NodeJS.ErrnoException).code === "ENOENT" &&
+			!process.env.ICAL_IMPORT_DIR
+		)
 			return { sources, incomplete: false };
 		await emit({
 			type: "SKIP_RESULT",
@@ -104,29 +135,45 @@ async function loadLocalSources(
 }
 
 /**
- * Fetch every subscription URL. Failed URLs report a SKIP_RESULT via the
- * runtime's emit() and are left out of the returned array.
+ * Fetch every subscription URL, a few at a time, so that a slow one does not
+ * hold up the rest. Failed URLs report a SKIP_RESULT via the runtime's emit()
+ * and are left out of the returned array. Both keep the order of the URLs.
  */
 async function loadSubscriptionSources(
 	urls: readonly string[],
 	emit: (msg: EmittedMessage) => Promise<void>,
 ): Promise<SourceRead> {
+	const read: Array<IcsSource | undefined> = [];
+	const waiting = urls.entries();
+	const readWaiting = async (): Promise<void> => {
+		for (const [index, url] of waiting) {
+			try {
+				const text = await fetchIcs(url);
+				read[index] = { modified: null, name: new URL(url).hostname, text };
+			} catch {
+				// Reported below, in the order of the addresses.
+			}
+		}
+	};
+	await Promise.all(
+		Array.from({ length: SUBSCRIPTIONS_AT_ONCE }, readWaiting),
+	);
 	const sources: IcsSource[] = [];
 	let incomplete = false;
-	for (const url of urls) {
-		try {
-			const text = await fetchIcs(url);
-			sources.push({ modified: null, name: new URL(url).hostname, text });
-		} catch {
-			incomplete = true;
-			await emit({
-				type: "SKIP_RESULT",
-				stream: "events",
-				reason: "ics_fetch_failed",
-				message:
-					"Could not read a calendar subscription. Check its address and sync again.",
-			});
+	for (const index of urls.keys()) {
+		const source = read[index];
+		if (source) {
+			sources.push(source);
+			continue;
 		}
+		incomplete = true;
+		await emit({
+			type: "SKIP_RESULT",
+			stream: "events",
+			reason: "ics_fetch_failed",
+			message:
+				"Could not read a calendar subscription. Check its address and sync again.",
+		});
 	}
 	return { sources, incomplete };
 }

@@ -647,31 +647,34 @@ test("photos stream keeps readable siblings when one file cannot be statted, and
 		await mkdir(locked);
 		await writeFile(join(locked, "IMG_locked.jpg"), TINY_JPEG_A);
 		await writeFile(join(dir, "IMG_readable.jpg"), TINY_JPEG_A);
-		await chmod(locked, 0o400);
-		await assert.rejects(stat(join(locked, "IMG_locked.jpg")), {
-			code: "EACCES",
-		});
-		const { messages, photos } = await runApplePhotos(dir);
-		assert.equal(photos.length, 1);
-		assert.equal(photos[0]?.filename, "IMG_readable.jpg");
-		// No upload credential here, so a separate upload gap is also reported.
-		const gaps = messages.filter(
-			(message) =>
-				message.type === "SKIP_RESULT" &&
-				message.reason === "photo_file_read_incomplete",
-		);
-		assert.equal(gaps.length, 1);
-		assert.ok(gaps[0]?.type === "SKIP_RESULT");
-		assert.deepEqual(gaps[0].recovery_hint, {
-			action: "retry_by_runtime",
-			retryable: true,
-		});
-		assert.ok(
-			!messages.some(
-				(message) => message.type === "STATE" && message.stream === "photos",
-			),
-		);
-		assertPhotoCoverage(messages, "1 photo couldn't be read");
+		// With no permission at all, the directory cannot even be opened.
+		for (const mode of [0o400, 0]) {
+			await chmod(locked, mode);
+			await assert.rejects(stat(join(locked, "IMG_locked.jpg")), {
+				code: "EACCES",
+			});
+			const { messages, photos } = await runApplePhotos(dir);
+			assert.equal(photos.length, 1);
+			assert.equal(photos[0]?.filename, "IMG_readable.jpg");
+			// No upload credential here, so a separate upload gap is also reported.
+			const gaps = messages.filter(
+				(message) =>
+					message.type === "SKIP_RESULT" &&
+					message.reason === "photo_file_read_incomplete",
+			);
+			assert.equal(gaps.length, 1);
+			assert.ok(gaps[0]?.type === "SKIP_RESULT");
+			assert.deepEqual(gaps[0].recovery_hint, {
+				action: "retry_by_runtime",
+				retryable: true,
+			});
+			assert.ok(
+				!messages.some(
+					(message) => message.type === "STATE" && message.stream === "photos",
+				),
+			);
+			assertPhotoCoverage(messages, "1 photo couldn't be read");
+		}
 	} finally {
 		await chmod(locked, 0o700).catch(() => undefined);
 		await rm(dir, { force: true, recursive: true });

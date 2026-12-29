@@ -651,6 +651,16 @@
 			"dir": "perplexity",
 			"gaps": [
 				{
+					"detail": "no pilot-real-shape fixture — emitted-record shape is not locked against schema drift",
+					"name": "pilot fixture",
+					"verdict": "UNKNOWN"
+				},
+				{
+					"detail": "no evidence/claim.json — nothing shows this connector ran against a real account. Reviewers usually cannot run it themselves.",
+					"name": "evidence",
+					"verdict": "UNKNOWN"
+				},
+				{
 					"detail": "conversations listed in KNOWN_UNEXERCISED_COVERAGE: no test runs this connector through the shared coverage oracle",
 					"name": "coverage",
 					"verdict": "UNKNOWN"
@@ -659,7 +669,7 @@
 			"id": "perplexity",
 			"isKnownScaffold": false,
 			"staticPassed": false,
-			"tier": "development"
+			"tier": "preview"
 		},
 		{
 			"dir": "pocket",

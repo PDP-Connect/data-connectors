@@ -25,12 +25,11 @@
  * missing (404), never prove their end, cannot be parsed, or are still
  * generating gets a DETAIL_GAP for that chat alone and is retried next run
  * (pending gaps on every page the runtime serves, also in a recovery-only
- * run); the stream is not failed for it. Its chat record is withheld for the
- * run too (chats coverage reads partial): `chats` is mutable state, and a
- * record whose turn values are unknown would overwrite the stored ones. A
- * turn that can never be stored as it is (no selected candidate, unsafe or
- * oversized text) is left out; the rest of its chat is stored, and the chat
- * keeps its gap until the turn can be read.
+ * run); the stream is not failed for it. If the turn inventory is not known,
+ * the chat record is withheld: `chats` is mutable state and unknown turn
+ * values would overwrite the stored ones. A still-generating or unstorable
+ * turn is left out; final storable siblings are saved and the chat keeps its
+ * gap until the turn can be read.
  * Stray control characters are dropped from display text, never the record.
  * A list row whose fields cannot be stored is read from GET /chat/:id/; a
  * chat that cannot be read there either is left out of this run (chats
@@ -430,9 +429,9 @@ const SESSION_CHECK_RETRIES = 2;
 const SESSION_RETRY_DELAY_MS = 1500;
 const SIGN_IN_TIMEOUT_SECONDS = 30 * 60;
 const SIGN_IN_MESSAGE =
-	"Sign in to Character.AI in the secure browser, then continue. PDPP will verify the session before collecting.";
+	"Sign in to Character.AI in the secure browser, then continue. The sign-in is checked before anything is copied.";
 const CHALLENGE_MESSAGE =
-	"Character.AI is showing a human check. Complete it in the secure browser, then continue. PDPP will verify the session before collecting.";
+	"Character.AI is showing a human check. Complete it in the secure browser, then continue. The sign-in is checked before anything is copied.";
 
 const realDelay = (ms: number): Promise<void> =>
 	new Promise((resolve) => setTimeout(resolve, ms));
@@ -905,14 +904,13 @@ function sortTurns(turns: readonly ApiTurn[]): TurnSort {
 async function fetchChatDetail(
 	page: PageHandle,
 	chatId: string,
-): Promise<{ ok: true; chat: ApiChat } | GapOutcome> {
+): Promise<{ ok: true; chat: ApiChat } | (GapOutcome & { sameIdMalformed?: true })> {
+	let answer: unknown;
 	try {
+		answer = await neoGetJson(page, `/chat/${chatId}/`, {});
 		return {
 			ok: true,
-			chat: parseChatDetail(
-				await neoGetJson(page, `/chat/${chatId}/`, {}),
-				chatId,
-			),
+			chat: parseChatDetail(answer, chatId),
 		};
 	} catch (error) {
 		if (error instanceof NeoRequestError && error.kind === "not_found") {
@@ -924,7 +922,15 @@ async function fetchChatDetail(
 			);
 		}
 		if (error instanceof CharacterAiPayloadError) {
-			return gapOutcome("retry_exhausted", "chat_unreadable", error.message);
+			// Only a successfully received JSON object identifying this chat
+			// can be an ordinary malformed detail. Absent or different
+			// identity remains the existing unverified-detail path.
+			const chat = typeof answer === "object" && answer !== null && "chat" in answer ? answer.chat : undefined;
+			const sameId = typeof chat === "object" && chat !== null && "chat_id" in chat && chat.chat_id === chatId;
+			return {
+				...gapOutcome("retry_exhausted", "chat_unreadable", error.message),
+				...(sameId ? { sameIdMalformed: true as const } : {}),
+			};
 		}
 		throw error;
 	}
@@ -1073,7 +1079,7 @@ async function emitTurns(
 }
 
 /**
- * The chat's messages are not stored this run. Every key in gap_keys gets a
+ * The chat's messages are not completely stored this run. Every key in gap_keys gets a
  * DETAIL_GAP in this run, also one already pending: the runtime folds a
  * repeat into the pending gap. Only this chat is affected; the stream is not
  * failed, so one bad chat never holds back the checkpoint.
@@ -1219,14 +1225,16 @@ async function processChat(
 	}
 	deps.tally.turnsRead += turns.length;
 	const sorted = sortTurns(scopedTurns(scope, turns));
+	// Final, storable siblings are independent of the unfinished turn.
+	// The generating turn itself is never emitted, so an older final body
+	// under that key cannot be replaced by its provisional text.
+	await emitTurns(ctx, sorted.storable);
 	if (sorted.generating) {
 		await recordGap(ctx, chat.chat_id, sorted.generating, deps);
 		return { status: "emitted", recordInScope, recordEmitted };
 	}
-	// The storable turns are stored either way. A turn that can never be
-	// stored as it is keeps the chat as a gap (it is not covered), but no
-	// longer holds back the rest of the chat.
-	await emitTurns(ctx, sorted.storable);
+	// An unrepresentable turn also keeps the chat as a gap, without
+	// withholding the final siblings already emitted above.
 	const [unstorable] = sorted.unstorable;
 	if (unstorable) {
 		await recordGap(
@@ -1256,13 +1264,14 @@ async function processChat(
  * list row whose fields cannot be stored): its parent record is emitted
  * before any child. When the detail cannot be read either, nothing is
  * emitted for the chat: no child may be accounted under a parent this run
- * did not emit, so a pending gap stays pending as it was and the chat is
- * left out of coverage.
+ * did not emit. An exact identified malformed list/detail answer is a
+ * messages gap; other unverified detail answers stay outside coverage.
  */
 async function processChatByDetail(
 	ctx: BrowserCollectContext,
 	chatId: string,
 	deps: RunDeps,
+	listedMalformed = false,
 ): Promise<ChatOutcome> {
 	const detail = await fetchChatDetail(ctx.page, chatId);
 	if (!detail.ok && detail.errorClass === "chat_not_found") {
@@ -1275,7 +1284,24 @@ async function processChatByDetail(
 		return { status: "absent", recordInScope: false, recordEmitted: false };
 	}
 	if (!detail.ok) {
-		deps.unread.push(chatId);
+		if (
+			deps.scope.wantMessages &&
+			detail.sameIdMalformed &&
+			(listedMalformed || deps.pending.has(chatId) || deps.scope.chatIds?.includes(chatId)) &&
+			!messagesBounded(deps.scope) &&
+			deps.scope.chatsRange === null
+		) {
+			// This is an identified, listed, named or previously pending chat in
+			// an ordinary unbounded read. Unknown time/selection membership
+			// must keep the old behavior. Keep its messages incomplete; do not
+			// emit the malformed parent or read any child from this answer.
+			await recordGap(ctx, chatId, gapOutcome(
+				"temporary_unavailable", "chat_unreadable",
+				"The chat's detail could not be read.",
+			), deps);
+		} else {
+			deps.unread.push(chatId);
+		}
 		connectorDiagnostic("character_ai", "chat_detail_unread", {
 			class: detail.errorClass,
 		});
@@ -1692,10 +1718,19 @@ async function keepStoredChats(
 	if (!ctx.replacesLists) return;
 	// An earlier run of this pass sent its part to a list that it did not replace.
 	const resumed = pass.before !== null;
+	// Chosen chats, messages or dates are not the whole list either.
+	const { scope } = deps;
 	const short = {
-		chats: resumed || pass.covered < pass.considered,
+		chats:
+			resumed ||
+			pass.covered < pass.considered ||
+			scope.chatIds !== null ||
+			scope.chatsRange !== null,
 		messages:
-			resumed || deps.tally.gapKeys.length > 0 || deps.unread.length > 0,
+			resumed ||
+			deps.tally.gapKeys.length > 0 ||
+			deps.unread.length > 0 ||
+			messagesNarrowed(scope),
 	};
 	for (const stream of ["chats", "messages"] as const) {
 		if (!(short[stream] && ctx.requested.has(stream))) continue;
@@ -1704,7 +1739,7 @@ async function keepStoredChats(
 			stream,
 			reason: "character_ai_chats_deferred",
 			message:
-				"Some Character.AI chats could not be read completely. What was copied of them before stays, and a later sync tries them again.",
+				"Not every Character.AI chat was read: some could not be read, or only chosen ones were asked for. What was copied of the others before stays.",
 			recovery_hint: RETRY_BY_RUNTIME,
 		});
 	}
@@ -1913,7 +1948,7 @@ export async function collectCharacterAi(
 				connectorDiagnostic("character_ai", "chat_row_unreadable", {
 					detail: row.detail,
 				});
-				return processChatByDetail(ctx, row.chatId, deps);
+				return processChatByDetail(ctx, row.chatId, deps, true);
 			},
 		})),
 		deps,

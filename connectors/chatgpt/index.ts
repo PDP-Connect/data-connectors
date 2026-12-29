@@ -213,6 +213,11 @@ export const normalizeChatGptTerminalError: NormalizeTerminalError = plainStops(
 			sentence: "ChatGPT did not accept the saved sign-in, so sign in again.",
 		},
 		{
+			hint: "retry_by_runtime",
+			match: /chatgpt_unreachable/u,
+			sentence: "ChatGPT could not be reached, and it will be tried again.",
+		},
+		{
 			hint: "refresh_credentials",
 			match: CHATGPT_AUTH_FAILURE_RE,
 			retryable: false,
@@ -8051,27 +8056,21 @@ async function recoverPendingMessageDetailGapsBeforeForwardRun(
  */
 function persistChatGptPacingStateOnly(
 	deps: StreamDeps,
-	priorMessagesCursor: string | null,
-	backfill: ConversationBackfill | null,
-	// The updated 404 obligations, or null when the run changed none.
-	notFoundTable: NotFoundTable | null,
+	cursor: object,
+	// True when the run changed the 404 obligations, so the cursor must be saved.
+	obligationsChanged: boolean,
 ): void {
 	const pacingFields = buildChatGptPacingStateFields(
 		deps.providerBudget,
 		statePacingClock(deps),
 	);
-	if (Object.keys(pacingFields).length === 0 && notFoundTable === null) {
+	if (Object.keys(pacingFields).length === 0 && !obligationsChanged) {
 		return;
 	}
 	deps.emit({
 		type: "STATE",
 		stream: "messages",
-		cursor: {
-			last_update_time: priorMessagesCursor,
-			...(backfill === null ? {} : { backfill }),
-			...notFoundCursorFields(notFoundTable),
-			...pacingFields,
-		},
+		cursor: { ...cursor, ...pacingFields },
 	});
 }
 
@@ -8553,11 +8552,18 @@ async function walkConversationsAndMessages(
 				notFoundTable = settlement.table;
 			}
 		}
+		// A run without `messages` knows nothing new about them: `savedBackfill`
+		// and `notFoundTable` above do not come from their cursor, so keep it.
 		persistChatGptPacingStateOnly(
 			deps,
-			priorMessagesCursor,
-			savedBackfill,
-			notFoundTable,
+			wantsMessages
+				? {
+						last_update_time: priorMessagesCursor,
+						...(savedBackfill === null ? {} : { backfill: savedBackfill }),
+						...notFoundCursorFields(notFoundTable),
+					}
+				: (messagesCursor ?? { last_update_time: null }),
+			notFoundTable !== null,
 		);
 		if (wantsMessages && deps.recoveryOnly !== true && timeIsUp(deps)) {
 			await emitChatsDeferred(deps, "messages", read);

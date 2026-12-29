@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { ExportFileError } from "../../packages/polyfill-connectors/src/json-list.ts";
 import { buildWatchHistoryRecord as sharedBuildWatchHistoryRecord } from "../../packages/polyfill-connectors/src/youtube-watch-history.ts";
 import type {
 	LocationPoint,
@@ -35,20 +36,6 @@ export function hashId(s: string): string {
 		.update(s)
 		.digest("hex")
 		.slice(0, RECORD_ID_HASH_LENGTH);
-}
-
-/** An export file that is there but gave no data: cut off, or not readable. */
-export class ExportFileError extends Error {
-	readonly damaged: boolean;
-
-	constructor(damaged: boolean) {
-		super(
-			damaged
-				? "This file is damaged or incomplete. Download the export again."
-				: "This file is in the export but could not be read, so nothing from it was imported.",
-		);
-		this.damaged = damaged;
-	}
 }
 
 /** The file's JSON, or null when there is no such file. Throws ExportFileError for a file that is there but can't be read. */

@@ -5,6 +5,7 @@
 // I/O so they can be unit-tested in isolation. The network-capture loop,
 // browser lifecycle, and orchestration live in index.ts.
 
+import { orderItemId } from "./removed-items.ts";
 import type {
 	DoorDashItemExtra,
 	DoorDashMonetaryFields,
@@ -134,6 +135,17 @@ function orderStatus(node: DoorDashOrderNode): string | null {
 	return node.fulfilledAt ? "fulfilled" : null;
 }
 
+export type OrderPhase = "open" | "delivered" | "cancelled";
+
+/** `fulfilledAt` and `cancelledAt` are what the orders page asks for;
+ *  `deliveryStatus` is an older shape. Anything unknown counts as open. */
+export function orderPhase(node: DoorDashOrderNode): OrderPhase {
+	const status = node.deliveryStatus?.toLowerCase() ?? "";
+	if (node.cancelledAt || /cancel/.test(status)) return "cancelled";
+	if (node.fulfilledAt || status === "delivered") return "delivered";
+	return "open";
+}
+
 function paymentMethod(card: DoorDashOrderNode["paymentCard"]): string | null {
 	return card?.type && card.last4
 		? `${card.type} ending in ${card.last4}`
@@ -214,7 +226,7 @@ export function orderItemRecords(
 				? Math.max(0, Math.round(quantityRaw))
 				: 1;
 		out.push({
-			id: `${parentOrderId}-item-${index}`,
+			id: orderItemId(parentOrderId, index),
 			order_id: parentOrderId,
 			name,
 			quantity,

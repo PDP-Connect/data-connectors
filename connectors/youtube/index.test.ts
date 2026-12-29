@@ -513,6 +513,7 @@ test("history streams beyond one batch and checkpoints its accounted prefix", as
 			.map((message) => message.cursor),
 		[
 			{
+				complete_video_ids: history.map(record => String(record.id)).sort().join(""),
 				version: 2,
 				scope: "watch_history",
 				phase: "head_reconciliation",
@@ -3628,7 +3629,7 @@ test("after a complete run, history reads rows below the newest 150 and complete
 	assert.deepEqual(failures, []);
 	assert.equal(records.length, 200);
 	// The cursor keeps Desktop's shape, including head_anchor_ids.
-	assert.deepEqual(states, [completeHistoryCursor(200)]);
+	assert.deepEqual(states, [{...completeHistoryCursor(200), complete_video_ids: records.map(record=>String(record.id)).sort().join("")}]);
 });
 
 test("after a complete run, history scrolls past three rounds to the end before completing", async () => {
@@ -3637,7 +3638,7 @@ test("after a complete run, history scrolls past three rounds to the end before 
 		{ watch_history: completeHistoryCursor(3) });
 	assert.deepEqual(failures, []);
 	assert.deepEqual(records.map((record) => record.video_id), videos.map((video) => video.video_id));
-	assert.deepEqual(states, [completeHistoryCursor(300)]);
+	assert.deepEqual(states, [{...completeHistoryCursor(300), complete_video_ids: records.map(record=>String(record.id)).sort().join("")}]);
 });
 
 test("after a complete run, a history scroll that stalls keeps its rows and is not complete", async () => {
@@ -3648,6 +3649,7 @@ test("after a complete run, a history scroll that stalls keeps its rows and is n
 	assert.equal(records.length, 250);
 	assert.equal(failures.length, 1);
 	const resume = {
+		complete_video_ids: records.map(record=>String(record.id)).sort().join(""),
 		version: 2,
 		scope: "watch_history",
 		phase: "backfill",
@@ -3663,7 +3665,7 @@ test("after a complete run, a history scroll that stalls keeps its rows and is n
 	const next = await runHistory(growingHistoryPage(historyVideos(400), { loaded: 50, perScroll: 50 }), { watch_history: resume });
 	assert.deepEqual(next.failures, []);
 	assert.equal(next.records.length, 400);
-	assert.deepEqual(next.states, [completeHistoryCursor(400)]);
+	assert.deepEqual(next.states, [{...completeHistoryCursor(400), complete_video_ids: next.records.map(record=>String(record.id)).sort().join("")}]);
 });
 
 test("after a complete run, history that runs out of time keeps its rows and is not complete", async () => {
@@ -3685,6 +3687,7 @@ test("after a complete run, history that runs out of time keeps its rows and is 
 		assert.equal(records.length, 200);
 		assert.equal(failures.length, 0);
 		assert.deepEqual(states, [{
+			complete_video_ids: records.map(record=>String(record.id)).sort().join(""),
 			version: 2,
 			scope: "watch_history",
 			phase: "backfill",
@@ -3764,6 +3767,7 @@ test("resuming after a deleted history anchor keeps new rows above and between e
 	assert.deepEqual(finished.records.map((record) => record.video_id), updated.map((video) => video.video_id));
 	assert.deepEqual(finished.states, [{
 		...completeHistoryCursor(updated.length),
+		complete_video_ids: [...new Set([...first.records,...finished.records].map(record=>String(record.id)))].sort().join(""),
 		backfill_anchor_id: VIDEO_HISTORY_KEY("video349"),
 		head_anchor_ids: ["new-above", "video0", "video1"].map(VIDEO_HISTORY_KEY),
 	}]);

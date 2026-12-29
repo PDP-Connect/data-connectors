@@ -3648,3 +3648,84 @@ test("resume: an unaccepted message does not hydrate or advance its thread", asy
 		));
 	});
 });
+
+/** A library of `total` threads, and the slugs whose answers were asked for. */
+function countedLibrary(total: number) {
+	const read: string[] = [];
+	const serve: typeof fetch = async (input, init) => {
+		const url = new URL(String(input), HOME);
+		if (url.pathname === "/api/auth/session")
+			return Response.json({ user: { id: "synthetic-owner" } });
+		if (url.pathname === "/rest/thread/list_ask_threads") {
+			const { offset } = JSON.parse(String(init?.body)) as { offset: number };
+			return Response.json(
+				Array.from({ length: total }, (_, i) =>
+					threadItem(i + 1, i < total - 1),
+				).slice(offset, offset + PAGE_SIZE),
+			);
+		}
+		const slug = url.pathname.split("/").pop() ?? "";
+		read.push(slug);
+		return new Response(threadDetail(Number(slug.slice(-12))), {
+			status: 200,
+			headers: { "content-type": "application/json" },
+		});
+	};
+	return { read, serve };
+}
+
+test("a long library is not read again after the run that reached its end", async () => {
+	const { read, serve } = countedLibrary(45);
+	await withBrowser(serve, async () => {
+		let state: Record<string, unknown> = {};
+		for (const _ of ["the first 40", "the rest", "nothing new"]) {
+			const run = harness(ALL_STREAMS, page(), state);
+			await collectPerplexity(run.ctx, { threadDelayMs: 0, listPageBudget: 2 });
+			state = { messages: stateCursor(run.messages, "messages") };
+		}
+		assert.equal(read.length, 45);
+	});
+});
+
+test("creation times from an older STATE outlive a run that does not read those threads", async () => {
+	const library = newestFirstLibrary(120);
+	await withBrowser(library.serve, async () => {
+		const remembered = (created: string) => ({
+			complete: true,
+			create_time: created,
+			entry_count: 1,
+			update_time: created,
+		});
+		// Thread 5 is past where the walk stops, thread 50 is listed but older
+		// than the range: this run reads neither.
+		const first = harness(
+			["messages"],
+			page(),
+			{
+				messages: {
+					v: 1,
+					synced: {
+						[threadId(5)]: remembered(stamp(5)),
+						[threadId(50)]: remembered(stamp(50)),
+					},
+				},
+			},
+			{ since: stamp(90) },
+		);
+		await collectPerplexity(first.ctx, { threadDelayMs: 0 });
+		const second = harness(
+			ALL_STREAMS,
+			page(),
+			{ messages: stateCursor(first.messages, "messages") },
+			{},
+			{ ranges: { messages: { since: stamp(90) }, conversations: {} } },
+		);
+		await collectPerplexity(second.ctx, { threadDelayMs: 0 });
+		const createdAt = (n: number) =>
+			second.records.find(
+				(r) => r.stream === "conversations" && r.data.id === threadId(n),
+			)?.data.create_time;
+		assert.equal(createdAt(5), stamp(5));
+		assert.equal(createdAt(50), stamp(50));
+	});
+});

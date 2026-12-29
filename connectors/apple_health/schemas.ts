@@ -114,7 +114,7 @@ const exportedAtSchema = isoDateTimeSchema.nullable();
  * Every health-area stream (activity, sleep, other and the rest; see
  * areas.ts): one record per HKRecord element with a parseable startDate, on
  * the stream of its type's area. One shape for all of them; the streams
- * differ in which records they carry. No cursor: every import re-sends every
+ * differ in which records they carry. No record cursor: every import re-sends every
  * record (see index.ts).
  */
 export const healthRecordSchema = z.object({
@@ -154,7 +154,7 @@ export const healthRecordSchema = z.object({
 
 /**
  * workouts stream: one record per HKWorkout element with a parseable startDate.
- * No cursor: every import re-sends every workout (see index.ts).
+ * No record cursor: every import re-sends every workout (see index.ts).
  */
 // A WorkoutEvent child: HK event-type token (Pause/Resume/Segment/...), ISO
 // date, and optional duration. Structural, not free text.
@@ -217,6 +217,7 @@ export const workoutsSchema = z.object({
  */
 const coverageReasonSchema = z.enum([
 	"covered_in_full",
+	"older_export",
 	"nothing_in_range",
 	"awaiting_upload",
 	"source_unreadable",

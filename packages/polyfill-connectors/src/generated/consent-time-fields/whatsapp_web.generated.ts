@@ -16,6 +16,7 @@ export const CONSENT_TIME_FIELDS: Readonly<
 	Record<string, Readonly<Record<string, ConsentTimeField | null>>>
 > = {
 	whatsapp_web: {
+		attachments: { field: "sent_at", format: "date-time" },
 		chats: { field: "last_activity_at", format: "date-time" },
 		contacts: null,
 		groups: null,

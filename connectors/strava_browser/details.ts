@@ -60,7 +60,7 @@ export function parseHeartRateStream(body: string): {
 	if (values.length === 0) return { average: null, maximum: null };
 	return {
 		average: values.reduce((sum, value) => sum + value, 0) / values.length,
-		maximum: Math.max(...values),
+		maximum: values.reduce((maximum, value) => Math.max(maximum, value), 0),
 	};
 }
 

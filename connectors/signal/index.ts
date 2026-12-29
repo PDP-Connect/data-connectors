@@ -145,6 +145,7 @@ import {
 	type ReferenceBlobRef,
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
+import { UnchangedUploads } from "../../packages/polyfill-connectors/src/unchanged-uploads.ts";
 import {
 	buildConversationRecord,
 	buildMessageRecord,
@@ -1123,25 +1124,46 @@ async function uploadExportedAttachment(
  * The ids of the attachments that were stored with their file. A record
  * without its file must never replace one of these: once the message has
  * expired in Signal, no sync can bring the file back.
+ *
+ * Beside the ids stands what each record said, see `UnchangedUploads`.
  */
 class StoredWithFile {
 	readonly #ids: Set<unknown>;
+	readonly #uploads: UnchangedUploads;
 
 	constructor(ctx: CollectContext) {
-		const saved = savedObject(ctx.state.attachments).with_file;
-		this.#ids = new Set(Array.isArray(saved) ? saved : []);
+		const saved = savedObject(ctx.state.attachments);
+		this.#ids = new Set(Array.isArray(saved.with_file) ? saved.with_file : []);
+		this.#uploads = new UnchangedUploads(
+			saved.fingerprints,
+			ctx.collectionMode,
+		);
 	}
 
 	has(id: string): boolean {
 		return this.#ids.has(id.slice(0, FINGERPRINT_LENGTH));
 	}
 
-	add(id: string): void {
-		this.#ids.add(id.slice(0, FINGERPRINT_LENGTH));
+	/** Whether this file is stored and its record says the same as then. */
+	isUnchanged(id: string, said: RecordData): boolean {
+		return this.has(id) && this.#uploads.isUnchanged(id, said);
 	}
 
-	cursor(): unknown[] {
-		return [...this.#ids];
+	add(record: RecordData, said: RecordData): void {
+		const id = String(record.id);
+		this.#ids.add(id.slice(0, FINGERPRINT_LENGTH));
+		// A record that fails its check was reported, not stored.
+		if (validateRecord("attachments", record).ok) {
+			this.#uploads.remember(id, said);
+		}
+	}
+
+	/** Older versions read `with_file` as this list, so it keeps its shape. */
+	cursor(): { fingerprints: Record<string, string>; with_file: unknown[] } {
+		return {
+			fingerprints: this.#uploads.toState(),
+			with_file: [...this.#ids],
+		};
 	}
 }
 
@@ -1173,10 +1195,23 @@ async function emitAttachmentRows({
 		emit,
 		stream: "attachments",
 	});
-	let emitted = 0;
+	let checked = 0;
 	let refused = 0;
 	let unread = 0;
 	for (const file of files) {
+		// Before the work, so that files with nothing new count too.
+		if (checked > 0 && checked % ATTACHMENT_PROGRESS_INTERVAL === 0) {
+			connectorDiagnostic("signal", "stage_progress", {
+				phase: "emit",
+				pass: "emit",
+				stream: "attachments",
+				item: checked,
+			});
+			await progress(`Checked ${checked} of ${files.length} attachments`, {
+				stream: "attachments",
+			});
+		}
+		checked += 1;
 		const local = readExportedAttachment(file.path, maxBytes, exportRoot);
 		const digest = local.contentSha256 ?? (await fileDigest(file.path));
 		if (digest === null) unread += 1;
@@ -1184,6 +1219,18 @@ async function emitAttachmentRows({
 		if (id === null) continue;
 		const link = links.find(file);
 		const contentType = link.contentType || "application/octet-stream";
+		// The content is named here because a kept folder's id is only the path.
+		const said = {
+			message_id: link.messageId,
+			filename: basename(file.path),
+			content_type: contentType,
+			size_bytes: local.sizeBytes ?? file.size,
+			content_sha256: digest,
+		};
+		if (digest !== null && withFile.isUnchanged(id, said)) {
+			stored.add(file, digest, "hydrated");
+			continue;
+		}
 		const result = await uploadExportedAttachment(
 			local,
 			contentType,
@@ -1207,21 +1254,8 @@ async function emitAttachmentRows({
 			blob_ref: result.blobRef,
 		};
 		await emitRecord("attachments", record);
-		emitted += 1;
 		if (result.blobRef && (isRecordSelected?.("attachments", record) ?? true)) {
-			withFile.add(id);
-		}
-
-		if (emitted % ATTACHMENT_PROGRESS_INTERVAL === 0) {
-			connectorDiagnostic("signal", "stage_progress", {
-				phase: "emit",
-				pass: "emit",
-				stream: "attachments",
-				item: emitted,
-			});
-			await progress(`Imported ${emitted} attachments`, {
-				stream: "attachments",
-			});
+			withFile.add(record, said);
 		}
 	}
 	return { refused, unread };
@@ -1392,7 +1426,7 @@ async function collectAttachmentsInto(
 		stream: "attachments",
 		cursor: {
 			synced_at: new Date().toISOString(),
-			with_file: withFile.cursor(),
+			...withFile.cursor(),
 		},
 	});
 }

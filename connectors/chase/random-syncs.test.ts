@@ -1,6 +1,7 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+import type { EmittedMessage } from "@pdpp/connector-protocol";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -15,6 +16,7 @@ import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fi
 import { openStatementHydrationCursor } from "../../packages/polyfill-connectors/src/statement-hydration-carry-forward.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
+import { ServerMessages } from "../_conformance/host-model/server-messages.ts";
 import {
 	buildServedAccountGapLookup,
 	buildServedStatementGapLookup,
@@ -22,6 +24,9 @@ import {
 	emitStatementDetailCoverage,
 	emitStatementIndexOnly,
 	emitTransactionsStateIfAny,
+	emitTransactionsDetailCoverage,
+	processNoActivity,
+	forgetUnlistedAccounts,
 	processParsedAccountQfx,
 	readPriorAccountFingerprints,
 	readPriorCurrentActivityFingerprints,
@@ -315,3 +320,164 @@ for(const host of HOSTS) {
 	test(`Chase: pending/posted, equal rows and refusal on ${host.name}`,()=>activityJourney(host));
 	test(`Chase: index-only statement pointer and served gap on ${host.name}`,()=>statementJourney(host));
 }
+
+test("a file that starts after the saved place holds that place until a second file agrees", async () => {
+	const account = accounts[0]!;
+	let per: Record<string, TransactionCursor> = {
+		[account.internal_id]: { max_seen_date: day(10), no_gaps: true },
+	};
+	const sent: EmittedMessage[] = [];
+	let host: { collectionMode?: "incremental" } = { collectionMode: "incremental" };
+	const read = async (rows: Row[]) => {
+		sent.length = 0;
+		const deps = depsFor(
+			{ emit: async (message: EmittedMessage) => { sent.push(message); }, emitRecord: async () => {}, progress: async () => {},
+				requested: new Map([["transactions", { name: "transactions" }]]), emittedAt: at(60) } as unknown as CollectContext,
+			{ transactions: { per_account: per } },
+			{ wantsTransactions: true, host },
+		);
+		await processParsedAccountQfx(deps, account, "date_range", payload(rows, 1));
+		await emitTransactionsDetailCoverage(deps, []);
+		per = deps.maxSeenByAccount as Record<string, TransactionCursor>;
+		return per[account.internal_id]!;
+	};
+	const short = [row("late", 50)];
+	// Every file of an account that saw no new row holds the saved day's row.
+	assert.equal((await read([row("old", 10)])).max_seen_date, day(10));
+	assert.equal((await read(short)).max_seen_date, day(10));
+	// Days are missing: the sync says so, and keeps the place it just saved.
+	const counts = () => sent.flatMap((m) =>
+		m.type === "DETAIL_COVERAGE" ? [[m.stream, m.considered, m.covered]] : []);
+	const notices = () => sent.flatMap((m) => (m.type === "SKIP_RESULT" ? [m.reason] : []));
+	assert.deepEqual(counts(), [["transactions", 1, 0]]);
+	assert.deepEqual(notices(), []);
+	const before = structuredClone(per);
+	per = { [account.internal_id]: { max_seen_date: day(10), no_gaps: true } };
+	host = {};
+	await read(short);
+	// The phone keeps a saved place only beside a notice of this kind.
+	assert.deepEqual(notices(), ["transactions_late_start_deferred"]);
+	per = before;
+	// The next file is whole: the place moves on and nothing is remembered.
+	const whole = await read([row("old", 10), row("middle", 30), ...short]);
+	assert.equal(whole.max_seen_date, day(50));
+	assert.ok(!("late_start" in whole));
+	// Chase really lists nothing that old now: the same answer twice is accepted.
+	const gone = [row("later", 58)];
+	assert.equal((await read(gone)).max_seen_date, day(50));
+	const accepted = await read(gone);
+	assert.equal(accepted.max_seen_date, day(58));
+	assert.ok(!("late_start" in accepted));
+	assert.equal(accepted.no_gaps, true);
+});
+
+/** Syncs of one account from a saved day with a known row, on the server or the desktop app. */
+function lateSyncs(position: TransactionCursor) {
+	const account = accounts[0]!;
+	let per: Record<string, TransactionCursor> = { [account.internal_id]: position };
+	const sent: EmittedMessage[] = [];
+	const sync = async (read: (deps: EmitDeps) => Promise<unknown>, dayOfSync = 60) => {
+		sent.length = 0;
+		const deps = depsFor(
+			{ emit: async (message: EmittedMessage) => { sent.push(message); }, emitRecord: async () => {}, progress: async () => {},
+				requested: new Map([["transactions", { name: "transactions" }]]), emittedAt: at(dayOfSync) } as unknown as CollectContext,
+			{ transactions: { per_account: per } },
+			{ wantsTransactions: true, host: { collectionMode: "incremental" } },
+		);
+		await read(deps);
+		await emitTransactionsDetailCoverage(deps, []);
+		per = deps.maxSeenByAccount as Record<string, TransactionCursor>;
+		return {
+			position: per[account.internal_id]!,
+			told: sent.some((m) => m.type === "DETAIL_COVERAGE" && m.stream === "transactions" && m.covered === 0),
+		};
+	};
+	const file = (rows: Row[], activity: "all" | "date_range" = "date_range", dayOfSync?: number) =>
+		sync((deps) => processParsedAccountQfx(deps, account, activity, payload(rows, 1)), dayOfSync);
+	const noActivity = () => sync((deps) => processNoActivity(deps, account, "date_range"));
+	return { file, noActivity };
+}
+
+test("a file of all transactions that starts late holds the saved place too", async () => {
+	const { file } = lateSyncs({ max_seen_date: day(10), no_gaps: false });
+	const held = await file([row("late", 50)], "all");
+	assert.equal(held.position.max_seen_date, day(10));
+	assert.ok(held.told);
+	const whole = await file([row("old", 10), row("middle", 30), row("late", 50)], "all");
+	assert.equal(whole.position.max_seen_date, day(50));
+});
+
+test("a bank window that moves forward is accepted on the second late file", async () => {
+	const { file } = lateSyncs({ max_seen_date: day(10), no_gaps: true });
+	assert.equal((await file([row("b", 30), row("z", 50)])).position.max_seen_date, day(10));
+	// A file that starts earlier than the first one is another answer: held.
+	assert.equal((await file([row("a", 25), row("z", 50)])).position.max_seen_date, day(10));
+	const moved = await file([row("b", 32), row("z", 50)]);
+	assert.equal(moved.position.max_seen_date, day(50));
+	assert.ok(!moved.told);
+	assert.ok(!("late_start" in moved.position));
+});
+
+for (const empty of ["file", "no activity page"] as const)
+	test(`an empty ${empty} where the saved day has a row is held once, then accepted`, async () => {
+		const { file, noActivity } = lateSyncs({ max_seen_date: day(10), no_gaps: true });
+		const read = () => (empty === "file" ? file([]) : noActivity());
+		const first = await read();
+		assert.equal(first.position.max_seen_date, day(10));
+		assert.ok(first.told, "missing days are said");
+		for (const later of [await read(), await read()]) {
+			assert.ok(!later.told, "no notice at each sync");
+			assert.equal(later.position.max_seen_date, day(10));
+		}
+		// Rows that come back are read and the memory of the empty file goes.
+		const back = await file([row("old", 10), row("new", 55)]);
+		assert.ok(!("late_start" in back.position));
+	});
+
+test("a quiet account is asked for its saved day and gets no notice", async () => {
+	const account = accounts[0]!;
+	const position = { max_seen_date: day(10), no_gaps: true };
+	const { file } = lateSyncs(position);
+	for (const later of [100, 200, 300]) {
+		const asked = chooseActivity(new Map(), { per_account: { [account.internal_id]: position } }, "transactions", account.internal_id, at(later));
+		assert.ok(asked.dateRange!.from! < position.max_seen_date, "the range holds the saved day");
+		const read = await file([row("old", 10)], "date_range", later);
+		assert.ok(!read.told);
+		assert.ok(!("late_start" in read.position));
+	}
+});
+
+test("an unreadable account tile and a late file in one run are one report the server accepts", async () => {
+	const [listed, hidden] = accounts as [ChaseAccount, ChaseAccount];
+	const positions = { transactions: { per_account: {
+		[listed.internal_id]: { max_seen_date: day(10), no_gaps: true },
+		[hidden.internal_id]: { max_seen_date: day(10), no_gaps: true },
+	} } };
+	const host = HOSTS.find((candidate) => candidate.name === "server")!;
+	let kept: string[] = [];
+	// What Chase sends. The model's run keeps only the first report of a stream.
+	const sent: EmittedMessage[] = [];
+	const run = await runOnce({
+		host, manifest, streams: ["accounts", "transactions"], validateRecord,
+		timeRangeFieldFor: consentTimeFieldResolver("chase"),
+		collect: async (ctx) => {
+			const emit = async (message: EmittedMessage) => { sent.push(message); await ctx.emit(message); };
+			const deps = depsFor({ ...ctx, emit }, ctx.state, { wantsAccounts: true, wantsTransactions: true, host: ctx });
+			await forgetUnlistedAccounts(deps, Object.assign([listed], { unreadable: 1 }));
+			await runTransactionsAndBalances(deps, {} as Parameters<typeof runTransactionsAndBalances>[1], [listed], async (inner, _page, account) => {
+				await processParsedAccountQfx(inner, account, "date_range", payload([row("late", 50)], 1));
+				return { kind: "hydrated", accountId: account.internal_id };
+			});
+			kept = Object.keys(deps.maxSeenByAccount);
+		},
+	}, { positions, gaps: new Map() });
+	assert.equal(run.error, undefined);
+	// The server's own rules for each line: a second report ends the run there.
+	const server = new ServerMessages(manifest.streams, ["accounts", "transactions"], new Set());
+	for (const message of sent) server.check(message);
+	assert.deepEqual(kept, [listed.internal_id, hidden.internal_id]);
+	assert.deepEqual(
+		sent.flatMap((m) => (m.type === "DETAIL_COVERAGE" && m.state_stream === "transactions" ? [[m.considered, m.covered]] : [])),
+		[[2, 0]],
+	);
+});

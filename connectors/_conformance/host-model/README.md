@@ -38,6 +38,15 @@ Make the source longer than one sync reads. Change it between syncs: a new row, 
 
 A fault that exists today is marked, with the reason: `assertSyncs(report, [{ check, stream, why }])`. The test fails when a marked fault stops happening, so a repair removes its mark.
 
+## A stream that was left out
+
+A person may switch off any kind of data of a source. The server then does not ask for it, stores nothing sent about it, still saves its position, and takes a count of a kept stream under it. `leftOut` on a plan does the same, and `turnedOnAt` asks for everything again from that sync, so that older rows must arrive. `assertLeftOut` in `left-out.ts` tries each stream alone and all but each one:
+
+```ts
+test("each kind of data left out", () =>
+	assertLeftOut(() => planWithANewFakeSource()));
+```
+
 ## The three hosts
 
 `hosts.ts` has one `decide` function per host.

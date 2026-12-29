@@ -219,9 +219,12 @@ export async function collectGitHubBrowser(
 			? { origin: "source", cause: reason, ...counts } : reason;
 		const enumeration = { kind: "enumerated" as const, complete: false,
 			considered: failure.considered, covered: failure.covered };
+		const profileFailureText = failure.cause === "unreadable_profile_text"
+			? "Some GitHub profile fields could not be read. The saved profile was not replaced."
+			: `GitHub did not return a complete result for this stream: ${failure.cause}.`;
 		const message: EmittedMessage = stream === "profile"
 			? { type: "SKIP_RESULT", stream, reason: "github_browser_incomplete",
-				message: `GitHub did not return a complete result for this stream: ${failure.cause}.`,
+				message: profileFailureText,
 				recovery_hint: { action: "retry_by_runtime", retryable: true } }
 			: fullInventoryCoverage(stream, enumeration, failure.cause);
 		if (message.type === "SKIP_RESULT") {
@@ -233,7 +236,7 @@ export async function collectGitHubBrowser(
 			if (requestFailed || profileFailed) {
 				const text = requestFailed
 					? `GitHub requests for this stream failed: ${failure.cause}.`
-					: `GitHub did not return a complete result for this stream: ${failure.cause}.`;
+					: profileFailureText;
 				const diagnostics = { ...asRecord(message.diagnostics), reason: failure.cause,
 					...(failure.status === undefined ? {} : { source_error: `http_${failure.status}` }) };
 				const recoveryHint = { action: "retry_by_runtime", retryable: true };
@@ -364,6 +367,10 @@ export async function collectGitHubBrowser(
 				const collectionFailure = parsed.collectionFailures[0];
 				if (collectionFailure !== undefined) {
 					await incomplete("profile", { ...collectionFailure, origin: "source", considered: 1, covered: 0 });
+					return;
+				}
+				if (parsed.unreadableProfileText.length > 0) {
+					await incomplete("profile", "unreadable_profile_text", { considered: 1, covered: 0 });
 					return;
 				}
 				const emitted = await emitEntity("profile", {

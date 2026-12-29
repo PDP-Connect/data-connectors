@@ -23,6 +23,7 @@
 
 import { isMainModule } from "@pdpp/connector-protocol";
 import pRetry from "p-retry";
+import { OrderProjectionCursor } from "./order-projection.ts";
 import type { Page } from "playwright";
 import {
 	ensureHebSession,
@@ -116,6 +117,11 @@ const MAX_RECOVERY_ATTEMPTS_PER_RUN = MAX_DETAIL_ATTEMPTS_PER_RUN / 2;
 // (design doc "Collector plan" §4).
 const CHECKPOINT_OVERLAP_DAYS = 60;
 const MS_PER_DAY = 86_400_000;
+// A refund can change an order that is older than the overlap. So the older
+// list pages are read again a month after the whole list was last read, a few
+// pages in each sync.
+const RECHECK_AFTER_DAYS = 30;
+const RECHECK_PAGES_PER_RUN = 3;
 // H-E-B's order history is not an archive: the site lists only orders inside a
 // rolling retention window, and drops older ones from `/my-account/your-orders`
 // entirely. There is no archive view, year filter, or date picker to reach them
@@ -1583,6 +1589,9 @@ export interface RunFlags {
 }
 
 export interface EmitDeps extends HydrationDeps {
+	/** Set when this sync keeps the list of orders whose page is still to be
+	 *  read (see `OwedDetails`): `orders` and `nutrition` are asked for. */
+	owedDetails?: OwedDetails | undefined;
 	/** First-page authenticated source response explicitly reports no retained orders. */
 	emptyOrderHistoryProven?: boolean;
 	inventoryEvidence?: InventoryEvidence;
@@ -1617,6 +1626,7 @@ export interface EmitDeps extends HydrationDeps {
 	orderItemsCoverage: OrderItemsCoverage | undefined;
 	ordersCoverage: OrdersCoverage | undefined;
 	ordersFingerprintCursor: FingerprintCursor | undefined;
+	orderProjectionCursor?: OrderProjectionCursor | undefined;
 	progress: BrowserCollectContext["progress"];
 	sendInteraction: BrowserCollectContext["sendInteraction"];
 	wantsItems: boolean;
@@ -2087,6 +2097,9 @@ async function emitOrderAndItems(
 ): Promise<void> {
 	if (deps.wantsOrders) {
 		const orderRecord = buildOrderRecord(listOrder, orderDate, deps.emittedAt);
+		if (listOrder.source === "dom") {
+			deps.orderProjectionCursor?.mergeFallback(orderRecord);
+		}
 		const accepted = ordersSchema.safeParse(orderRecord).success;
 		const selected = deps.isRecordSelected?.("orders", orderRecord) ?? true;
 		const owed = (deps.detailGaps ?? []).filter((gap) =>
@@ -2097,6 +2110,7 @@ async function emitOrderAndItems(
 			gap.detail_locator.order_id === listOrder.orderId,
 		);
 		if (accepted && selected) {
+			deps.orderProjectionCursor?.note(orderRecord);
 			const changed = deps.ordersFingerprintCursor?.shouldEmit(orderRecord) ?? true;
 			const fingerprint = recordFingerprint(orderRecord);
 			const delivered = deps.deliveredOrderFingerprints?.get(listOrder.orderId) === fingerprint;
@@ -2363,17 +2377,152 @@ export async function processListOrder(
 		return;
 	}
 
-	const detail = deps.wantsItems
-		? await fetchDetailAndRecordCoverage(
-				page,
-				deps,
-				flags,
-				listOrder,
-				orderDate,
-			)
-		: null;
+	const owed = deps.wantsItems ? deps.owedDetails : undefined;
+	const readAlready =
+		owed !== undefined &&
+		detailAlreadyRead(owed, listOrder.orderId, orderDate);
+	const detail =
+		deps.wantsItems && !readAlready
+			? await fetchDetailAndRecordCoverage(
+					page,
+					deps,
+					flags,
+					listOrder,
+					orderDate,
+				)
+			: null;
+	if (owed && !readAlready)
+		noteDetail(owed, listOrder, orderDate, detail !== null);
 
 	await emitOrderAndItems(deps, listOrder, detail, orderDate);
+}
+
+/** An order whose page a sync had no time for while `order_items` was left
+ *  out, so `nutrition` does not know its products yet. */
+export interface OwedDetail {
+	order_id: string;
+	order_date: string;
+	/** The card's item count, which the page is checked against. */
+	item_count?: number;
+}
+
+/** How many orders the position lists. An order with no room is not dropped:
+ *  its date is saved (`detail_unlisted_from`), and the walk goes down to it
+ *  until it has been read or listed. */
+const MAX_OWED_DETAILS = 500;
+
+export interface OwedDetails {
+	/** `detail_owed`, in the order in which the pages are asked for. */
+	orders: Map<string, OwedDetail>;
+	/** `order_items` is left out: an order whose page is not read is listed. */
+	itemsLeftOut: boolean;
+	/** The checkpoint up to which earlier syncs read or listed every order.
+	 *  Absent: the saved position does not prove it. */
+	readThrough?: string | undefined;
+	/** Set when `unlistedFrom` makes this sync walk the whole list: where the
+	 *  walk would otherwise have stopped. */
+	skipBefore?: string | undefined;
+	/** `detail_unlisted_from` of the saved position: orders of this date and
+	 *  older are still to be read or listed. */
+	unlistedFrom?: string | undefined;
+	/** The date of the newest order this sync had no room to list. */
+	firstUnlisted?: string | undefined;
+	/** Orders whose page this sync asked for before the walk. */
+	readNow: Set<string>;
+}
+
+/** Whether the walk need not open this order's page. */
+function detailAlreadyRead(
+	owed: OwedDetails,
+	orderId: string,
+	orderDate: string,
+): boolean {
+	if (owed.readNow.has(orderId)) return true;
+	return (
+		owed.skipBefore !== undefined &&
+		orderDate < owed.skipBefore &&
+		!owed.orders.has(orderId) &&
+		!(owed.unlistedFrom !== undefined && orderDate <= owed.unlistedFrom)
+	);
+}
+
+function noteDetail(
+	owed: OwedDetails,
+	listOrder: ListPageOrder,
+	orderDate: string,
+	read: boolean,
+): void {
+	const { orderId, itemCount } = listOrder;
+	if (read) {
+		owed.orders.delete(orderId);
+		return;
+	}
+	const neverRead =
+		(owed.itemsLeftOut &&
+			(owed.readThrough === undefined || orderDate >= owed.readThrough)) ||
+		(owed.unlistedFrom !== undefined && orderDate <= owed.unlistedFrom);
+	if (!neverRead || owed.orders.has(orderId)) return;
+	if (owed.orders.size < MAX_OWED_DETAILS) {
+		owed.orders.set(orderId, {
+			order_id: orderId,
+			order_date: orderDate,
+			...(itemCount === null ? {} : { item_count: itemCount }),
+		});
+		return;
+	}
+	// The list is read newest first, so the first with no room is the newest.
+	owed.firstUnlisted ??= orderDate;
+}
+
+function readOwedRows(saved: unknown): [string, OwedDetail][] {
+	if (!Array.isArray(saved)) return [];
+	return saved.flatMap((row: Partial<OwedDetail> | null) =>
+		row &&
+		listPageOrderShape.shape.orderId.safeParse(row.order_id).success &&
+		typeof row.order_date === "string"
+			? [[row.order_id, row] as [string, OwedDetail]]
+			: [],
+	);
+}
+
+/** Open the pages of listed orders before the walk, so that their products
+ *  reach `nutrition` (and `order_items`, when it is asked for). They take at
+ *  most half of the pages that are left, so that the walk still has pages for
+ *  new orders. One that fails goes to the back of the list. */
+async function readOwedDetails(
+	page: Page,
+	deps: EmitDeps,
+	flags: RunFlags,
+	owed: OwedDetails,
+): Promise<void> {
+	const ceiling =
+		flags.detailAttempts +
+		Math.ceil((MAX_DETAIL_ATTEMPTS_PER_RUN - flags.detailAttempts) / 2);
+	for (const row of [...owed.orders.values()]) {
+		if (flags.detailAttempts >= ceiling || flags.sessionRepairRequired) break;
+		// No list card here: only the items are sent, never the order's record.
+		const order = {
+			orderId: row.order_id,
+			itemCount: row.item_count ?? null,
+		} as ListPageOrder;
+		const detail = await fetchDetailAndRecordCoverage(
+			page,
+			deps,
+			flags,
+			order,
+			row.order_date,
+		);
+		owed.readNow.add(row.order_id);
+		owed.orders.delete(row.order_id);
+		if (detail === null) owed.orders.set(row.order_id, row);
+		else
+			await emitOrderAndItems(
+				{ ...deps, wantsOrders: false },
+				order,
+				detail,
+				row.order_date,
+			);
+	}
 }
 
 /** Why the walk stopped and what the source proved are separate: a missing or
@@ -3007,6 +3156,7 @@ async function recoverOneOrderListPage(
 export interface OrdersStateShape {
 	checkpoint?: string;
 	fingerprints?: Record<string, string>;
+	order_projections?: ReturnType<OrderProjectionCursor["toState"]>;
 	/** Set when H-E-B showed the end of the list this position covers: the
 	 *  streams that read sent, each with its start date (null: from the first
 	 *  order on). A later sync may stop at orders it already has only if that
@@ -3015,6 +3165,111 @@ export interface OrdersStateShape {
 	/** Proven list boundary, with identified missing orders saved separately. */
 	enumerated_to_end?: Record<string, string | null>;
 	order_list_debt?: OrderListDebt[];
+	recheck?: OrderRecheck;
+	/** Orders whose page is still to be read for `nutrition`. */
+	detail_owed?: OwedDetail[];
+	/** Orders of this date and older are still to be read or listed. */
+	detail_unlisted_from?: string;
+}
+
+/** The place of the monthly read of older list pages. It is not the place of
+ *  the ordinary read and never moves that one. */
+interface OrderRecheck {
+	/** When the whole list was last read, or when this count began. */
+	since: string;
+	/** The last older page that is done, or that the ordinary read reached.
+	 *  Absent while no recheck is under way. */
+	page?: number;
+	/** The page after it could not be read in the last sync. */
+	failed?: true;
+}
+
+function readOrderRecheck(saved: unknown): OrderRecheck | null {
+	const { since, page, failed } = (saved ?? {}) as Partial<OrderRecheck>;
+	if (typeof since !== "string" || Number.isNaN(Date.parse(since))) return null;
+	return {
+		since,
+		...(Number.isSafeInteger(page) && (page ?? 0) > 0 ? { page } : {}),
+		...(failed === true ? { failed } : {}),
+	};
+}
+
+/**
+ * Read a few of the list pages that the ordinary read did not reach, and send
+ * the orders that changed. Only the list is read, no order details. Nothing
+ * here can fail the sync or remove an order. The page read last is read once
+ * more, because orders move to other pages when the list changes.
+ */
+async function recheckOlderOrders(
+	page: Page,
+	deps: EmitDeps,
+	flags: RunFlags,
+	prior: PriorOrdersEvidence,
+	saved: OrderRecheck | null,
+	{ pagesRead, lastPage }: { pagesRead: number; lastPage: number },
+): Promise<OrderRecheck> {
+	const finished = { since: deps.emittedAt };
+	if (!saved) return finished;
+	const age = Date.parse(deps.emittedAt) - Date.parse(saved.since);
+	if (saved.page === undefined && age < RECHECK_AFTER_DAYS * MS_PER_DAY) return saved;
+
+	// An answer that says less than the stored record must not replace it. The
+	// position holds some fields of that record; the others must all be there.
+	const saysAll = (order: ListPageOrder): boolean => {
+		const date = parseOrderDate(order.orderDateRaw);
+		if (date === null || order.total === null || order.itemCount === null ||
+			order.fulfillmentMethod === "unknown" || order.fulfillmentLocation === null) return false;
+		const record = buildOrderRecord(order, date, deps.emittedAt);
+		return ordersSchema.safeParse(record).success &&
+			deps.orderProjectionCursor?.saysLess(record, order.source) === false;
+	};
+	// Only the ordinary read settles what is owed, and counts.
+	const recheckDeps: EmitDeps = {
+		...deps, detailGaps: [], orderListDebt: new Map(),
+		ordersCoverage: undefined, wantsItems: false,
+	};
+	const first = Math.max(saved.page ?? 0, pagesRead + 1);
+	// What failed was the page after the saved one. When the ordinary read has
+	// reached beyond it, no other page may take over its failure.
+	let place: OrderRecheck = first > (saved.page ?? 0) + 1
+		? { since: saved.since, page: first - 1 }
+		: saved;
+	await deps.progress("Looking for changes in older H-E-B orders", { stream: "orders" });
+	for (let pageNum = first; pageNum < first + RECHECK_PAGES_PER_RUN; pageNum += 1) {
+		await politeDelay(LIST_PAGE_POLITE_DELAY_MS);
+		let list: LoadedListPage | "terminal" | null = null;
+		try {
+			list = await loadListPage(page, pageNum, async () => {}, async () => {}, prior, deps.waitForHydration);
+		} catch {
+			// The ordinary read is complete. This one goes on in a later sync.
+		}
+		if (list === "terminal") return finished;
+		if (!list?.paginationResolved || list.evidence.responseSucceeded !== true) {
+			connectorDiagnostic("heb", "older_orders_page_unread", { page: pageNum });
+			// This page was done before; only the one after it is owed.
+			if (pageNum === saved.page) continue;
+			if (!place.failed) return { ...place, failed: true };
+			// A page that fails in two syncs waits for the next month. It must not
+			// keep the pages after it from being read.
+			if (pageNum >= lastPage) return finished;
+			place = { since: saved.since, page: pageNum };
+			continue;
+		}
+		const orders = list.orders.filter(saysAll);
+		if (list.readFailure !== null || orders.length < list.orders.length) {
+			connectorDiagnostic("heb", "older_orders_kept_as_stored", {
+				page: pageNum, orders: list.orders.length - orders.length,
+				...(list.readFailure === null ? {} : { page_problem: list.readFailure }),
+			});
+		}
+		for (const order of orders) {
+			await processListOrder(page, recheckDeps, flags, order);
+		}
+		if (pageNum >= list.maxPage) return finished;
+		// Reading the last page again is no progress: a failure stays noted.
+		if (pageNum !== saved.page) place = { since: saved.since, page: pageNum };
+	}
+	return place;
 }
 
 /**
@@ -3570,13 +3825,36 @@ export const hebConnector: BrowserConnectorConfig = {
 		// whole order history. So does a sync whose saved position does not come
 		// from a proven read of all that is asked for now: it would hide the orders
 		// that read did not reach or did not send.
-		const boundary =
+		const joinedBoundary =
 			collectionMode === "full_refresh" ||
 			!(wasReadToEnd(ordersState.read_to_end, requested) ||
 				(Array.isArray(ordersState.order_list_debt) && ordersState.order_list_debt.every(validOrderListDebt) &&
 					wasReadToEnd(ordersState.enumerated_to_end, requested)))
 				? null
 				: resumeBoundary(ordersState.checkpoint);
+		// Orders whose page is still to be read for `nutrition` while items
+		// are left out. The list is kept in the `orders` position, so without
+		// `orders` there is nowhere to keep it.
+		const keepsOwedDetails = wantsOrders && wantsNutrition;
+		const unlistedFrom =
+			collectionMode === "full_refresh"
+				? undefined
+				: ordersState.detail_unlisted_from;
+		const boundary =
+			keepsOwedDetails && unlistedFrom ? null : joinedBoundary;
+		const owedDetails: OwedDetails = {
+			orders: new Map(
+				collectionMode === "full_refresh"
+					? []
+					: readOwedRows(ordersState.detail_owed),
+			),
+			itemsLeftOut: !wantsItems,
+			readThrough:
+				joinedBoundary === null ? undefined : ordersState.checkpoint,
+			skipBefore: boundary === null ? (joinedBoundary ?? undefined) : undefined,
+			unlistedFrom,
+			readNow: new Set(),
+		};
 		// This connection's own record that H-E-B has listed orders for this
 		// account before. It is what makes a later "no order history" page a
 		// contradiction to escalate rather than a result to trust. Read here,
@@ -3586,6 +3864,7 @@ export const hebConnector: BrowserConnectorConfig = {
 		const ordersFingerprintCursor = wantsOrders
 			? openOrdersFingerprintCursor(state.orders, ctx.isRecordSelected, collectionMode)
 			: undefined;
+		const orderProjectionCursor = ordersFingerprintCursor ? new OrderProjectionCursor(ordersFingerprintCursor, ordersState.order_projections) : undefined;
 		const orderItemsCoverage = collectItemEvidence
 			? newOrderItemsCoverage()
 			: undefined;
@@ -3645,11 +3924,13 @@ export const hebConnector: BrowserConnectorConfig = {
 			orderItemsCoverage,
 			ordersCoverage,
 			ordersFingerprintCursor,
+			orderProjectionCursor,
 			progress,
 			sendInteraction,
 			wantsItems: collectItemEvidence,
 			emitItems: wantsItems,
 			wantsOrders,
+			owedDetails: keepsOwedDetails ? owedDetails : undefined,
 		};
 
 		const hadOrderListDebt = orderListDebt.size > 0;
@@ -3690,6 +3971,7 @@ export const hebConnector: BrowserConnectorConfig = {
 					type: "STATE", stream: "orders",
 					cursor: { ...ordersState,
 						...(ordersFingerprintCursor ? { fingerprints: ordersFingerprintCursor.toState() } : {}),
+						...(orderProjectionCursor ? { order_projections: orderProjectionCursor.toState() } : {}),
 						order_list_debt: [...orderListDebt.values()],
 					},
 				});
@@ -3708,6 +3990,8 @@ export const hebConnector: BrowserConnectorConfig = {
 		}
 
 		await progress("H-E-B session verified; scanning order history");
+		if (keepsOwedDetails)
+			await readOwedDetails(page, deps, flags, owedDetails);
 
 		let scan: ForwardScanResult;
 		try {
@@ -3770,6 +4054,13 @@ export const hebConnector: BrowserConnectorConfig = {
 				);
 			}
 		}
+		let recheck = readOrderRecheck(ordersState.recheck);
+		if (canRecoverOrderList && scan.readFailure === null && scan.end.kind === "proven") {
+			recheck = scan.end.proof === "joined_to_proven_read"
+				? await recheckOlderOrders(page, deps, flags, priorOrders, recheck,
+					{ pagesRead: scan.pages.length, lastPage: scan.maxPage })
+				: { since: emittedAt };
+		}
 		// An order whose search has ended was reported for good. It must not keep
 		// the items and the nutrition of all other orders from completing.
 		const openOrderDebt = [...orderListDebt.values()].filter((debt) => !debt.exhausted);
@@ -3792,6 +4083,10 @@ export const hebConnector: BrowserConnectorConfig = {
 		const listComplete = scan.end.kind === "proven" && readFailure === null && !hasRelevantOrderDebt;
 		deps.emptyOrderHistoryProven = scan.sourceReportedEmpty;
 		deps.inventoryEvidence = scan.evidence;
+		// A walk that listed every order settles what had no room before.
+		const stillUnlisted = keepsOwedDetails
+			? owedDetails.firstUnlisted
+			: unlistedFrom;
 		const ordersPosition = (streams: readonly string[]) => ({
 			type: "STATE" as const,
 			stream: "orders",
@@ -3800,8 +4095,14 @@ export const hebConnector: BrowserConnectorConfig = {
 					scan.newestOrderDate, ordersState, ordersFingerprintCursor,
 					listComplete ? startDates(requested, streams) : {}, scan.truncated,
 				),
+				...(orderProjectionCursor ? { order_projections: orderProjectionCursor.toState() } : {}),
 				...(orderListDebt.size > 0 ? { order_list_debt: [...orderListDebt.values()] } : {}),
 				...(!listComplete ? { enumerated_to_end: startDates(requested, ["orders"]) } : {}),
+				...(recheck ? { recheck } : {}),
+				...(owedDetails.orders.size > 0
+					? { detail_owed: [...owedDetails.orders.values()] }
+					: {}),
+				...(stillUnlisted ? { detail_unlisted_from: stillUnlisted } : {}),
 			},
 		});
 		if (wantsOrders) {
@@ -3878,7 +4179,12 @@ export const hebConnector: BrowserConnectorConfig = {
 			const itemCountShort = itemCountTallies
 				? summarizeItemCounts(itemCountTallies).short > 0
 				: false;
-			const coverageProven = detailsComplete && !itemCountShort;
+			// An order still to be read has products `nutrition` does not know.
+			const coverageProven =
+				detailsComplete &&
+				!itemCountShort &&
+				owedDetails.orders.size === 0 &&
+				!stillUnlisted;
 			// A lookup whose page failed to load is already reported as a failed
 			// nutrition read; only other gaps leave the inventory unproven.
 			const onlyReadFailures = lookupSkips > 0 && lookupSkips === readFailures;

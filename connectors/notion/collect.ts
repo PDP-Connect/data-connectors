@@ -9,7 +9,9 @@ import { validateRecord } from "./schemas.ts";
 
 // Production supplies its fixed, governed reader; tests supply only in-memory data.
 export interface NotionIO {
-	read: (path: string, token: string, init: NotionRequestInit, progress?: (message: string, extra?: ProgressExtra) => Promise<void>, extra?: ProgressExtra) => Promise<unknown>;
+	read: (path: string, token: string, init: NotionRequestInit, progress?: (message: string, extra?: ProgressExtra) => Promise<void>, extra?: ProgressExtra, observeServerTime?: (milliseconds: number) => void) => Promise<unknown>;
+	/** Local-clock fallback, injectable in deterministic tests. */
+	now?: () => number;
 }
 
 const PAGE_SIZE = 100;
@@ -303,6 +305,7 @@ async function readBlockText(
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>,
 	visited: Set<string>,
 	lines: string[],
+	observeServerTime?: (milliseconds: number) => void,
 ): Promise<void> {
 	let cursor: string | undefined;
 	// Per listing: the same cursor value is legitimate in two different lists.
@@ -318,6 +321,7 @@ async function readBlockText(
 			{ method: "GET" },
 			progress,
 			{ stream: "pages", phase: "blocks", cursor_present: Boolean(cursor) },
+			cursor === undefined ? observeServerTime : undefined,
 		)) as NotionBlockChildrenResponse;
 		if (
 			!json ||
@@ -364,10 +368,44 @@ async function readPageText(
 	token: string,
 	pageId: string,
 	progress: (message: string, extra?: ProgressExtra) => Promise<void>,
-): Promise<string> {
+): Promise<{ text: string; observedAt: number }> {
 	const lines: string[] = [];
-	await readBlockText(io, token, pageId, progress, new Set([pageId]), lines);
-	return lines.join("\n");
+	let observedAt = io.now?.() ?? Date.now();
+	let hasServerTime = false;
+	await readBlockText(io, token, pageId, progress, new Set([pageId]), lines, (milliseconds) => {
+		if (!hasServerTime && Number.isFinite(milliseconds)) {
+			observedAt = milliseconds;
+			hasServerTime = true;
+		}
+	});
+	return { text: lines.join("\n"), observedAt };
+}
+
+/** Repeat an unexpectedly empty complete listing exactly once. A second
+ * empty answer is real for this run, but must be checked again next run. */
+async function readPageTextWithConfirmation(
+	io: NotionIO,
+	token: string,
+	pageId: string,
+	progress: (message: string, extra?: ProgressExtra) => Promise<void>,
+	hadText: boolean,
+): Promise<{ text: string; observedAt: number; confirmedEmpty: boolean }> {
+	const body = await readPageText(io, token, pageId, progress);
+	if (body.text !== "" || !hadText) return { ...body, confirmedEmpty: false };
+	const reread = await readPageText(io, token, pageId, progress);
+	return {
+		text: reread.text,
+		observedAt: Math.min(body.observedAt, reread.observedAt),
+		confirmedEmpty: reread.text === "",
+	};
+}
+
+// Notion rounds edit times to the minute. Include a few minutes for clock
+// skew and transport timing; an edit timestamp in the future is also unsettled.
+const EDIT_SETTLE_MS = 5 * 60_000;
+function recentEdit(edited: string | null | undefined, observedAt: number): boolean {
+	const time = edited ? Date.parse(edited) : NaN;
+	return Number.isFinite(time) && observedAt - time < EDIT_SETTLE_MS;
 }
 
 function toPageRecord(p: NotionObject): Record<string, unknown> {
@@ -487,6 +525,7 @@ function gapErrorOf(error: unknown): { class: string; httpStatus?: number } {
 }
 
 interface RunStreamArgs {
+	fullRefresh: boolean;
 	detailGaps: CollectContext["detailGaps"] | undefined;
 	io: NotionIO;
 	emit: (msg: EmittedMessage) => Promise<void>;
@@ -515,6 +554,7 @@ const isRateLimit = (error: unknown): boolean =>
 /** Returns "paused" when Notion's rate limit ended it after some progress. */
 async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 	const {
+		fullRefresh,
 		detailGaps,
 		io,
 		streamName,
@@ -550,7 +590,7 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 	];
 	const items = streamName === "databases" ? groupByDatabase(found) : found;
 	const streamState = state[streamName] as
-		| { last_edited_time?: string; delivered_edits?: Record<string, string> }
+		| { last_edited_time?: string; delivered_edits?: Record<string, string>; nonempty_bodies?: string[] }
 		| undefined;
 	const prior = streamState?.last_edited_time;
 	const rawDelivered = streamState?.delivered_edits;
@@ -560,6 +600,17 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 		),
 	);
 	const nextDelivered = new Map<string, string>();
+	// Only a boolean fact per page, never its text. A page keeps it until its
+	// blocks are read and are empty: also in the trash, unselected or unread.
+	// A position of an older version does not hold it: then each page it
+	// delivered may have had text. An empty one costs one more read, once.
+	const hadText = new Set(streamName !== "pages"
+		? []
+		: Array.isArray(streamState?.nonempty_bodies)
+			? streamState.nonempty_bodies.filter((id) => typeof id === "string")
+			: delivered.keys());
+	const nextHadText = new Set<string>();
+	const pageBodyState = () => streamName === "pages" ? { nonempty_bodies: [...nextHadText] } : {};
 	// Each database costs a request, also an unchanged one. What was never
 	// delivered goes first, so a rate limit cannot keep the end of the list away.
 	if (streamName === "databases")
@@ -567,9 +618,9 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 			(a, b) => Number(delivered.has(a.id)) - Number(delivered.has(b.id)),
 		);
 	const visited = new Set<string>();
-	// Rows the next sync need not read again. Without one it would start at the
-	// same place, so there is nothing to go on from.
-	let settled = 0;
+	// Rows this sync delivered. A pause before the first one is a failure:
+	// there is nothing to go on from.
+	let deliveredNow = 0;
 	let latest = prior;
 	const validEditTimes: string[] = [];
 	let earliestRejected: string | undefined;
@@ -639,8 +690,9 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 			const stamp = item.last_edited_time
 				? createHash("sha256").update(JSON.stringify(record)).digest("base64url")
 				: undefined;
+			let bodyNeedsRecheck = false;
 			const unchanged = Boolean(
-				selected && stamp && delivered.get(item.id) === stamp,
+				!fullRefresh && selected && stamp && delivered.get(item.id) === stamp,
 			);
 			if (
 				streamName === "pages" &&
@@ -650,7 +702,9 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 				validateRecord(streamName, record).ok
 			) {
 				try {
-					record.body_text = await readPageText(io, token, item.id, progress);
+					const body = await readPageTextWithConfirmation(io, token, item.id, progress, hadText.has(item.id));
+					record.body_text = body.text;
+					bodyNeedsRecheck = body.confirmedEmpty || recentEdit(item.last_edited_time, body.observedAt);
 				} catch (error) {
 					// One unreadable page: no row is emitted, because a row with no
 					// text would replace whatever text a store already holds for the
@@ -660,6 +714,7 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 				}
 			}
 			if (gapError) {
+				if (hadText.has(item.id)) nextHadText.add(item.id);
 				visited.add(item.id);
 				// Like a rejected row, an unread page holds the watermark back.
 				if (
@@ -704,13 +759,14 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 					validEditTimes.push(item.last_edited_time);
 				}
 				if (unchanged && stamp) {
+					if (hadText.has(item.id)) nextHadText.add(item.id);
 					nextDelivered.set(item.id, stamp);
 					await foundAgain(item.id);
 					continue;
 				}
 				if (selected && stamp) {
-					nextDelivered.set(item.id, stamp);
-					settled += 1;
+					deliveredNow += 1;
+					if (!bodyNeedsRecheck) nextDelivered.set(item.id, stamp);
 				}
 			} else if (
 				item.last_edited_time &&
@@ -719,20 +775,30 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 				earliestRejected = item.last_edited_time;
 			}
 			await emitRecord(streamName, record);
+			// null: the blocks were not read.
+			if (streamName === "pages" && (record.body_text === null ? hadText.has(item.id) : record.body_text !== "")) {
+				nextHadText.add(item.id);
+			}
 			if (valid && selected) await foundAgain(item.id);
 		}
 	} catch (error) {
-		if (!isRateLimit(error) || settled === 0) throw error;
-		// What this sync did not get to stays as an earlier one left it.
-		for (const [id, stamp] of delivered) {
-			if (!visited.has(id)) nextDelivered.set(id, stamp);
+		if (!isRateLimit(error) || deliveredNow === 0) throw error;
+		// What this sync did not get to stays as an earlier one left it. After a
+		// full refresh it counts as not delivered, so the next syncs read it again.
+		if (!fullRefresh) {
+			for (const [id, stamp] of delivered) {
+				if (!visited.has(id)) nextDelivered.set(id, stamp);
+			}
 		}
+		// The saved text of a page stays saved, also in a full refresh.
+		for (const id of hadText) if (!visited.has(id)) nextHadText.add(id);
 		await emit({
 			type: "STATE",
 			stream: streamName,
 			cursor: {
 				last_edited_time: prior ?? null,
 				delivered_edits: Object.fromEntries(nextDelivered),
+				...pageBodyState(),
 			},
 		});
 		const message = `Notion asked for a pause, so a later sync reads the rest of your ${streamName}.`;
@@ -811,18 +877,23 @@ async function runStream(args: RunStreamArgs): Promise<"done" | "paused"> {
 			covered,
 		}),
 	);
+	// A page that no search listed this time can come back: access given again,
+	// or a search index that lags behind.
+	for (const id of hadText) if (!visited.has(id)) nextHadText.add(id);
 	await emit({
 		type: "STATE",
 		stream: streamName,
 		cursor: {
 			last_edited_time: latest || prior || null,
 			delivered_edits: Object.fromEntries(nextDelivered),
+			...pageBodyState(),
 		},
 	});
 	return "done";
 }
 
 export async function collectNotion({
+	collectionMode,
 	detailGaps,
 	dropsPlaceBesideNotice,
 	state,
@@ -844,9 +915,11 @@ export async function collectNotion({
 	// refresh that stopped part way would take the unread items away.
 	const pausesWithoutNotice =
 		dropsPlaceBesideNotice === true && replacesLists !== true;
+	const fullRefresh = collectionMode === "full_refresh";
 	let pages: "done" | "paused" | "not asked" = "not asked";
 	if (requested.has("pages")) {
 		pages = await runStream({
+			fullRefresh,
 			detailGaps,
 			io,
 			streamName: "pages",
@@ -863,14 +936,39 @@ export async function collectNotion({
 	}
 	if (!requested.has("databases")) return;
 
-	const databasesWait = (): Promise<void> =>
-		emit({
+	const databasesWait = async (): Promise<void> => {
+		const message = "Notion asked for a pause, so a later sync reads your databases.";
+		const place = state.databases as { last_edited_time?: string | null } | undefined;
+		if ((fullRefresh && place) || (collectionMode === undefined && !place)) {
+			// The next sync would pass over these databases as unchanged. A plain
+			// notice would make the app keep that older place. The phone gives a
+			// refresh neither a mode nor a place, so it looks like a first sync;
+			// for a real first sync the empty place changes nothing.
+			await emit({
+				type: "STATE",
+				stream: "databases",
+				cursor: { last_edited_time: place?.last_edited_time ?? null, delivered_edits: {} },
+			});
+			await emit(
+				moreToCome({
+					stream: "databases",
+					reason: "notion_rate_limit_deferred",
+					message,
+					boundary: "databases",
+					positionSaved: true,
+					read: 0,
+				}),
+			);
+			return;
+		}
+		await emit({
 			type: "SKIP_RESULT",
 			stream: "databases",
 			reason: "notion_rate_limited",
-			message: "Notion asked for a pause, so a later sync reads your databases.",
+			message,
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
+	};
 	if (pages === "paused") {
 		// Asking on would fail the sync, and with it the place of the pages.
 		await databasesWait();
@@ -878,6 +976,7 @@ export async function collectNotion({
 	}
 	try {
 		await runStream({
+			fullRefresh,
 			detailGaps,
 			io,
 			streamName: "databases",

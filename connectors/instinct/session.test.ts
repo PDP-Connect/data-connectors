@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { fixturesDir } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import { isConnectorErrorCodeShaped } from "../../packages/polyfill-connectors/src/terminal-error.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
@@ -473,4 +473,118 @@ test("collectInstinctOnPage keeps the desktop run clock in STATE, never in recor
 	for (const state of states) {
 		assert.equal(state.cursor?.observed_at, "2026-09-22T19:30:00.000Z");
 	}
+});
+
+/** Requests answer with `parts`, or not at all when that is null; then the
+ *  connection stays silent, or ends. */
+function slowInstinct(
+	t: TestContext,
+	parts: readonly string[] | null,
+	then: "ends" | "stays silent",
+) {
+	t.mock.timers.enable({ apis: ["setTimeout"] });
+	t.mock.method(
+		globalThis,
+		"fetch",
+		(_url: string, { signal }: { signal: AbortSignal }) => {
+			let left = parts ?? [];
+			const silent = new Promise<never>((_resolve, reject) => {
+				signal.addEventListener("abort", () => reject(signal.reason));
+			});
+			silent.catch(() => undefined);
+			if (parts === null) return silent;
+			return Promise.resolve(
+				new Response(
+					new ReadableStream(
+						{
+							async pull(controller) {
+								const [part, ...rest] = left;
+								left = rest;
+								if (part === undefined) {
+									if (then === "stays silent") await silent;
+									controller.close();
+									return;
+								}
+								// Each part takes 20 seconds.
+								await Promise.race([
+									new Promise((resolve) => setTimeout(resolve, 20_000)),
+									silent,
+								]);
+								controller.enqueue(new TextEncoder().encode(part));
+							},
+						},
+						{ highWaterMark: 0 },
+					),
+				),
+			);
+		},
+	);
+	const ask = makeInstinctGraphql({
+		evaluate: (run: (args: unknown) => unknown, args: unknown) => run(args),
+	} as unknown as Parameters<typeof makeInstinctGraphql>[0]);
+	const seen: { result?: GraphqlFetchResult } = {};
+	void ask("{ authSession { id } }").then((value) => {
+		seen.result = value;
+	});
+	const wait = async (ms: number) => {
+		await settle();
+		t.mock.timers.tick(ms);
+		await settle();
+	};
+	return { seen, wait };
+}
+
+/** Let everything that is ready run. */
+async function settle(): Promise<void> {
+	const turn = () => new Promise(setImmediate);
+	await turn().then(turn).then(turn).then(turn).then(turn);
+}
+
+test("a request ends as not completed when nothing arrives for 25 seconds", async (t) => {
+	const { seen, wait } = slowInstinct(t, null, "stays silent");
+	await wait(24_999);
+	assert.equal(seen.result, undefined, "a slow answer still has time");
+	await wait(1);
+	assert.deepEqual(seen.result, { json: null, status: 0 });
+});
+
+test("a request ends as not completed when only the head of the answer arrives", async (t) => {
+	const { seen, wait } = slowInstinct(t, [], "stays silent");
+	await wait(25_000);
+	assert.deepEqual(seen.result, { json: null, status: 0 });
+});
+
+test("a request ends as not completed when the answer stops halfway", async (t) => {
+	const { seen, wait } = slowInstinct(t, ['{"data":'], "stays silent");
+	await wait(20_000);
+	await wait(24_999);
+	assert.equal(seen.result, undefined, "a slow answer still has time");
+	await wait(1);
+	assert.deepEqual(seen.result, { json: null, status: 0 });
+});
+
+test("an answer that takes long but keeps coming arrives whole", async (t) => {
+	const parts = ['{"data":', '{"name":"Zo', 'ë"}', "}"];
+	const { seen, wait } = slowInstinct(t, parts, "ends");
+	await wait(20_000);
+	await wait(20_000);
+	await wait(20_000);
+	await wait(20_000);
+	assert.deepEqual(seen.result, {
+		json: { data: { name: "Zoë" } },
+		status: 200,
+	});
+});
+
+test("an answer that the mobile host cuts off at its own limit counts as not completed", async () => {
+	const ask = makeInstinctGraphql({
+		evaluate: () =>
+			Promise.reject(
+				new Error("PageShim bridge call evaluate timed out after 30000ms"),
+			),
+	} as unknown as Parameters<typeof makeInstinctGraphql>[0]);
+	assert.deepEqual(await ask("{ authSession { id } }"), {
+		json: null,
+		status: 0,
+	});
 });

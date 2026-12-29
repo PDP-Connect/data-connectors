@@ -89,6 +89,7 @@ import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts
 import { jellyfinPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
 import { createRepairBudget } from "../../packages/polyfill-connectors/src/repair-budget.ts";
 import {
+	JellyfinItemSchema,
 	validateItemsResponse,
 	validateRecord,
 	validateSystemInfo,
@@ -699,6 +700,22 @@ function parentLinkId(value: unknown): string | null {
 }
 
 /**
+ * Did Jellyfin send a date or external ids that the record cannot hold? Jellyfin
+ * sends ids as text and leaves out what it does not have. A null id beside a
+ * readable one loses nothing.
+ */
+function lostValue(item: Record<string, unknown>, rec: RecordData): boolean {
+	const ids = Object.values(
+		(item.ProviderIds ?? {}) as Record<string, unknown>,
+	);
+	return (
+		(item.PremiereDate != null && rec.release_date === null) ||
+		ids.some((id) => id !== null && typeof id !== "string") ||
+		(ids.length > 0 && rec.provider_ids === null)
+	);
+}
+
+/**
  * Build an items record from a Jellyfin Item with UserData and library_id.
  */
 export function itemRecord(
@@ -1118,11 +1135,21 @@ async function collectItemsForLibrary(
 
 		for (const item of pageItems) {
 			const rec = itemRecord(item as Record<string, unknown>, libraryId);
+			// A damaged field reads as null here and would replace the saved value,
+			// so the item is not sent. One the record check refuses too goes on to
+			// it below, which says what is wrong.
+			const damaged =
+				!JellyfinItemSchema.safeParse(item).success ||
+				lostValue(item as Record<string, unknown>, rec);
+			if (damaged && validateRecord("items", rec).ok) {
+				continue;
+			}
 			const alreadyEmitted =
 				typeof rec.id === "string" && emittedItems.has(rec.id);
 			if (
 				!alreadyEmitted &&
-				item.UserData?.LastPlayedDate != null &&
+				(item.UserData as { LastPlayedDate?: unknown } | null | undefined)
+					?.LastPlayedDate != null &&
 				rec.last_played_date === null
 			) {
 				unreadablePlaybackTimes += 1;
@@ -1158,9 +1185,12 @@ async function collectItemsForLibrary(
 			break;
 		}
 		if (pageItems.length === 0 && startIndex < bound) {
-			throw new Error(
+			// This library's failure: the others are still read.
+			readFailure = new Error(
 				`jellyfin_pagination_non_advancing: library ${libraryId} returned an empty nonfinal page at offset ${startIndex}`,
 			);
+			endedIncomplete = true;
+			break;
 		}
 		startIndex += pageItems.length;
 		hasMore = startIndex < bound;

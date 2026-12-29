@@ -104,7 +104,11 @@ async function runRealNotionConnector(
 		| "malformed_success"
 		| "verified_empty"
 		| "terminal_page_with_cursor"
-		| "first_visible",
+		| "first_visible"
+		| "cut_body"
+		| "web_page_body"
+		| "unauthorized_unreadable"
+		| "break_after_pages",
 	state: Record<string, unknown> = {},
 ) {
 	const harnessDir = await mkdtemp(join(tmpdir(), "pdpp-notion-protocol-"));
@@ -114,7 +118,17 @@ async function runRealNotionConnector(
 		wrapperPath,
 		`
 const mode = ${JSON.stringify(mode)};
+const unreadable = (status) => ({
+  status,
+  headers: new Headers(),
+  text: async () => { throw new Error("invented cut"); },
+});
 globalThis.fetch = async (input, init) => {
+  if (mode === "cut_body") return unreadable(200);
+  if (mode === "unauthorized_unreadable") return unreadable(401);
+  if (mode === "web_page_body") {
+    return new Response("<html>invented-proxy-marker</html>", { status: 200, headers: { "content-type": "text/html" } });
+  }
   if (String(input).includes("/blocks/")) {
     return new Response(JSON.stringify({ results: [], has_more: false, next_cursor: null }), { status: 200, headers: { "content-type": "application/json" } });
   }
@@ -136,6 +150,9 @@ globalThis.fetch = async (input, init) => {
   const body = JSON.parse(init?.body ?? "{}");
   const object = body.filter?.value;
   const isPage = object === "page";
+  if (mode === "break_after_pages" && object === "data_source") {
+    return unreadable(200);
+  }
   if (body.filter?.in_trash) {
     return new Response(JSON.stringify({ results: [], has_more: false, next_cursor: null }), { status: 200, headers: { "content-type": "application/json" } });
   }
@@ -359,6 +376,71 @@ test("real Notion connector protocol emits no coverage proof or STATE when provi
 	);
 });
 
+test("real Notion connector: a cut-off or web-page answer is tried again", async () => {
+	for (const mode of ["cut_body", "web_page_body"] as const) {
+		const result = await runRealNotionConnector(mode);
+		assert.equal(result.code, 1, mode);
+		const done = lastDone(result.messages);
+		assert.equal(done.status, "failed", mode);
+		assert.equal(done.error?.retryable, true, mode);
+		assert.equal(done.error?.recovery_hint, "retry_by_runtime", mode);
+		assert.equal(
+			done.error?.message,
+			"Notion did not respond, and the next sync will try again.",
+			mode,
+		);
+		assert.equal(protocolMessagesFor(result.messages, "STATE").length, 0, mode);
+	}
+});
+
+test("real Notion connector: a break after the pages keeps their records and does not move the next position", async () => {
+	const result = await runRealNotionConnector("break_after_pages", {
+		databases: {
+			last_edited_time: "2026-01-01T00:00:00.000Z",
+			delivered_edits: {},
+		},
+	});
+	assert.equal(result.code, 1);
+	const emitted = result.messages.flatMap((m) =>
+		m.type === "RECORD" && m.stream === "pages" ? [m.data.id] : [],
+	);
+	assert.deepEqual(emitted, [
+		PAGE_ID,
+		"44444444-4444-4444-8444-444444444444",
+	]);
+	const stateStreams = protocolMessagesFor(result.messages, "STATE").flatMap(
+		(m) => (m.type === "STATE" ? [m.stream] : []),
+	);
+	assert.deepEqual(stateStreams, ["pages"]);
+	const done = lastDone(result.messages);
+	assert.equal(done.error?.retryable, true);
+	assert.equal(
+		done.error?.message,
+		"Notion did not respond, and the next sync will try again.",
+	);
+});
+
+test("real Notion connector: a refused token with an unreadable body still asks for a new token", async () => {
+	const result = await runRealNotionConnector("unauthorized_unreadable");
+	assert.equal(result.code, 1);
+	const done = lastDone(result.messages);
+	assert.equal(done.error?.retryable, false);
+	assert.equal(done.error?.recovery_hint, "refresh_credentials");
+	assert.equal(
+		done.error?.message,
+		"Notion did not accept the integration token, so add a new one.",
+	);
+});
+
+test("real Notion connector: a web-page answer is quoted nowhere", async () => {
+	const result = await runRealNotionConnector("web_page_body");
+	assert.equal(result.code, 1);
+	assert.ok(
+		!JSON.stringify(result.messages).includes("invented-proxy-marker"),
+		"no part of the web page reaches the run messages",
+	);
+});
+
 const fictionalSummary = {
 	id: "00000000-0000-4000-8000-000000000001",
 	parent_type: null,
@@ -468,6 +550,7 @@ async function runNotionPagesScenario(
 	pages: unknown[],
 	blocks: BlockScenario,
 	state: Record<string, unknown> = {},
+	serverDate?: string,
 ) {
 	const harnessDir = await mkdtemp(join(tmpdir(), "pdpp-notion-blocks-"));
 	const wrapperPath = join(harnessDir, "notion-wrapper.mjs");
@@ -479,6 +562,7 @@ async function runNotionPagesScenario(
 import { appendFileSync } from "node:fs";
 const pages = ${JSON.stringify(pages)};
 const blocks = ${JSON.stringify(blocks)};
+const serverDate = ${JSON.stringify(serverDate)};
 const counts = {};
 globalThis.fetch = async (input, init) => {
   const url = String(input);
@@ -516,7 +600,7 @@ globalThis.fetch = async (input, init) => {
     if (!page) {
       return new Response(JSON.stringify({ message: "block page out of range" }), { status: 500 });
     }
-    return new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json" } });
+    return new Response(JSON.stringify(page), { status: 200, headers: { "content-type": "application/json", ...(serverDate ? { date: serverDate } : {}) } });
   }
   const body = JSON.parse(init?.body ?? "{}");
   const isPage = body.filter?.value === "page" && !body.filter.in_trash;
@@ -825,10 +909,11 @@ test("a page that is read successfully and is now empty replaces its old text wi
 	);
 	const second = await runNotionPagesScenario(
 		[notionPage(PAGE_ID, "Plan", "2026-08-13T01:00:00.000Z")],
-		{ [PAGE_ID]: [{ has_more: false, next_cursor: null, results: [] }] },
+		{ [PAGE_ID]: [{ has_more: false, next_cursor: null, results: [] }, { has_more: false, next_cursor: null, results: [] }] },
 		{ pages: stateOf(first.messages) },
 	);
 	assert.equal(pageRecords(second.messages)[0]?.body_text, "");
+	assert.equal(second.blockRequests.length, 2);
 	assert.deepEqual(gapsOf(second.messages), []);
 });
 
@@ -876,4 +961,22 @@ test("a valid page with a very large child listing is read without an argument-c
 	const body = String(pageRecords(result.messages)[0]?.body_text);
 	assert.equal(body.split("\n").length, count + 1);
 	assert.ok(body.endsWith(`line ${count - 1}`));
+});
+
+
+test("the real block reader uses the service Date to recheck a same-minute edit", async () => {
+	const pages = [notionPage(PAGE_ID, "Plan", "2026-08-12T01:00:00.000Z")];
+	const body = (text: string): BlockScenario => ({ [PAGE_ID]: [{
+		has_more: false, next_cursor: null, results: [textBlock("b1", "paragraph", text)],
+	}] });
+	const first = await runNotionPagesScenario(pages, body("First body"), {}, "Wed, 12 Aug 2026 01:00:20 GMT");
+	assert.equal(first.code, 0);
+	assert.equal(pageRecords(first.messages)[0]?.body_text, "First body");
+	const second = await runNotionPagesScenario(pages, body("Second body"), { pages: stateOf(first.messages) }, "Wed, 12 Aug 2026 01:06:00 GMT");
+	assert.equal(second.code, 0);
+	assert.equal(pageRecords(second.messages)[0]?.body_text, "Second body");
+	assert.equal(second.blockRequests.length, 1);
+	const third = await runNotionPagesScenario(pages, body("Second body"), { pages: stateOf(second.messages) }, "Wed, 12 Aug 2026 01:07:00 GMT");
+	assert.equal(third.code, 0);
+	assert.deepEqual(third.blockRequests, []);
 });

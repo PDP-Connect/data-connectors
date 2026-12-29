@@ -60,7 +60,25 @@ export function trackPhotoReplacements(
 	const replacements = trackReplacements(run, validateRecord, "photos");
 
 	return {
-		async emitRecord(record: PhotoRecordOut, formerId?: string) {
+		/**
+		 * Whether the deletion of an older record waits for this photo in this
+		 * run. Only a photo that the run sends can take that record's place, so it
+		 * is sent again even if nothing about it changed. A host without such
+		 * deletions gets nothing from that; there the older record stays owed.
+		 */
+		isAwaited: (id: string): boolean =>
+			run.conditionalRecords === true && awaited.has(id),
+
+		/** The photo is stored and stays as it is: its id is in use. */
+		leaveAsStored(id: string): void {
+			current.add(id);
+		},
+
+		/** Returns whether the photo was sent with its file and accepted. */
+		async emitRecord(
+			record: PhotoRecordOut,
+			formerId?: string,
+		): Promise<boolean> {
 			const data = { ...record };
 			current.add(record.id);
 			if (formerId !== undefined && formerId !== record.id && isId(formerId)) {
@@ -76,7 +94,7 @@ export function trackPhotoReplacements(
 			// owed pair. Don't emit a retryable stream skip that discards it.
 			if (awaited.has(record.id) && !validateRecord("photos", data).ok) {
 				incomplete.add(record.id);
-				return;
+				return false;
 			}
 			if (record.hydration_status !== "hydrated" || record.blob_ref === null) {
 				// Metadata still goes out as before, but missing original bytes
@@ -85,7 +103,7 @@ export function trackPhotoReplacements(
 				incomplete.add(record.id);
 				// A failed copy must not replace a picture already sent under this id.
 				if (!hydrated.has(record.id)) await run.emitRecord("photos", data);
-				return;
+				return false;
 			}
 			const accepted =
 				isId(record.id) &&
@@ -94,6 +112,7 @@ export function trackPhotoReplacements(
 				Buffer.byteLength(JSON.stringify(data)) + 4096 <= MAX_REPLACEMENT_BYTES;
 			await replacements.emitRecord(data);
 			if (accepted) hydrated.add(record.id);
+			return accepted;
 		},
 
 		hydratedIds(): string[] {

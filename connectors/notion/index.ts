@@ -55,12 +55,18 @@ async function ntn(
 	init: NotionRequestInit,
 	progress?: (message: string, extra?: ProgressExtra) => Promise<void>,
 	extra?: ProgressExtra,
+	observeServerTime?: (milliseconds: number) => void,
 ): Promise<unknown> {
-	let raw: { body: string; status: number };
+	let raw: {
+		body: string;
+		status: number;
+		date?: string;
+		unreadable?: boolean;
+	};
 	try {
 		const r = await httpGovernor.request<
-			{ body: string; status: number },
-			{ body: string; status: number }
+			{ body: string; status: number; date?: string; unreadable?: boolean },
+			{ body: string; status: number; date?: string; unreadable?: boolean }
 		>(
 			async () => {
 				const res = await fetch(`${API}${path}`, {
@@ -73,13 +79,25 @@ async function ntn(
 					...(init.body ? { body: JSON.stringify(init.body) } : {}),
 				});
 				const retryAfter = res.headers.get("retry-after");
+				const date = res.headers.get("date");
+				// A body that breaks off is marked, not emptied: an error
+				// status keeps its own treatment below, and a good status
+				// with no readable answer is named there.
+				const text = await res.text().catch((): null => null);
 				return {
-					body: await res.text().catch((): string => ""),
+					body: text ?? "",
+					...(text === null ? { unreadable: true } : {}),
 					...(retryAfter === null
 						? {}
 						: { headers: { "retry-after": retryAfter } }),
 					status: res.status,
-				} as { body: string; status: number };
+					...(date === null ? {} : { date }),
+				} as {
+					body: string;
+					status: number;
+					date?: string;
+					unreadable?: boolean;
+				};
 			},
 			(resp) => ({ status: resp.status, value: resp }),
 		);
@@ -102,7 +120,21 @@ async function ntn(
 			`notion_http_${String(raw.status)}: ${raw.body.slice(0, 200)}`,
 		);
 	}
-	return JSON.parse(raw.body) as unknown;
+	if (raw.unreadable) {
+		throw new Error("notion_bad_response");
+	}
+	let value: unknown;
+	try {
+		value = JSON.parse(raw.body) as unknown;
+	} catch {
+		// Not an answer in the expected shape. None of it is quoted.
+		throw new Error("notion_bad_response");
+	}
+	if (raw.date) {
+		const milliseconds = Date.parse(raw.date);
+		if (Number.isFinite(milliseconds)) observeServerTime?.(milliseconds);
+	}
+	return value;
 }
 
 runConnector({

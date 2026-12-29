@@ -75,8 +75,14 @@ import {
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
+import {
+	keepsPlaceOfStoppedRun,
+	NO_RUN_LIMIT,
+} from "../../packages/polyfill-connectors/src/place-of-stopped-run.ts";
 import { RetryBudget } from "../../packages/polyfill-connectors/src/provider-budget.ts";
 import { githubPacingProfile } from "../../packages/polyfill-connectors/src/provider-profile.ts";
+import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	planRead,
 	type ReadPlan,
@@ -611,7 +617,9 @@ function parseGithubListResponse<T>(data: unknown, stream: string): T[] {
 export interface StreamCtx {
 	/** Companies whose data GitHub left out of the stream that is being read. */
 	companiesLeftOut?: number;
-	/** A place in the pull requests was saved because GitHub asked for a pause. */
+	/** The time of this sync. Used up, a long list ends at a place to go on from. */
+	budget?: Pick<RunBudget, "shouldStop">;
+	/** A list was left with a saved place, so a later sync goes on from there. */
 	pausedAtPlace?: boolean;
 	emit: (
 		msg:
@@ -749,18 +757,36 @@ async function failGithubPagination(
 	});
 }
 
+// The connector's own page limit, reached in a pull-request search. Unlike
+// a repeated link this is not a fault: the read can go on from its place on
+// a later sync, so no plain skip is sent for it. A plain skip would make
+// the server keep the older position and lose the saved place.
+class GithubPageCapError extends Error {
+	readonly pageIndex: number;
+	constructor(pageIndex: number) {
+		super("github_pagination_cap_exceeded");
+		this.pageIndex = pageIndex;
+	}
+}
+
+// The time of this sync is used up. As with the page limit, a later sync goes
+// on from the saved place.
+class GithubTimeUpError extends Error {}
+
 async function guardGithubPagination(
 	ctx: StreamCtx,
 	stream: string,
 	path: string,
 	pageIndex: number,
 	visitedPaths: Set<string>,
+	deferredCap = false,
 ): Promise<void> {
-	if (pageIndex >= maxGithubListPages) {
-		await failGithubPagination(ctx, stream, "page_cap", pageIndex);
-	}
 	if (visitedPaths.has(path)) {
 		await failGithubPagination(ctx, stream, "repeated_next", pageIndex);
+	}
+	if (pageIndex >= maxGithubListPages) {
+		if (deferredCap) throw new GithubPageCapError(pageIndex);
+		await failGithubPagination(ctx, stream, "page_cap", pageIndex);
 	}
 	visitedPaths.add(path);
 }
@@ -897,7 +923,14 @@ class ResumedGithubList {
 		// when it is loaded and when it is stored, so a link that does not
 		// match is never saved as a resume point (the next run restarts at
 		// the head instead).
-		if (this.phase === "scan" && this.scanPages >= maxGithubListPages) {
+		// Out of time, it still reads one page past its place, so that every sync
+		// gets further.
+		const timeIsUp =
+			this.scanPages > 0 && this.ctx.budget?.shouldStop() === true;
+		if (
+			this.phase === "scan" &&
+			(timeIsUp || this.scanPages >= maxGithubListPages)
+		) {
 			this.incomplete = true;
 			return false;
 		}
@@ -1005,6 +1038,7 @@ class ResumedGithubList {
 		// A plain SKIP_RESULT would stop the server from saving this position,
 		// and every sync would start from the older one again.
 		if (this.lastPage) {
+			this.ctx.pausedAtPlace = true;
 			await this.ctx.emit(
 				moreToCome({
 					stream: this.stream,
@@ -1465,7 +1499,9 @@ const GITHUB_BEGAN = "2008-01-01";
  * Sends the issues that the person opened and `/issues` did not list: it names
  * only those in repositories the person owns, helps run or shares a company
  * with. The search shows at most {@link PR_SEARCH_RESULT_CAP} results, so a
- * fuller window of dates is halved, down to one second.
+ * fuller window of dates is halved, down to one second. A window that shows
+ * fewer issues than it counts is read once more; two short reads get one
+ * further sync before the count is treated as wrong.
  */
 async function readAuthoredIssues(
 	ctx: StreamCtx,
@@ -1475,6 +1511,7 @@ async function readAuthoredIssues(
 ): Promise<{
 	found: number;
 	missing: number;
+	shortfall: number;
 	latest: string | null | undefined;
 }> {
 	const started = nowIso();
@@ -1487,8 +1524,10 @@ async function readAuthoredIssues(
 		},
 	];
 	const repositoryIds = new Map<string, number | undefined>();
-	let found = 0;
+	const sent = new Set<string>();
+	let readTwice: PrWindow | undefined;
 	let missing = 0;
+	let shortfall = 0;
 	let latest = since;
 	for (
 		let window = windows.shift();
@@ -1504,6 +1543,8 @@ async function readAuthoredIssues(
 		const visited = new Set<string>();
 		let reported = 0;
 		let fetched = 0;
+		// One that moves to another page during the read comes twice.
+		const seen = new Set<string>();
 		let split = false;
 		while (path) {
 			await guardGithubPagination(ctx, "issues", path, visited.size, visited);
@@ -1525,26 +1566,36 @@ async function readAuthoredIssues(
 				);
 			}
 			for (const issue of search.items) {
+				const id = listItemId(issue.id);
+				seen.add(id);
 				if (isAtOrAfterUntil(issue.created_at, until)) continue;
 				latest = laterIso(latest, issue.updated_at);
-				if (listed.has(listItemId(issue.id))) continue;
+				if (listed.has(id) || sent.has(id)) continue;
 				await ctx.emitRecord(
 					"issues",
 					issueRecord(await withRepositoryId(ctx, issue, repositoryIds)),
 				);
-				found += 1;
+				sent.add(id);
 			}
 			path = page.nextUrl;
 		}
 		if (!split && reported > PR_SEARCH_RESULT_CAP) {
 			missing += Math.max(0, reported - fetched);
+		} else if (!split && seen.size < reported) {
+			if (readTwice !== window) {
+				readTwice = window;
+				windows.unshift(window);
+			} else {
+				shortfall += reported - seen.size;
+			}
 		}
 	}
 	// What changed since the search began may be in a window that was read before
 	// the change, so the next sync asks from that time on.
 	return {
-		found,
+		found: sent.size,
 		missing,
+		shortfall,
 		latest: latest && laterIso(latest, started) === latest ? started : latest,
 	};
 }
@@ -1663,6 +1714,15 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	// capped by pagination truncation would surface via the run's own terminal
 	// evidence, not a considered/covered mismatch here.
 	let authoredUpdated = plan.prior?.authored_updated_at;
+	const authoredSince = laterIso(req?.time_range?.since, authoredUpdated);
+	// One retry for the whole search, keyed by its saved lower bound and end
+	// date. Today's moving upper bound, split windows and changing counts do
+	// not reset that allowance: otherwise a wrong count could hold us forever.
+	const searchKey = (since: string | null | undefined): string =>
+		JSON.stringify([since ?? null, until]);
+	const retryKey = searchKey(authoredSince);
+	let authoredRetry =
+		plan.prior?.authored_search_retry === retryKey ? retryKey : undefined;
 	let covered = totalSeen;
 	let considered = totalSeen;
 	let missingMessage: string | undefined;
@@ -1670,19 +1730,36 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 		const authored = await readAuthoredIssues(
 			ctx,
 			listed,
-			laterIso(req?.time_range?.since, authoredUpdated),
+			authoredSince,
 			until,
 		);
 		covered += authored.found;
-		considered = covered + authored.missing;
-		if (authored.missing > 0) {
+		const retryShort = authored.shortfall > 0 && authoredRetry === undefined;
+		considered =
+			covered + authored.missing + (retryShort ? authored.shortfall : 0);
+		if (retryShort) {
+			authoredRetry = retryKey;
+			missingMessage = `GitHub's search did not return all the issues it counted, so ${authored.shortfall} issues you opened may be missing. The next sync asks again`;
+		} else if (authored.missing > 0) {
 			missingMessage = `GitHub's search reached its limit in one second, so ${authored.missing} issues you opened may be missing. The next sync asks again`;
 		} else {
+			if (authored.shortfall > 0) {
+				await ctx.progress(
+					"GitHub's search still returned fewer issues than it counted. Its count may be wrong; this search is complete for the issues it returned",
+					{ stream: "issues" },
+				);
+			}
 			authoredUpdated = cursorBeforeUntil(
 				authored.latest,
 				until,
 				authoredUpdated,
 			);
+			// A count taken as wrong stays so until a search agrees with it again:
+			// the next one starts at the same day and would else fall short anew.
+			authoredRetry =
+				authored.shortfall > 0
+					? searchKey(laterIso(req?.time_range?.since, authoredUpdated))
+					: undefined;
 		}
 	} catch (error) {
 		if (!isSearchUnavailable(error)) throw error;
@@ -1692,7 +1769,9 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 	}
 	if (missingMessage !== undefined) {
 		// A SKIP_RESULT holds back the place in the list above, so it goes only to
-		// an app that would replace the whole list without it.
+		// an app that would replace the whole list without it: the issue that a short
+		// search left out would go away there. The next sync then starts at the
+		// older place, so it asks for the same issues again.
 		if (ctx.replacesLists)
 			await ctx.emit({
 				type: "SKIP_RESULT",
@@ -1710,6 +1789,7 @@ export async function collectIssues(ctx: StreamCtx): Promise<void> {
 		cursor: {
 			last_updated_at: walk.finishedAt(latestUpdated) || null,
 			...(authoredUpdated ? { authored_updated_at: authoredUpdated } : {}),
+			...(authoredRetry ? { authored_search_retry: authoredRetry } : {}),
 			...plan.finished,
 		},
 	});
@@ -1835,8 +1915,12 @@ function buildPrSearchPath(
 	const { sinceParam = null, createdRange } = options;
 	const qParts = ["type:pr", `author:${login}`];
 	if (sinceParam) {
-		// Search API date-precision; strict `since` still applied per-item.
-		qParts.push(`updated:>=${new Date(sinceParam).toISOString().slice(0, 10)}`);
+		// To the second, as GitHub's own times. With only the day, GitHub also
+		// counts older changes of that day, and a short answer can't be noticed.
+		const second = Math.ceil(Date.parse(sinceParam) / 1000) * 1000;
+		qParts.push(
+			`updated:>=${new Date(second).toISOString().replace(".000Z", "Z")}`,
+		);
 	}
 	if (createdRange) {
 		// Immutable partitioning field: each PR falls in exactly one window, so
@@ -1950,12 +2034,23 @@ function isRateLimitExhausted(error: unknown): boolean {
 	);
 }
 
+/** A failure that another sync can pass: a pause, the network, a bad answer. */
+function isWorthAnotherTry(error: unknown): boolean {
+	return (
+		error instanceof Error &&
+		(isRateLimitExhausted(error) ||
+			(error as { retryable?: unknown }).retryable === true ||
+			GITHUB_RETRYABLE_PATTERN.test(error.message))
+	);
+}
+
 /** Saves what is left. Everything before it was read and sent. */
 async function savePrSearchPlace(
 	ctx: StreamCtx,
 	unfinished: object,
 	resume: PrSearchResume,
 	read: number,
+	message: string,
 ): Promise<void> {
 	const { search_resume: _older, ...position } = unfinished as Record<
 		string,
@@ -1971,8 +2066,7 @@ async function savePrSearchPlace(
 		moreToCome({
 			stream: "pull_requests",
 			reason: "github_history_deferred",
-			message:
-				"GitHub asked for a pause, so a later sync reads the rest of your pull requests.",
+			message,
 			boundary: "pull_requests",
 			positionSaved: true,
 			read,
@@ -1990,16 +2084,8 @@ export function isoYear(iso: string | null | undefined): number | null {
 }
 
 interface PrPageResult {
-	/** PRs left unread because the detail fetch failed. */
-	detailFailed: number;
-	/** PRs GitHub lists but does not let this token open. */
-	refused: number;
 	/** PR records actually emitted after since/until filters. */
 	emitted: number;
-	/** Items this page the loop actually inspected (walked up to and including
-	 *  a `since` stop match). Items after a stop match within the same page are
-	 *  never visited, so they must not count toward `considered`. */
-	evaluated: number;
 	latest: string | null | undefined;
 	stop: boolean;
 }
@@ -2008,16 +2094,20 @@ interface PrWindowResult {
 	/** True when this window's reported total exceeded the search cap (gap). */
 	capTruncated: boolean;
 	incompleteResults: boolean;
+	/** PRs left unread because the detail fetch failed. */
 	detailFailed: number;
+	/** PRs GitHub lists but does not let this token open. */
 	refused: number;
 	emitted: number;
-	/** Items across this window's pages the loop actually evaluated (see
-	 *  `PrPageResult.evaluated`) — excludes any page tail past a `since` stop. */
+	/** PRs of this window the loop actually inspected, each counted once (walked
+	 *  up to and including a `since` stop match). Items after a stop match within
+	 *  the same page are never visited, so they must not count toward
+	 *  `considered`. */
 	evaluated: number;
-	/** Raw search hits seen across this window's pages (before since/until filters). */
+	/** Raw search hits of the last read of this window (before since/until filters). */
 	fetched: number;
 	latest: string | null | undefined;
-	/** Highest reported total_count seen for this window (for gap diagnostics). */
+	/** Highest total_count of the last read of this window (for gap diagnostics). */
 	reportedTotal: number;
 }
 
@@ -2095,35 +2185,36 @@ async function emitPullRequestPage(
 	until: string | null,
 	latestIn: string | null | undefined,
 	read: Map<string, string>,
+	inspected: Map<string, PullDetailResult["missing"]>,
+	stopIfTimeIsUp: () => void,
 ): Promise<PrPageResult> {
 	let latest = latestIn;
-	let detailFailed = 0;
-	let refused = 0;
 	let emitted = 0;
-	let evaluated = 0;
 	for (const it of items) {
-		evaluated += 1;
+		const id = listItemId(it.id);
+		const key =
+			id || pullKey(repoFullFromUrl(it.repository_url) ?? "", it.number ?? 0);
+		if (!inspected.has(key)) inspected.set(key, null);
 		if (isBeforeSince(it.updated_at, sinceParam)) {
-			return { detailFailed, refused, emitted, evaluated, latest, stop: true };
+			return { emitted, latest, stop: true };
 		}
 		if (isAtOrAfterUntil(it.created_at, until)) {
 			continue;
 		}
 		// Sent already from this window, by this sync or the one before it.
-		const id = listItemId(it.id);
 		const version = it.updated_at ?? "";
 		if (id && read.get(id) === version) {
 			latest = cursorBeforeUntil(laterIso(latest, version), until, latest);
 			continue;
 		}
+		stopIfTimeIsUp();
 		const item = await emitPullRequestItem(ctx, it, latest);
 		latest = cursorBeforeUntil(item.latest, until, latest);
 		if (id && item.missing !== "failed") read.set(id, version);
 		if (item.emitted) emitted += 1;
-		if (item.missing === "failed") detailFailed += 1;
-		if (item.missing === "refused") refused += 1;
+		inspected.set(key, item.missing);
 	}
-	return { detailFailed, refused, emitted, evaluated, latest, stop: false };
+	return { emitted, latest, stop: false };
 }
 
 /**
@@ -2168,6 +2259,8 @@ async function readUnreadPulls(
  * stops it. Detects the search-API cap: if the first page reports a
  * `total_count` above {@link PR_SEARCH_RESULT_CAP}, the window's oldest
  * results are unreachable and the run is honestly incomplete for that window.
+ * Below the cap, a window that shows fewer different pull requests than it
+ * counts is read once more, as in {@link readAuthoredIssues}.
  */
 async function drainPrSearchWindow(
 	ctx: StreamCtx,
@@ -2178,22 +2271,26 @@ async function drainPrSearchWindow(
 	latestIn: string | null | undefined,
 	pageIndexStart: number,
 	read: Map<string, string>,
+	stopIfTimeIsUp: () => void,
 ): Promise<PrWindowResult & { pageIndexEnd: number }> {
-	let path: string | null = buildPrSearchPath(login, {
+	const firstPath = buildPrSearchPath(login, {
 		sinceParam,
 		...(createdRange ? { createdRange } : {}),
 	});
+	let path: string | null = firstPath;
+	let readTwice = false;
 	let stop = false;
 	let pageIndex = pageIndexStart;
 	let fetchedCount = 0;
-	let detailFailed = 0;
-	let refused = 0;
 	let emitted = 0;
-	let evaluated = 0;
 	let reportedTotal = 0;
 	let incompleteResults = false;
 	let latest = latestIn;
 	const visitedPaths = new Set<string>();
+	// Each pull request of this window, with why its details are missing, if so.
+	const inspected = new Map<string, PullDetailResult["missing"]>();
+	const missingFor = (reason: PullDetailResult["missing"]): number =>
+		[...inspected.values()].filter((missing) => missing === reason).length;
 	while (path && !stop) {
 		await guardGithubPagination(
 			ctx,
@@ -2201,6 +2298,7 @@ async function drainPrSearchWindow(
 			path,
 			pageIndex,
 			visitedPaths,
+			true,
 		);
 		const pageExtra = {
 			stream: "pull_requests",
@@ -2239,10 +2337,10 @@ async function drainPrSearchWindow(
 			return {
 				capTruncated: true,
 				incompleteResults,
-				detailFailed,
-				refused,
+				detailFailed: 0,
+				refused: 0,
 				emitted,
-				evaluated,
+				evaluated: 0,
 				fetched: fetchedCount,
 				reportedTotal,
 				latest,
@@ -2256,13 +2354,12 @@ async function drainPrSearchWindow(
 			until,
 			latest,
 			read,
+			inspected,
+			stopIfTimeIsUp,
 		);
 		({ latest } = result);
 		({ stop } = result);
-		detailFailed += result.detailFailed;
-		refused += result.refused;
 		emitted += result.emitted;
-		evaluated += result.evaluated;
 		fetchedCount += items.length;
 		await ctx.progress("Fetched GitHub pull requests page", {
 			stream: "pull_requests",
@@ -2276,14 +2373,30 @@ async function drainPrSearchWindow(
 		});
 		path = page.nextUrl;
 		pageIndex += 1;
+		// Short again after a second read: the count is taken to be wrong, as it
+		// would be on every later sync.
+		if (
+			!path &&
+			!readTwice &&
+			!incompleteResults &&
+			reportedTotal <= PR_SEARCH_RESULT_CAP &&
+			inspected.size < reportedTotal
+		) {
+			readTwice = true;
+			path = firstPath;
+			stop = false;
+			visitedPaths.clear();
+			fetchedCount = 0;
+			reportedTotal = 0;
+		}
 	}
 	return {
 		capTruncated: reportedTotal > PR_SEARCH_RESULT_CAP,
 		incompleteResults,
-		detailFailed,
-		refused,
+		detailFailed: missingFor("failed"),
+		refused: missingFor("refused"),
 		emitted,
-		evaluated,
+		evaluated: inspected.size,
 		fetched: fetchedCount,
 		reportedTotal,
 		latest,
@@ -2358,16 +2471,40 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 				latestUpdated,
 				pageIndex,
 				read,
+				() => {
+					// Only a full read has a place to save, and only past the last one.
+					if (
+						createdRange &&
+						(moved || read.size > readBefore) &&
+						ctx.budget?.shouldStop()
+					) {
+						throw new GithubTimeUpError();
+					}
+				},
 			);
 		} catch (error) {
 			const left = [...windows, ...owed].filter((window) => window !== undefined);
 			const readNow = read.size - readBefore;
+			// This run's own page limit or time ends the read at the same saved
+			// place as a rate limit. Without that, a history longer than
+			// the limit fails at the same page on every sync and never
+			// finishes.
+			const atPageLimit = error instanceof GithubPageCapError;
+			const atOwnLimit = atPageLimit || error instanceof GithubTimeUpError;
 			// Without anything new, or for a list of changes, the run fails as before.
 			if (
-				!isRateLimitExhausted(error) ||
+				(!isRateLimitExhausted(error) && !atOwnLimit) ||
 				left.length === 0 ||
 				!(moved || readNow > 0)
 			) {
+				if (atPageLimit) {
+					await failGithubPagination(
+						ctx,
+						"pull_requests",
+						"page_cap",
+						error.pageIndex,
+					);
+				}
 				throw error;
 			}
 			await savePrSearchPlace(
@@ -2386,6 +2523,9 @@ export async function collectPullRequests(ctx: StreamCtx): Promise<void> {
 					windows: left,
 				},
 				evaluatedTotal + readNow,
+				atOwnLimit
+					? "Some GitHub history remains to be read on a later sync."
+					: "GitHub asked for a pause, so a later sync reads the rest of your pull requests.",
 			);
 			return;
 		}
@@ -3034,6 +3174,7 @@ function stateForFullRefresh(
 export async function collectGithub(
 	{
 		collectionMode,
+		dropsPlaceBesideNotice,
 		state,
 		requested,
 		credentials,
@@ -3045,6 +3186,7 @@ export async function collectGithub(
 		reportStreamFailure,
 	}: CollectContext,
 	governor?: ConnectorHttpGovernor,
+	runBudget?: Pick<RunBudget, "shouldStop">,
 ): Promise<void> {
 	const token =
 		credentials.GITHUB_PERSONAL_ACCESS_TOKEN || credentials.GITHUB_TOKEN;
@@ -3055,6 +3197,9 @@ export async function collectGithub(
 	// interval (line 1 of the seam: restore).
 	const httpGovernor = governor ?? restoreGithubPacing(state);
 	const ctx: StreamCtx = {
+		budget: keepsPlaceOfStoppedRun({ dropsPlaceBesideNotice })
+			? (runBudget ?? startRunWallClockBudget())
+			: NO_RUN_LIMIT,
 		token,
 		state:
 			collectionMode === "full_refresh" ? stateForFullRefresh(state) : state,
@@ -3118,10 +3263,11 @@ export async function collectGithub(
 				return;
 			}
 			// A failed sync loses every place saved in it. So a later list that
-			// meets the same pause ends alone, and the pull requests go on next time.
-			const samePause = ctx.pausedAtPlace && isRateLimitExhausted(error);
+			// another sync can still read ends alone, and the list with the saved
+			// place goes on next time.
+			const endsAlone = ctx.pausedAtPlace && isWorthAnotherTry(error);
 			if (
-				!samePause &&
+				!endsAlone &&
 				!(error instanceof Error && unreadGithubResponses.has(error))
 			)
 				throw error;

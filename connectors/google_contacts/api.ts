@@ -56,6 +56,7 @@ export class PeopleSyncTokenExpiredError extends Error {
 }
 
 export interface PersonName {
+	readonly primary?: true;
 	readonly displayName: string | null;
 	readonly familyName: string | null;
 	readonly givenName: string | null;
@@ -156,6 +157,9 @@ function toName(value: unknown): PersonName {
 	const obj = asObject(value);
 	return {
 		displayName: asString(obj.displayName),
+		...(asObject(obj.metadata).primary === true
+			? { primary: true as const }
+			: {}),
 		familyName: asString(obj.familyName),
 		givenName: asString(obj.givenName),
 	};
@@ -200,9 +204,20 @@ function toPartialDate(value: unknown): PartialDate | null {
 	return month && day ? `--${month}-${day}` : null;
 }
 
+/** Only metadata.primary is global across the merged Person's sources.
+ * sourcePrimary may mark several values, one in each source. A primary entry
+ * without a value does not hide the first one. */
+function primaryValue(
+	value: unknown,
+	read: (item: Record<string, unknown>) => string | null,
+): string | null {
+	const items = asArray(value).map(asObject);
+	const primary = items.find((item) => asObject(item.metadata).primary === true);
+	return (primary && read(primary)) ?? (items[0] ? read(items[0]) : null);
+}
+
 function firstBirthday(value: unknown): string | null {
-	const first = asObject(asArray(value)[0]);
-	return toPartialDate(first.date) ?? asString(first.text);
+	return primaryValue(value, (item) => toPartialDate(item.date) ?? asString(item.text));
 }
 
 function toEvent(value: unknown): PersonEvent {
@@ -225,18 +240,15 @@ function toImClient(value: unknown): PersonImClient {
 }
 
 function firstPhotoUrl(value: unknown): string | null {
-	const first = asObject(asArray(value)[0]);
-	return asString(first.url);
+	return primaryValue(value, (item) => asString(item.url));
 }
 
 function firstBiography(value: unknown): string | null {
-	const first = asObject(asArray(value)[0]);
-	return asString(first.value);
+	return primaryValue(value, (item) => asString(item.value));
 }
 
 function firstNickname(value: unknown): string | null {
-	const first = asObject(asArray(value)[0]);
-	return asString(first.value);
+	return primaryValue(value, (item) => asString(item.value));
 }
 
 function membershipGroupIds(value: unknown): string[] {
@@ -435,6 +447,12 @@ export class GooglePeopleClient {
 				throw new PeopleSyncTokenExpiredError();
 			throw new PeopleApiError(response.status, text.slice(0, 500));
 		}
-		return text ? JSON.parse(text) : {};
+		if (!text) return {};
+		try {
+			return JSON.parse(text);
+		} catch {
+			// Typed, so the sync tries again. The answer may hold private text.
+			throw new PeopleApiError(response.status, "invalid JSON");
+		}
 	}
 }

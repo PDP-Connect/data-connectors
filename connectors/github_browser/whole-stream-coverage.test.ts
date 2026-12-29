@@ -2,11 +2,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { StreamCoverageObserver } from "../../packages/polyfill-connectors/src/stream-coverage.ts";
 import { runConnectorProtocolSubprocess } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { assertLeftOut } from "../_conformance/host-model/left-out.ts";
 import { githubLink } from "./api-link-fixture.ts";
 import { collectGitHubBrowser } from "./collector.ts";
 import type { BrowserServices } from "./types.ts";
@@ -125,3 +127,16 @@ test("the real runtime names every whole stream in DONE.covered", async () => {
 	assert.equal(done.status, "succeeded");
 	assert.deepEqual([...done.covered].sort(), WHOLE.filter(stream => streams.includes(stream)));
 });
+
+test("each kind of data left out, and turned on again", () =>
+	assertLeftOut(() => ({
+		manifest: JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8")),
+		streams: ALL,
+		collect: (ctx) => collectGitHubBrowser(
+			{ ...ctx, requested: new Set(ctx.requested.keys()), state: structuredClone(ctx.state), emittedAt: new Date().toISOString() },
+			{
+				openPage: async (url) => ({ requestedUrl: url, currentUrl: url, html: resolveFixture(url).body }),
+				fetchPublicJson: fixtureApi, now: () => new Date(), sleep: async () => undefined,
+			},
+		),
+	})));

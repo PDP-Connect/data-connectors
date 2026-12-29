@@ -18,6 +18,8 @@ import {
 	makeRecordingEmit,
 	type RecordingEmit,
 } from "../../packages/polyfill-connectors/src/test-harness.ts";
+import { desktop, server } from "../_conformance/host-model/hosts.ts";
+import { runSyncs } from "../_conformance/host-model/run-syncs.ts";
 import { collect, probeSession, walkGap } from "./index.ts";
 import { SCHEMAS, validateRecord } from "./schemas.ts";
 
@@ -218,6 +220,7 @@ async function run(
 		recoveryOnly?: boolean;
 		gapPages?: DetailGapStartEntry[][];
 		scopes?: Record<string, Omit<StreamScope, "name">>;
+		replacesLists?: boolean;
 	} = {},
 ): Promise<Run> {
 	const harness = makeRecordingEmit(validateRecord);
@@ -240,6 +243,7 @@ async function run(
 			emitRecord: harness.emitRecord,
 			detailGaps: options.detailGaps ?? [],
 			recoveryOnly: options.recoveryOnly === true,
+			replacesLists: options.replacesLists === true,
 			reportStreamFailure: async (stream, message, opts = {}) => {
 				failures.push({
 					stream,
@@ -566,6 +570,277 @@ test("review 1 #8: metadata that arrives within the budget proves the group inve
 	assert.deepEqual(r.failures, []);
 });
 
+test("a group whose member list has not loaded is not saved with no members", async () => {
+	const r = await run({
+		chats: () => [chatRow(PEER), chatRow(GROUP)],
+		groups: () => [
+			{ id: GROUP, subject: "Synthetic group", participants: null },
+		],
+	});
+	assert.deepEqual(recordsOf(r, "groups"), []);
+	assert.equal(stateOf(r, "groups"), undefined);
+	assert.deepEqual(r.failures, []);
+	assert.deepEqual(shortCount(r), [1, 0]);
+	assert.ok(recordsOf(r, "messages").length > 0);
+});
+
+test("a group with no chat and no member list is never saved, and holds nothing back", async () => {
+	const world = (groups: unknown[]) => ({
+		chats: () => [chatRow(PEER)],
+		groups: () => groups,
+	});
+	// The only group, which the person left, over two syncs: not saved, no
+	// failure, and the list is not called complete.
+	for (let sync = 0; sync < 2; sync++) {
+		const r = await run(
+			world([{ id: GROUP, subject: "Synthetic group", participants: null }]),
+		);
+		assert.deepEqual(recordsOf(r, "groups"), []);
+		assert.deepEqual(r.failures, []);
+		assert.equal(stateOf(r, "groups"), undefined);
+		assert.deepEqual(shortCount(r), [1, 0]);
+	}
+});
+
+test("full refreshes of the desktop app keep a group you have left, with its members", async () => {
+	const members = [{ id: MEMBER, is_admin: false, is_super_admin: false }];
+	let left = false;
+	const notices: unknown[][] = [];
+	const { syncs } = await runSyncs({
+		host: desktop,
+		manifest: JSON.parse(
+			readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
+		),
+		validateRecord,
+		streams: ["groups"],
+		collect: async (ctx) => {
+			const sent: unknown[] = [];
+			notices.push(sent);
+			const { page } = fakePage({
+				chats: () => (left ? [chatRow(PEER)] : [chatRow(PEER), chatRow(GROUP)]),
+				groups: () => [
+					{ id: GROUP, subject: "Synthetic group", participants: left ? null : members },
+				],
+			});
+			await collect(
+				{
+					...ctx,
+					page: page as Parameters<typeof collect>[0]["page"],
+					detailGaps: [],
+					recoveryOnly: false,
+					emit: async (message) => {
+						if (message.type === "SKIP_RESULT") sent.push(message.reason);
+						await ctx.emit(message);
+					},
+				} as Parameters<typeof collect>[0],
+				TIMINGS,
+			);
+		},
+		fullRefresh: [1, 2, 3],
+		changes: {
+			2: () => {
+				left = true;
+			},
+		},
+		rows: () => ({ groups: [GROUP] }),
+		maxSyncs: 3,
+	});
+	assert.deepEqual(
+		syncs.map(({ keys }) => keys.groups),
+		[[GROUP], [GROUP], [GROUP]],
+	);
+	assert.deepEqual(notices, [[], ["temporary_unavailable"], ["temporary_unavailable"]]);
+});
+
+const LOADED_GROUP = "120363000000000009@g.us";
+const OTHER_MEMBER = "15550000004@c.us";
+const person = (id: string) => ({ id, is_admin: false, is_super_admin: false });
+
+/** The groups stream's [considered, covered], when the run reports it. */
+const shortCount = (r: Run) =>
+	messagesOf(r, "DETAIL_COVERAGE")
+		.filter((m) => m.stream === "groups")
+		.flatMap((m) => [m.considered, m.covered]);
+
+/** A group you left but did not delete: still a chat, never a member list. */
+test("a group you left but still have the chat of fails no sync and loses nothing", async () => {
+	// Alone, and beside a group that has its list.
+	for (const others of [[], [LOADED_GROUP]]) {
+		let left = false;
+		let sync = 0;
+		const notices: string[][] = [];
+		const { syncs } = await runSyncs({
+			host: desktop,
+			manifest: JSON.parse(
+				readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
+			),
+			validateRecord,
+			streams: ["chats", "messages", "groups", "contacts"],
+			collect: async (ctx) => {
+				const sent: string[] = [];
+				notices.push(sent);
+				sync += 1;
+				const { page } = fakePage({
+					chats: () => [PEER, GROUP, ...others].map((id) => chatRow(id)),
+					// One more message in each chat at each sync.
+					walk: (id) =>
+						completeWalk(
+							id,
+							Array.from({ length: sync }, (_, n) => messageRow(id, n + 1)),
+						),
+					groups: () => [
+						{ id: GROUP, subject: "Synthetic group", participants: left ? null : [person(MEMBER)] },
+						...others.map((id) => ({ id, subject: "Synthetic group", participants: [person(OTHER_MEMBER)] })),
+					],
+				});
+				await collect(
+					{
+						...ctx,
+						page: page as Parameters<typeof collect>[0]["page"],
+						detailGaps: [],
+						recoveryOnly: false,
+						emit: async (message) => {
+							if (message.type === "SKIP_RESULT") sent.push(String(message.stream));
+							await ctx.emit(message);
+						},
+					} as Parameters<typeof collect>[0],
+					TIMINGS,
+				);
+			},
+			fullRefresh: [5, 6, 7],
+			changes: {
+				2: () => {
+					left = true;
+				},
+			},
+			rows: () => ({ groups: [GROUP, ...others] }),
+			maxSyncs: 7,
+		});
+		assert.deepEqual(
+			syncs.map(({ end }) => end),
+			Array(7).fill("succeeded"),
+		);
+		for (const [index, { keys }] of syncs.entries()) {
+			assert.deepEqual([...(keys.groups ?? [])].sort(), [GROUP, ...others]);
+			assert.ok(keys.contacts?.includes(MEMBER));
+			assert.equal(keys.messages?.length, (2 + others.length) * (index + 1));
+		}
+		const full = ["groups", "contacts"];
+		assert.deepEqual(notices, [[], [], [], [], full, full, full]);
+	}
+});
+
+test("a member list that is only slow is saved at the next sync, and nothing is said", async () => {
+	// One list of two is slow, then both are.
+	for (const [otherSlow, loaded] of [
+		[false, false],
+		[false, true],
+		[true, false],
+		[true, true],
+	] as const) {
+		const listed = (id: string, member: string, slow: boolean) => ({
+			id,
+			subject: "Synthetic group",
+			participants: slow && !loaded ? null : [person(member)],
+		});
+		const r = await run({
+			chats: () => [chatRow(PEER), chatRow(GROUP), chatRow(LOADED_GROUP)],
+			groups: () => [
+				listed(GROUP, MEMBER, true),
+				listed(LOADED_GROUP, OTHER_MEMBER, otherSlow),
+			],
+		});
+		assert.deepEqual(r.failures, []);
+		assert.deepEqual(messagesOf(r, "SKIP_RESULT"), []);
+		const none = otherSlow && !loaded;
+		assert.deepEqual(
+			recordsOf(r, "groups").map((g) => g.data.id).sort(),
+			loaded ? [GROUP, LOADED_GROUP] : none ? [] : [LOADED_GROUP],
+		);
+		assert.equal(stateOf(r, "groups") === undefined, none);
+		assert.deepEqual(shortCount(r), loaded ? [] : [2, none ? 0 : 1]);
+		assert.ok(stateOf(r, "contacts"));
+	}
+});
+
+test("a group with no member list never lets the list read complete, beside one that has its list", async () => {
+	const limited = { name: "groups", resources: [GROUP] };
+	for (const { host, stream, fullRefresh, syncCount, count, notices, stored } of [
+		// Three ordinary syncs and a full refresh in the current app.
+		{ host: server, stream: "groups", fullRefresh: [4], syncCount: 4, count: [2, 1], notices: [], stored: [LOADED_GROUP] },
+		// A full refresh in an app that replaces its lists: the notice says it.
+		{ host: desktop, stream: "groups", fullRefresh: [1], syncCount: 1, count: [], notices: ["temporary_unavailable"], stored: [LOADED_GROUP] },
+		// A sync limited to the group with no list.
+		{ host: server, stream: limited, fullRefresh: [], syncCount: 1, count: [1, 0], notices: [], stored: [] },
+	]) {
+		const said: unknown[][] = [];
+		const { faults, syncs } = await runSyncs({
+			host,
+			manifest: JSON.parse(
+				readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
+			),
+			validateRecord,
+			streams: [stream],
+			collect: async (ctx) => {
+				const sent: unknown[] = [];
+				const counts: unknown[] = [];
+				said.push([counts, sent]);
+				const { page } = fakePage({
+					chats: () => [PEER, GROUP, LOADED_GROUP].map((id) => chatRow(id)),
+					groups: () => [
+						{ id: GROUP, subject: "Synthetic group", participants: null },
+						{ id: LOADED_GROUP, subject: "Synthetic group", participants: [person(MEMBER)] },
+					],
+				});
+				await collect(
+					{
+						...ctx,
+						page: page as Parameters<typeof collect>[0]["page"],
+						detailGaps: [],
+						recoveryOnly: false,
+						emit: async (message) => {
+							if (message.type === "SKIP_RESULT") sent.push(message.reason);
+							if (message.type === "DETAIL_COVERAGE") counts.push(message.considered, message.covered);
+							await ctx.emit(message);
+						},
+					} as Parameters<typeof collect>[0],
+					TIMINGS,
+				);
+			},
+			fullRefresh,
+			rows: () => ({ groups: [GROUP, LOADED_GROUP] }),
+			maxSyncs: syncCount,
+		});
+		assert.deepEqual(said, Array(syncCount).fill([count, notices]));
+		assert.deepEqual(syncs.map(({ keys }) => keys.groups ?? []), Array(syncCount).fill(stored));
+		assert.ok(!syncs.some(({ complete }) => complete.includes("groups")));
+		assert.ok(!faults.some(({ check }) => check === "false_complete"));
+	}
+});
+
+test("only an app that replaces its list is told of groups with no member list, once, with their number", async () => {
+	const kept = "such as";
+	const unloaded = (n: number) =>
+		[GROUP, "120363000000000002@g.us"]
+			.slice(0, n)
+			.map((id) => ({ id, subject: "Synthetic group", participants: null }));
+	for (const [count, replacesLists, expected] of [
+		[1, true, [`1 group, ${kept} one you left, has no member list on WhatsApp Web. Your saved groups are kept.`]],
+		[2, true, [`2 groups, ${kept} ones you left, have no member list on WhatsApp Web. Your saved groups are kept.`]],
+		[1, false, []],
+		[2, false, []],
+	] as const) {
+		const r = await run(
+			{ chats: () => [chatRow(PEER)], groups: () => unloaded(count) },
+			{ replacesLists },
+		);
+		const said = [...messagesOf(r, "SKIP_RESULT"), ...messagesOf(r, "PROGRESS")]
+			.filter((m) => m.stream === "groups")
+			.map((m) => m.message);
+		assert.deepEqual(said, expected);
+	}
+});
+
 // ─── #9 run-level statuses ───────────────────────────────────────────────
 
 const statusWalk = (status: number) => (id: string) => ({
@@ -643,6 +918,9 @@ function probePage(url: string, signedIn: boolean) {
 		location: { origin },
 		window: {
 			require: (name: string) => {
+				if (name === "WAWebStreamModel") return { Stream: { mode: "MAIN" } };
+				if (name === "WAWebCollections")
+					return { Chat: { getModelsArray: () => [] } };
 				if (name !== "WAWebUserPrefsMeUser")
 					throw new Error(`no module ${name}`);
 				return {
@@ -1323,7 +1601,9 @@ test("empty and fractional media values are stored as unknown, not refused", asy
 test("a group whose owner id is empty is imported with no owner", async () => {
 	const r = await run({
 		chats: () => [chatRow(GROUP)],
-		groups: () => [{ id: GROUP, subject: "Synthetic", owner: "" }],
+		groups: () => [
+			{ id: GROUP, subject: "Synthetic", owner: "", participants: [] },
+		],
 	});
 	assert.equal(recordsOf(r, "groups")[0]?.data.owner, null);
 	assert.deepEqual(r.failures, []);

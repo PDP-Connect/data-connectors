@@ -7,6 +7,7 @@ import {
 	adsLeftOutMessage,
 	buildWatchHistoryRecord,
 	hashWatchHistoryId,
+	isAdEntry,
 	type WatchHistoryEntry,
 } from "./youtube-watch-history.ts";
 
@@ -49,9 +50,10 @@ test("an ad gives no record, and the same video without the mark keeps its id", 
 	assert.equal(buildWatchHistoryRecord(ad), null);
 	assert.equal(buildWatchHistoryRecord(video)?.id, id);
 	assert.equal(buildWatchHistoryRecord(other)?.id, id);
-	assert.equal(adsLeftOutMessage([video, other]), null);
+	assert.deepEqual([ad, video, other].map(isAdEntry), [true, false, false]);
+	assert.equal(adsLeftOutMessage(0), null);
 	assert.equal(
-		adsLeftOutMessage([ad, video, ad]),
+		adsLeftOutMessage(2),
 		"Left out 2 ads that the watch history lists as watched",
 	);
 });

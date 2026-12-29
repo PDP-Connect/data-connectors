@@ -110,7 +110,7 @@ const noiseOf = (run: ConnectorSubprocessResult): EmittedMessage[] =>
 
 /** A STATE's cursor without its hint for the next run's walk, which the collector tests check. */
 const withoutHint = (m: StateMessage): Record<string, unknown> => {
-	const { under_way: _, ...cursor } = m.cursor as Record<string, unknown>;
+	const { under_way: _, watched: __, ...cursor } = m.cursor as Record<string, unknown>;
 	return cursor;
 };
 

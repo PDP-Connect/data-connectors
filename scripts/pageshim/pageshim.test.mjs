@@ -44,6 +44,10 @@ const NODE_ONLY = new Set([
 	"os",
 	"patchright",
 	"readline",
+	// whatsapp_web loads its backup reader only when a backup folder is given.
+	"stream",
+	"stream/promises",
+	"zlib",
 ]);
 const manifestOf = (name) =>
 	JSON.parse(
@@ -82,6 +86,9 @@ const PARTIAL_FIXTURE_SCOPES = {
 		"instagram.post_likes",
 		"instagram.ads",
 	],
+	// Only a backup folder gives these, which a phone has not: see "whatsapp_web:
+	// a phone says that attachments need a backup" below.
+	whatsapp_web: ["whatsapp_web.attachments"],
 };
 
 function assertCleanRun(run) {
@@ -372,6 +379,37 @@ for (const name of pageShimConnectors(
 		});
 	});
 }
+
+test("whatsapp_web: a phone says that attachments need a backup", {
+	timeout: 60_000,
+}, async () => {
+	const { pageshimCase: c } = await import("./fixtures/whatsapp_web.mjs");
+	const built = await buildPageshim({
+		connector: "whatsapp_web",
+		outfile: join(out, "whatsapp_web-attachments.js"),
+	});
+	const r = await runHarness({
+		bundle: built.outfile,
+		fixtures: c.fixtures,
+		scopes: manifestScopes("whatsapp_web"),
+	});
+	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+	assertCleanRun(r);
+	assert.equal(r.data.error, undefined);
+	assert.deepEqual(
+		r.result.errors.map(({ scope, code, disposition }) => ({ scope, code, disposition })),
+		[
+			{
+				scope: "whatsapp_web.attachments",
+				code: "backup_deferred",
+				disposition: "omitted",
+			},
+		],
+	);
+	// The other lists are whole.
+	assert.deepEqual(r.result.exportSummary, c.exportSummary);
+	for (const scope of c.scopes) assert.ok(r.result[scope], `missing ${scope}`);
+});
 
 test("oura_browser: a sign-in after 45 s outlives the 30 s bridge-call timeout", {
 	timeout: 180_000,
@@ -3207,9 +3245,10 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
 					url.searchParams.get("per_page") !== "1"
 				) {
 					requests.push(url.searchParams.get("page"));
-					// Diagnose an unnecessary next read immediately, rather than
-					// letting a repeated fixture consume the parent timeout.
-					if (requests.length > 1) {
+					// This host replaces its list, so page 1 is read once more to
+					// confirm the total. Diagnose any further read immediately, rather
+					// than letting a repeated fixture consume the parent timeout.
+					if (requests.length > 2) {
 						return {
 							status: 503,
 							contentType: "text/html",
@@ -3220,7 +3259,7 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
 				return expectedSinglePage(raw);
 			}, "strava-page1-unreadable");
 			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-			assert.deepEqual(requests, ["1"]);
+			assert.deepEqual(requests, ["1", "1"]);
 			assert.deepEqual(r.data.scopeCounts, {
 				"strava.activities": { found: 0, ok: false },
 			});
@@ -3649,7 +3688,7 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 		states = r.states;
 	});
 
-	await t.test("a later run stops at the first collected post and does not scroll", async () => {
+	await t.test("a later run stops after a few collected posts and reads no further page", async () => {
 		const { fixtures, requests } = observed();
 		const r = await runHarness({
 			bundle: built.outfile,
@@ -3664,11 +3703,11 @@ test("x_browser: STATE, the stop conditions and the narrow layout on the PageShi
 		assert.equal(r.result["x.profile"].records.length, 1);
 		for (const scope of ["x.posts", "x.likes", "x.bookmarks"])
 			assert.equal(r.result[scope], undefined, scope);
-		// The likes list is taller than the window, so only a scroll makes the
-		// app ask for its second page. The connector did not scroll.
+		// An old post liked again can stand on top, so the run looks at four
+		// posts it knows. They reach into the second page, not the third.
 		assert.deepEqual(
 			requests.filter((request) => request.startsWith("Likes")),
-			["Likes"],
+			["Likes", "Likes@synthetic-likes-bottom-1"],
 		);
 	});
 
@@ -4795,7 +4834,10 @@ test("meta: independent streams preserve posts gaps, WebCrypto ids and accepted 
   for (const error of result.errors) {
    assert.match(error.reason, /passive GraphQL.*page-minted/);
   }
-  assert.deepEqual(r.stateMessages.map(m => m.stream), ["instagram.following", "instagram.ads"]);
+  assert.deepEqual(r.stateMessages.map(m => m.stream), ["instagram.profile", "instagram.following", "instagram.ads"]);
+  // The profile position is one digest and carries no profile field.
+  assert.deepEqual(Object.keys(r.states["instagram.profile"]), ["enrichment_seen"]);
+  assert.match(r.states["instagram.profile"].enrichment_seen, /^[0-9a-f]{64}$/);
   assert.deepEqual(r.states["instagram.following"], {});
   assert.deepEqual(r.states["instagram.ads"], {});
   const scope = async name => resultStreaming
@@ -4871,6 +4913,48 @@ test("meta: late logout remains a terminal session failure on both hosts", {time
    assert.equal(r.result["instagram.following"], undefined);
    assert.equal(r.result.exportSummary.count, 0);
   }
+ }
+});
+
+test("meta: at the end only a refusal, a login page or another account asks for a new sign-in", {timeout: 180_000}, async () => {
+ const {createMetaFixtures, owner} = await import("./fixtures/meta.mjs");
+ const built = await buildPageshim({connector: "meta", outfile: join(out, "meta-last-read.js")});
+ const page = (body, status = 200) => ({status, contentType: "text/html", body: `<!doctype html><body>${body}</body>`});
+ const viewer = data => page(`<script type="application/json" data-sjs>${JSON.stringify(["PolarisViewer", data.id, {data}])}</script>`);
+ const atEnd = answer => read => read >= 4 ? answer : undefined;
+ const cases = [
+  // The ads pages name no owner, so their list depends on this last read too.
+  {name: "server error at the end", webInfo: atEnd(page("", 503)), signIn: false, streams: ["following", "ads"]},
+  {name: "page without an account at the end", webInfo: atEnd(page("Something went wrong")), signIn: false},
+  {name: "server error at the start", webInfo: read => read >= 2 && read <= 4 ? page("", 503) : undefined, signIn: false},
+  {name: "refused at the end", webInfo: atEnd(page("", 401)), signIn: true},
+  {name: "forbidden at the end", webInfo: atEnd(page("", 403)), signIn: true},
+  {name: "login page at the end", webInfo: atEnd(page('<form><input type="password"></form>')), signIn: true},
+  {name: "another account at the end", webInfo: atEnd(viewer({...owner, id: "other", username: "other"})), signIn: true},
+  {name: "lost at the start, then two accounts", webInfo: read => read >= 2 && read <= 4 ? page("", 503) : read >= 6 ? viewer({...owner, id: "other", username: "other"}) : undefined, signIn: true},
+  {name: "another account in the middle, lost at the end", webInfo: read => read === 3 ? viewer({...owner, id: "other", username: "other"}) : read >= 4 ? page("", 503) : undefined, signIn: true},
+  {name: "one lost answer at the end", webInfo: read => read === 4 ? page("", 503) : undefined, complete: true},
+ ];
+ for (const c of cases) {
+  const scopes = (c.streams ?? ["following"]).map(name => "instagram." + name);
+  const r = await runHarness({bundle: built.outfile, fixtures: createMetaFixtures({webInfo: c.webInfo}),
+   scopes, initialState: {"instagram.following": {old: true}}});
+  assertCleanRun(r);
+  if (c.complete) {
+   assert.deepEqual(r.stateMessages.map(m => m.stream), scopes, c.name);
+   assert.deepEqual(r.result.errors, [], c.name);
+   continue;
+  }
+  assert.deepEqual(r.stateMessages, [], c.name);
+  assert.deepEqual(r.states, {"instagram.following": {old: true}}, c.name);
+  assert.doesNotMatch(r.data.status ?? "", /^Complete!/, c.name);
+  if (c.signIn) {
+   assert.equal(r.data.error, "meta_session_required: Instagram authentication was rejected or challenged during this run", c.name);
+   continue;
+  }
+  assert.doesNotMatch(JSON.stringify([r.data, r.result.errors]), /meta_session_required|manual_action_required|auth_failed/, c.name);
+  assert.deepEqual(r.result.errors.map(e => e.scope), scopes, c.name);
+  for (const error of r.result.errors) assert.match(error.reason, /did not say which account is signed in/, c.name);
  }
 });
 
@@ -5478,8 +5562,10 @@ test("meta: following past the page budget resumes on the next PageShim run", {t
  for (let i = 1; i < 200; i++) byMaxId["m" + i] = page(i + 1, "m" + (i + 1));
  byMaxId.m200 = page(201, null);
  const fixtures1 = createMetaFixtures({total: 201, followingByMaxId: byMaxId});
+ // A 30s bridge wait becomes 3s, leaving room for a loaded browser and
+ // the real 100ms navigation delay. The 200-page limit is unchanged.
  const r1 = await runHarness({bundle: built.outfile, fixtures: fixtures1,
-  scopes: ["instagram.following"], initialState: {"instagram.following": {}}, timerScale: 0.01, gotoDelayMs: 100});
+  scopes: ["instagram.following"], initialState: {"instagram.following": {}}, timerScale: 0.1, gotoDelayMs: 100});
  assertCleanRun(r1);
  assert.equal(r1.data.error, undefined);
  assert.match(r1.data.status, /^Partial:/);
@@ -5493,7 +5579,7 @@ test("meta: following past the page budget resumes on the next PageShim run", {t
  const fixtures2 = createMetaFixtures({total: 202, followingByMaxId: {
   "": head2, m200: page(201, null)}});
  const r2 = await runHarness({bundle: built.outfile, fixtures: fixtures2,
-  scopes: ["instagram.following"], initialState: r1.states, timerScale: 0.01, gotoDelayMs: 100});
+  scopes: ["instagram.following"], initialState: r1.states, timerScale: 0.1, gotoDelayMs: 100});
  assertCleanRun(r2);
  assert.equal(r2.data.error, undefined);
  assert.match(r2.data.status, /^Complete!/);

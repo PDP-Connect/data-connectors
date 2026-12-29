@@ -145,13 +145,28 @@ type SessionState =
 	| { kind: "off_origin" }
 	| { kind: "unknown" };
 
+/**
+ * Run a page function where the site's own variables exist. Patchright runs
+ * `evaluate` in an isolated world by default: it shares the document, but
+ * `window.ap` is undefined there. The phone host ignores the extra arguments.
+ */
+function evaluateInMainWorld<R, A>(
+	page: Pick<Page, "evaluate">,
+	fn: (arg: A) => R | Promise<R>,
+	arg: A,
+): Promise<R> {
+	// Patchright's fourth `evaluate` argument is `isolatedContext`.
+	return Reflect.apply(page.evaluate, page, [fn, arg, undefined, false]);
+}
+
 /** Read `window.ap.config` from the current page without navigating. */
 export async function readSessionState(
 	page: PageHandle,
 ): Promise<SessionState> {
 	let shell: { origin: string; config: unknown } | null;
 	try {
-		shell = await page.evaluate(
+		shell = await evaluateInMainWorld(
+			page,
 			(args: { op: "session" }) => {
 				void args;
 				const ap = (globalThis as { ap?: { config?: unknown } }).ap;
@@ -635,7 +650,26 @@ async function emitInventory(
 		});
 		return;
 	}
-	await ctx.emit(buildFullScanCoverageMessage(stream, considered));
+	if (
+		details.expectedCount === null &&
+		(ctx.collectionMode === undefined || ctx.replacesLists)
+	) {
+		// Nothing shows that the export is whole. The phone replaces a list on a
+		// completeness message; the desktop app replaces one without a notice.
+		// The next sync reads the whole export again, so the position may move.
+		for (const message of notedMissing({
+			ctx,
+			stream,
+			reason: "mountain_project_count_unchecked_deferred",
+			message: `The ${stream === TICKS ? "ticks" : "saved routes"} could not be checked against the count on your Mountain Project profile page, which showed no exact count. Everything in the export was saved.`,
+			considered,
+			covered: considered,
+			notedInState: true,
+		}))
+			await ctx.emit(message);
+	} else {
+		await ctx.emit(buildFullScanCoverageMessage(stream, considered));
+	}
 	// A saved record the whole list no longer carries was removed on Mountain
 	// Project, or its tick was moved to another day and now has another id. Only
 	// a list of the same account that has exactly as many entries as the profile

@@ -12,13 +12,19 @@ test("malformed location collection is reported without success progress or chec
 	const from = source.indexOf("async function collectLocationHistory(");
 	const to = source.indexOf("\n}\n", from);
 	assert.ok(from >= 0 && to > from);
+	const read = { unreadable: 0, withoutList: 0 };
 	const events: Record<string, unknown>[] = [];
 	const fn = runInNewContext(
 		stripTypeScriptTypes(source.slice(from, to + 2)) +
 			"\ncollectLocationHistory",
 		{
 			findLocationFiles: () => ["synthetic.json"],
-			readJsonIf: async () => ({ locations: { invalid: true } }),
+			startHistoryRead: () => read,
+			readEntries: () => {
+				read.withoutList += 1;
+				read.unreadable += 1;
+				return [];
+			},
 			emitCoverageProgress: async (
 				_emit: unknown,
 				fact: Record<string, unknown>,

@@ -1147,3 +1147,82 @@ test("after an earlier or removed start date, the older messages arrive, once", 
 		assert.deepEqual(texts(next.messages), []);
 	});
 });
+
+test("reactions chosen after the messages arrive once for every message, also after a break", async () => {
+	await withHarness(async (h) => {
+		const liked = (text: string) =>
+			said(text, { reactions: [{ name: "tada", count: 1, users: ["U1"] }] });
+		await h.seed(
+			h.baseArchive,
+			OWN +
+				C1 +
+				messageSql("C1", ts(9), 1, liked("first")) +
+				messageSql("C1", ts(8), 1, liked("second")) +
+				chunkSql(2, "C2") +
+				channelSql("C2", 2) +
+				messageSql("C2", ts(7), 2, liked("other channel")),
+		);
+		const env = { PDPP_SLACK_SKIP_SLACKDUMP: "1" };
+		const reactions = (messages: EmittedMessage[]) =>
+			messages.filter((m) => m.type === "RECORD" && m.stream === "reactions")
+				.length;
+		const both = ["messages", "reactions"];
+
+		const first = await h.run({ env });
+		assert.equal(reactions(first.messages), 0);
+		const chosen = await h.run({
+			env,
+			state: nextState(first.messages),
+			streams: both,
+		});
+		assert.equal(reactions(chosen.messages), 3);
+		assert.deepEqual(texts(chosen.messages), []);
+		const quiet = await h.run({
+			env,
+			state: nextState(chosen.messages),
+			streams: both,
+		});
+		assert.equal(reactions(quiet.messages), 0);
+
+		// Taken off for one sync, in which a message with a reaction arrives.
+		const archive = new DatabaseSync(join(h.baseArchive, "slackdump.sqlite"));
+		archive.exec(
+			chunkSql(3, "C1") + messageSql("C1", ts(1), 3, liked("meanwhile")),
+		);
+		archive.close();
+		const without = await h.run({ env, state: nextState(quiet.messages) });
+		assert.deepEqual(texts(without.messages), ["meanwhile"]);
+		const back = await h.run({
+			env,
+			state: nextState(without.messages),
+			streams: both,
+		});
+		assert.equal(reactions(back.messages), 4);
+		assert.deepEqual(texts(back.messages), []);
+
+		// Only the reactions: the position of the messages stays where it is.
+		const alone = await h.run({
+			env,
+			state: nextState(without.messages),
+			streams: ["reactions"],
+		});
+		assert.equal(reactions(alone.messages), 4);
+		const aloneAgain = await h.run({
+			env,
+			state: nextState(alone.messages),
+			streams: ["reactions"],
+		});
+		assert.equal(reactions(aloneAgain.messages), 0);
+
+		// An older version did not save what it had read with the messages.
+		const { read_with: _none, ...older } = nextState(back.messages)
+			.messages as Record<string, unknown>;
+		const updated = await h.run({
+			env,
+			state: { messages: older },
+			streams: both,
+		});
+		assert.equal(reactions(updated.messages), 4);
+		assert.deepEqual(texts(updated.messages), []);
+	});
+});

@@ -9,7 +9,7 @@
 	},
 	"connector_key": "youtube-takeout",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/youtube-takeout",
-	"version": "0.1.10",
+	"version": "0.1.11",
 	"display_name": "YouTube",
 	"brand": {
 		"icon": "icon.svg",
@@ -345,6 +345,7 @@
 		"records_unreadable": "Some entries in your export couldn't be read and were skipped — everything else imported normally.",
 		"source_unreadable": "The import folder contains a .zip, not an extracted export. Extract it and point the import directory at the extracted contents.",
 		"export_file_damaged": "This file is damaged or incomplete. Download the export again.",
+		"export_file_unreadable": "A file in your export could not be read to its end. Import it again.",
 		"playlist_not_identified": "Some playlist videos were imported without a link to their playlist, because the export doesn't say which playlist they belong to.",
 		"file_not_found_in_export": "This stream's expected file was not found in your Takeout export. Google's Takeout export contents can vary; check the expected path and report a mismatch if you expected data here."
 	}

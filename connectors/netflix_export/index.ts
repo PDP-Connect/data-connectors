@@ -43,10 +43,12 @@ import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/conn
 import type { CollectContext } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
+	AMBIGUOUS_DATE_ORDER_MESSAGE,
 	buildViewingActivityRecord,
 	detectViewingActivitySchema,
 	directHistoryOccurrences,
 	extractViewingActivityArtifactFromFile,
+	hasAmbiguousDirectHistoryDates,
 	inferDirectHistoryDateOrderFromRows,
 	parseCSVContentForValidation,
 	parseCSVFile,
@@ -69,18 +71,22 @@ const UPLOADED_ARTIFACT_RE = /\.(csv|zip)$/i;
  * CONTENT_INTERACTION/ViewingActivity.csv directory layout.
  */
 function findUploadedArtifact(importDir: string): string | null {
-	let entries: string[];
 	try {
-		entries = readdirSync(importDir, { withFileTypes: true })
+		// The newest first: a previous upload stays beside the new one, and its
+		// name can sort first. The name settles a tie.
+		const [newest] = readdirSync(importDir, { withFileTypes: true })
 			.filter(
 				(entry) => entry.isFile() && UPLOADED_ARTIFACT_RE.test(entry.name),
 			)
-			.map((entry) => entry.name)
-			.sort();
+			.map(({ name }) => ({
+				name,
+				mtimeMs: statSync(join(importDir, name)).mtimeMs,
+			}))
+			.sort((a, b) => b.mtimeMs - a.mtimeMs || a.name.localeCompare(b.name));
+		return newest?.name ?? null;
 	} catch {
 		return null;
 	}
-	return entries[0] ?? null;
 }
 
 interface LoadedRows {
@@ -115,7 +121,7 @@ function classifyBySchema(parseResult: {
 	if (!schema) {
 		return {
 			reason: "unrecognized_csv_schema",
-			message: `CSV header row does not match either known Netflix viewing-activity schema (direct "Title,Date" download, or the getmyinfo export's Profile Name/Start Time (UTC)/Duration/... columns). Found: ${parseResult.headers.join(", ") || "(empty)"}`,
+			message: `CSV header row does not match either known Netflix viewing-activity schema (direct "Title,Date" download, or the getmyinfo export's Profile Name/Start Time (UTC)/Duration/... columns).`,
 		};
 	}
 	return {
@@ -144,7 +150,7 @@ function extractUploadedArtifactFromFile(
 	} catch {
 		return {
 			ok: false as const,
-			code: "unsupported_shape" as const,
+			code: "file_unreadable" as const,
 			message: "The uploaded file could not be read.",
 		};
 	}
@@ -183,7 +189,9 @@ function loadUploadedArtifactRows(
 				: "csv_parse_error",
 			message: isSizePolicyRejection
 				? `Uploaded file '${uploadedFileName}' exceeds the safe read policy: ${artifact.message}`
-				: `Uploaded file '${uploadedFileName}' does not contain a recognizable ViewingActivity.csv (expected a raw CSV export or the official Netflix getmyinfo zip archive).`,
+				: artifact.code === "file_unreadable"
+					? `Uploaded Netflix file ${JSON.stringify(uploadedFileName)} could not be read. Check that the file is available, then sync again.`
+					: `Uploaded file '${uploadedFileName}' does not contain a recognizable ViewingActivity.csv (expected a raw CSV export or the official Netflix getmyinfo zip archive).`,
 		};
 	}
 	const parseResult = parseCSVContentForValidation(artifact.csvText);
@@ -221,32 +229,6 @@ function isLoadRowsSkip(
 }
 
 /**
- * True when at least one direct_history row's date is genuinely ambiguous
- * without a dataset-inferred order: no-order parsing fails, but at least
- * one explicit field order builds a record. Malformed dates that fail both
- * orders remain per-row skips rather than blocking the entire import.
- * Used only after inferDirectHistoryDateOrderFromRows already found no
- * disambiguating row, to distinguish "no ambiguous dates at all" (fine, the
- * whole file might just be empty/malformed for unrelated reasons) from
- * "genuinely all-ambiguous, needs a typed coverage gap."
- */
-function hasAmbiguousDirectHistoryDates(
-	rows: Record<string, string | undefined>[],
-): boolean {
-	return rows.some((row) => {
-		const dateRaw = row.date;
-		if (!dateRaw) {
-			return false;
-		}
-		return (
-			buildViewingActivityRecord(row, "direct_history", null) === null &&
-			(buildViewingActivityRecord(row, "direct_history", "DMY") !== null ||
-				buildViewingActivityRecord(row, "direct_history", "MDY") !== null)
-		);
-	});
-}
-
-/**
  * Resolve direct_history's dataset-level DD/MM-vs-MM/DD date order (see
  * inferDirectHistoryDateOrderFromRows). Returns the inferred order, or a
  * skip when the entire dataset is ambiguous — never guessed, never silently
@@ -269,8 +251,7 @@ function resolveDateOrder(
 	// surface a typed, actionable coverage gap instead.
 	return {
 		reason: "ambiguous_date_order",
-		message:
-			"Some dates in this Netflix viewing history CSV need DD/MM or MM/DD order, but the rows either do not establish an order or disagree. Re-export with unambiguous dates, or supply a file whose date-order evidence is consistent.",
+		message: AMBIGUOUS_DATE_ORDER_MESSAGE,
 	};
 }
 

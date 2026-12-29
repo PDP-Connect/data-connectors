@@ -11,6 +11,9 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
 import { test } from "node:test";
+import { HOSTS } from "../_conformance/host-model/hosts.ts";
+import { assertLeftOut } from "../_conformance/host-model/left-out.ts";
+import { runSyncs, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
 import { fixturesDir } from "../../packages/polyfill-connectors/src/connector-paths.ts";
 import {
 	consentTimeFieldResolver,
@@ -60,6 +63,10 @@ function event(id: string, createdAt: number): ChatEvent {
 		type: "message",
 	} as ChatEvent;
 }
+
+const MANIFEST = JSON.parse(
+	await readFile(new URL("./manifest.json", import.meta.url), "utf8"),
+) as SyncPlan["manifest"];
 
 /** Chat A: 30 events 100 s apart (three windows of 10). Chat B: three. */
 function defaultHistories(): Record<string, ChatEvent[]> {
@@ -167,6 +174,7 @@ interface Run {
 }
 
 interface RunOptions {
+	readonly collectionMode?: "incremental";
 	readonly detailGaps?: CollectInstinctArgs["detailGaps"];
 	/** A chat whose every history read answers with a GraphQL error. */
 	readonly failHistoryFor?: string;
@@ -264,6 +272,9 @@ async function run(options: RunOptions): Promise<Run> {
 			: harness.emit(message);
 	const failures: Run["failures"] = [];
 	await collectInstinct({
+		...(options.collectionMode
+			? { collectionMode: options.collectionMode }
+			: {}),
 		detailGaps: options.detailGaps ?? [],
 		emit,
 		emitRecord:
@@ -898,29 +909,6 @@ test("an answer this connector cannot read asks for a connector upgrade", async 
 	]);
 });
 
-test("a full page of sent trust requests is not retriable", async () => {
-	const trusted = (await fixture("trusted-network")) as {
-		data: { trustedNetworkSentRequests: unknown[] };
-	};
-	trusted.data.trustedNetworkSentRequests = Array.from(
-		{ length: 20 },
-		(_, index) => ({
-			createdAt: T0,
-			expiresAt: null,
-			id: `sent-${String(index)}`,
-			phoneNumber: "+15555550100",
-		}),
-	);
-	const result = await run({
-		overrides: { InstinctTrustedNetwork: trusted },
-		scopes: { trusted_people: {} },
-	});
-	assert.deepEqual(result.failures[0]?.hint, {
-		action: "not_retriable",
-		retryable: false,
-	});
-});
-
 test("a retryable failure keeps the runtime's default hint", async () => {
 	const result = await run({
 		overrides: { InstinctDevices: { data: { devices: null } } },
@@ -1071,4 +1059,83 @@ test("manifest: the chats and chat_events descriptions state their time and refr
 	const events = describe("chat_events");
 	assert.match(events, /read_at/);
 	assert.match(events, /full refresh/);
+});
+
+test("each kind of data left out, and turned on again", async () => {
+	const account = await accountResponses();
+	const make = () => {
+		const histories = defaultHistories();
+		const graphql: InstinctGraphql = async (query, vars = {}) => {
+			const op = /query Pdpp(\w+)/.exec(query)?.[1] ?? "";
+			if (op === "InstinctChatHistory")
+				return { status: 200, json: historyServer(histories, [])(vars) };
+			assert.ok(op in account, op);
+			return { status: 200, json: account[op] };
+		};
+		return { histories, graphql };
+	};
+	let fixed: Record<string, string[]> = {};
+	const plan = (): Omit<SyncPlan, "host"> => {
+		const { histories, graphql } = make();
+		return {
+			manifest: MANIFEST, validateRecord, timeRangeFieldFor: consentTimeFieldResolver("instinct"),
+			streams: MANIFEST.streams.map((s) => s.name),
+			rows: () => ({ ...fixed, chat_events: Object.values(histories).flat().map((e) => e.id) }),
+			changes: { 2: () => histories[CHAT_A]!.push(event("a-new", T0 + 5000)) },
+			collect: (ctx) => collectInstinct({
+				...ctx, requested: new Set(ctx.requested.keys()), scopes: ctx.requested,
+				observedAt: RUN_CLOCK, graphql, historyPageBudget: 2,
+			}),
+		};
+	};
+	// The keys of the account lists, which do not change, from one full read.
+	const once = await runSyncs({ ...plan(), host: HOSTS[0]!, rows: () => ({}), changes: {} });
+	fixed = once.syncs.at(-1)?.keys ?? {};
+	await assertLeftOut(plan, {
+		// The connector says it: chat events need their chats.
+		skip: (leftOut) => leftOut.includes("chats") && !leftOut.includes("chat_events"),
+	});
+});
+
+test("a chat that stays unreadable keeps only its own place, the others are saved", async () => {
+	const histories = defaultHistories();
+	const since = { time_range: { since: iso(T0 + 9000) } };
+	const scopes = CHATS_AND_EVENTS(since, since);
+	let state = (await run({ scopes: CHATS_AND_EVENTS() })).nextState;
+	const placeOfA = chatMarks(state)[CHAT_A];
+	for (const at of [9100, 9200, 9300]) {
+		histories[CHAT_B]?.push(event(`b-${at}`, T0 + at));
+		const result = await run({
+			collectionMode: "incremental",
+			failHistoryFor: CHAT_A,
+			histories,
+			scopes,
+			state,
+		});
+		assert.deepEqual(result.failures, []);
+		assert.deepEqual(ids(result, "chats"), [CHAT_B]);
+		assert.ok(ids(result, "chat_events").includes(`b-${at}`));
+		const named = result.messages.flatMap((message) =>
+			message.type === "DETAIL_GAP" ? [String(message.record_key)] : [],
+		);
+		assert.deepEqual(named, [CHAT_A]);
+		const short = result.messages.find(
+			(message) =>
+				message.type === "DETAIL_COVERAGE" && message.stream === "chats",
+		);
+		assert.deepEqual([short?.considered, short?.covered], [2, 1]);
+		state = result.nextState;
+		assert.deepEqual(chatMarks(state)[CHAT_A], placeOfA);
+		assert.equal(chatMarks(state)[CHAT_B]?.newest_created_at, T0 + at);
+	}
+	// A host that is told no collection mode gets the notice that keeps a place.
+	const told = await run({ failHistoryFor: CHAT_A, histories, scopes, state });
+	assert.ok(
+		told.messages.some(
+			(message) =>
+				message.type === "SKIP_RESULT" &&
+				message.stream === "chats" &&
+				message.reason === "instinct_history_deferred",
+		),
+	);
 });

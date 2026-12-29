@@ -27,6 +27,7 @@ import {
 	recordsFor,
 	type Start,
 } from "./parsers.ts";
+import { RemovedActivities } from "./removed-activities.ts";
 import { STREAMS, type Stream, validateRecord } from "./schemas.ts";
 
 export { STREAMS };
@@ -799,6 +800,13 @@ export async function collectWhoopBrowser(
 	/** Windows that re-read days already delivered to its grant's end: not held to maxWindowsPerRun. */
 	let rereads = 0;
 	let deferred = false;
+	/** No element went unread: one that did may be the cycle a hint would name. */
+	let clean = true;
+	const activities = new Map<Stream, RemovedActivities>(
+		streams
+			.filter((stream) => stream === "sleeps" || stream === "workouts")
+			.map((stream) => [stream, new RemovedActivities(ctx.state[stream])]),
+	);
 	if (facts) {
 		const created = instant(facts.createdAt);
 		const history =
@@ -820,8 +828,6 @@ export async function collectWhoopBrowser(
 		const lostSeen = new Set<string>();
 		/** The cycles this run has emitted: a later stretch's step back may return one again. */
 		const emitted = new Set<string>();
-		/** No element went unread: one that did may be the cycle a hint would name. */
-		let clean = true;
 		/** One paced window read. */
 		const read = async (from: number, to: number): Promise<Window> => {
 			// Before each request, never after the last.
@@ -977,7 +983,24 @@ export async function collectWhoopBrowser(
 					emitted.add(cycle.id);
 					for (const stream of streams) {
 						const range = ranges.get(stream);
-						for (const built of recordsFor(stream, cycle)) {
+						const records = recordsFor(stream, cycle);
+						// Taken before the grant is applied: an activity that was moved out
+						// of it still exists.
+						activities.get(stream)?.take(
+							cycle,
+							Object.fromEntries(
+								records.flatMap((built) =>
+									built.kind === "record"
+										? [[String(built.record.id), String(built.record.start_at)]]
+										: [],
+								),
+							),
+							{
+								listed: Array.isArray(cycle.element[stream]),
+								readable: records.every((built) => built.kind === "record"),
+							},
+						);
+						for (const built of records) {
 							const startAt =
 								built.kind === "record"
 									? String(built.record.start_at)
@@ -1100,15 +1123,45 @@ export async function collectWhoopBrowser(
 			);
 		}
 		if (saved) {
-			await ctx.emit({ type: "STATE", stream, cursor: { ...plan.cursor } });
+			const { removed = [], watched = {} } =
+				activities
+					.get(stream)
+					?.finish({
+						whole: !failure && !deferred && clean && !held.has(stream),
+						from: plan.from,
+						// Not from the cursor: one unreadable record can hold it back for
+						// months, and the saved list would grow all that time.
+						since: resumeAt(
+							Date.parse(plan.cursor.floor),
+							Math.min(now.getTime(), plan.until ?? Number.POSITIVE_INFINITY),
+						),
+					}) ?? {};
+			for (const removal of removed) {
+				await ctx.emitRecord(stream, removal);
+			}
+			await ctx.emit({
+				type: "STATE",
+				stream,
+				cursor: {
+					...plan.cursor,
+					...(Object.keys(watched).length > 0 ? { watched } : {}),
+				},
+			});
 		}
 	}
 }
+
+export const isWhoopTombstone = (
+	stream: string,
+	data: Record<string, unknown>,
+): boolean =>
+	(stream === "sleeps" || stream === "workouts") && data.deleted === true;
 
 if (isMainModule(import.meta.url)) {
 	runConnector({
 		name: "whoop_browser",
 		validateRecord,
+		isTombstone: isWhoopTombstone,
 		// = connector_key (authoring.md, Naming): the runtime keys the host-browser variable by it.
 		browser: { profileName: "whoop-browser" },
 		probeSession: ({ page }) => probeSession(page),

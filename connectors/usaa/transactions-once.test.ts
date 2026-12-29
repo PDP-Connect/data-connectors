@@ -206,8 +206,11 @@ interface Statement {
 /** One owner's store and saved position over several syncs. */
 function owner(accounts: DashboardAccount[] = [account()]) {
 	const store = new Map<string, Row>();
+	/** Each delete sent, with the rows it names. */
+	const deletes: [string, readonly string[] | undefined][] = [];
 	const saved: { transactions: Record<string, unknown> } = { transactions: {} };
 	return {
+		deletes,
 		saved,
 		store,
 		/** Store a record as an earlier version did, with its fingerprint. */
@@ -239,7 +242,11 @@ function owner(accounts: DashboardAccount[] = [account()]) {
 				emit: async (m: EmittedMessage) => {
 					messages.push(m);
 				},
-				emitRecord: async (_stream: string, data: Row) => {
+				emitRecord: async (
+					_stream: string,
+					data: Row,
+					options: { replacedBy?: readonly string[] } = {},
+				) => {
 					if (range.leftOut?.(data)) {
 						recordSkipped(data); // as the runtime does
 						return;
@@ -254,7 +261,12 @@ function owner(accounts: DashboardAccount[] = [account()]) {
 						return;
 					}
 					if (data.deleted === true) {
-						store.delete(data.id);
+						const by = options.replacedBy;
+						deletes.push([data.id, by]);
+						// As a host that checks the named rows does.
+						if (by?.every((id) => store.has(id)) ?? true) {
+							store.delete(data.id);
+						}
 					} else {
 						store.set(data.id, data);
 					}
@@ -371,7 +383,7 @@ test("a purchase in the export and in a statement is stored once; an older one c
 		"2026-07-15 200000 EMPLOYER PAYROLL",
 	];
 	assert.deepEqual(one.rows(), once);
-	await one.sync(() => csv(PAY_CSV), [JULY, JANUARY_2025]);
+	await one.sync(() => csv(COFFEE_CSV, PAY_CSV), [JULY, JANUARY_2025]);
 	assert.deepEqual(one.rows(), once, "the next sync adds nothing");
 });
 
@@ -411,7 +423,7 @@ test("copies stored by an earlier version go away at the next sync, and older st
 		"2026-07-03 -450 COFFEE SHOP 0042 AUSTIN",
 		"2026-07-15 200000 EMPLOYER PAYROLL",
 	]);
-	const next = await one.sync(() => csv(PAY_CSV), [JULY, JANUARY_2025]);
+	const next = await one.sync(() => csv(COFFEE_CSV, PAY_CSV), [JULY, JANUARY_2025]);
 	assert.deepEqual(next.starts, ["05/31/2026"], "then only the overlap");
 	assert.equal(one.rows().length, 3);
 });
@@ -1224,7 +1236,7 @@ test("a pending charge is stored only when it posts, even much later with anothe
 	assert.equal(one.rows().length, 2);
 
 	const { starts } = await one.sync(() =>
-		csv("2026-08-01,Fuel Stop,FUEL STOP 77,Auto,-41.20,Posted", later),
+		csv(PAY_CSV, "2026-08-01,Fuel Stop,FUEL STOP 77,Auto,-41.20,Posted", later),
 	);
 	assert.deepEqual(starts, ["06/17/2026"], "reads back past the hold");
 	assert.deepEqual(one.rows(), [
@@ -1336,3 +1348,321 @@ for (const [shown, cents] of [
 		assert.equal(accounts[0]?.balance_cents, cents);
 	});
 }
+
+const LATE_CSV = "2026-08-10,Later,LATER ANCHOR,Food,-1.00,Posted";
+const LATE_ROW = "2026-08-10 -100 LATER ANCHOR";
+
+test("a corrected posted charge replaces the old export amount", async () => {
+	const one=owner();
+	await one.sync(()=>csv(PAY_CSV,"2026-08-01,Grocer,GROCER,Food,-10.00,Posted",LATE_CSV));
+	await one.sync(()=>csv(PAY_CSV,"2026-08-01,Grocer,GROCER,Food,-12.00,Posted",LATE_CSV));
+	assert.deepEqual(one.rows(),["2026-07-15 200000 EMPLOYER PAYROLL","2026-08-01 -1200 GROCER",LATE_ROW]);
+});
+
+test("an absent posted export row disappears only in a complete in-window export",async()=>{
+	const old="2026-08-01,Grocer,GROCER,Food,-10.00,Posted";
+	const same="2026-08-01,Grocer,GROCER,Food,-12.00,Posted";
+	for(const [label,exportText] of [
+		["empty",csv()],
+		["malformed",csv(PAY_CSV,"2026-08-01,GROCER,\"unterminated")],
+		["partial",csv(PAY_CSV,"bad-date,Grocer,GROCER,Food,-12.00,Posted")],
+		["outside",csv("2025-01-01,Grocer,GROCER,Food,-12.00,Posted")],
+	] as const) {
+		const one=owner();
+		await one.sync(()=>csv(PAY_CSV,old,LATE_CSV));
+		await one.sync(()=>exportText);
+		assert.ok(one.rows().includes("2026-08-01 -1000 GROCER"),label);
+	}
+	const one=owner();
+	await one.sync(()=>csv(PAY_CSV,old,old,LATE_CSV));
+	await one.sync(()=>csv(PAY_CSV,old,LATE_CSV));
+	assert.equal(one.rows().filter(row=>row.includes("GROCER")).length,1);
+	await one.sync(()=>csv(PAY_CSV,same,LATE_CSV));
+	assert.deepEqual(one.rows(),["2026-07-15 200000 EMPLOYER PAYROLL","2026-08-01 -1200 GROCER",LATE_ROW]);
+	await one.sync(()=>csv(PAY_CSV,old,LATE_CSV));
+	assert.deepEqual(one.rows(),["2026-07-15 200000 EMPLOYER PAYROLL","2026-08-01 -1000 GROCER",LATE_ROW]);
+});
+
+test("a corrected export does not remove a saved PDF-only row",async()=>{
+	const one=owner();
+	one.had(pdfRow("2026-08-01",-1000,"STATEMENT ONLY",""));
+	await one.sync(()=>csv(PAY_CSV,"2026-08-01,Grocer,GROCER,Food,-12.00,Posted",LATE_CSV));
+	assert.ok(one.rows().includes("2026-08-01 -1000 STATEMENT ONLY"));
+});
+
+test("a correction in one complete export does not reconcile the other account",async()=>{
+	const one=owner([account(),account({account_id_raw:"acct-2",account_url:"/my/checking?accountId=acct-2"})]);
+	const old="2026-08-01,Grocer,GROCER,Food,-10.00,Posted";
+	const corrected="2026-08-01,Grocer,GROCER,Food,-12.00,Posted";
+	await one.sync(()=>csv(PAY_CSV,old,LATE_CSV));
+	let n=0;
+	await one.sync(()=>csv(PAY_CSV,++n===1?corrected:old,LATE_CSV));
+	assert.deepEqual([...one.store.values()].filter(row=>row.original_description==="GROCER").map(row=>{assert.ok(typeof row.amount==="number");return row.amount;}).sort((a,b)=>a-b),[-1200,-1000]);
+});
+
+test("complete window leaves edge transactions and a later narrowed range alone",async()=>{
+	const one=owner();
+	const first="2026-07-06,Edge,EDGE ONE,Food,-1.00,Posted";
+	const last="2026-08-19,Edge,EDGE TWO,Food,-2.00,Posted";
+	await one.sync(()=>csv(PAY_CSV,first,last));
+	await one.sync(()=>csv(PAY_CSV),[],{until:"2026-07-20"});
+	assert.ok(one.rows().includes("2026-08-19 -200 EDGE TWO"),"outside request cannot be reconciled");
+	assert.ok(one.rows().includes("2026-07-06 -100 EDGE ONE"),"first edge remains");
+});
+
+const charge = (date: string, n: number) =>
+	`${date},Fixture charge,FIXTURE CHARGE ${n},Food,-1.00,Posted`;
+const chargeRows = (date: string, count: number, start = 1) =>
+	Array.from({ length: count }, (_, i) => charge(date, start + i));
+const chargesInStore = (one: ReturnType<typeof owner>) =>
+	[...one.store.values()].filter(row => String(row.original_description).startsWith("FIXTURE CHARGE "));
+
+for (const [label, present, omitted] of [
+	["ends early", ["2026-07-20", "2026-08-03"], ["2026-08-03", "2026-08-05"]],
+	["starts late", ["2026-07-25", "2026-08-10"], ["2026-07-22", "2026-07-25"]],
+] as const) {
+	test(`a syntactically whole file that ${label} preserves charges outside and on its observed edges`, async () => {
+		const one = owner();
+		const anchors = present.map((d, i) => charge(d, i + 1));
+		const other = omitted.map((d, i) => charge(d, i + 3));
+		await one.sync(() => csv(...anchors, ...other));
+		const before = one.rows();
+		await one.sync(() => csv(...anchors));
+		assert.deepEqual(one.rows(), before);
+	});
+}
+
+for (const [saved, missing, suppressed] of [
+	[4, 3, false],  // 3 removals, even >1/5, allowed.
+	[20, 4, false], // 4/20 equals one fifth, allowed.
+	[19, 4, true],  // 4/19 just exceeds one fifth, all held back.
+	[10, 4, true],  // ordinary large hole, all held back.
+] as const) {
+	test(`${missing}/${saved} missing saved inner charges: ${suppressed ? "hold all" : "reconcile"}`, async () => {
+		const one = owner();
+		const rows = chargeRows("2026-08-01", saved);
+		await one.sync(() => csv(PAY_CSV, ...rows, LATE_CSV));
+		assert.equal(chargesInStore(one).length, saved);
+		const { messages } = await one.sync(() => csv(PAY_CSV, ...rows.slice(missing), LATE_CSV));
+		assert.equal(chargesInStore(one).length, suppressed ? saved : saved - missing);
+		assert.ok(!messages.some(m => m.type === "SKIP_RESULT" || m.type === "DETAIL_GAP"));
+		if (suppressed) {
+			const prior = one.saved.transactions["acct-1"] as { exported: Record<string, unknown> };
+			for (const row of chargesInStore(one)) assert.ok(prior.exported[row.id], "retained correction evidence stays in position");
+		}
+	});
+}
+
+test("a later whole export can settle all corrections suppressed by a hole in a smaller observed span", async () => {
+	const one = owner();
+	const inner = chargeRows("2026-08-01", 10);
+	const earlier = chargeRows("2026-07-20", 15, 20);
+	const late = charge("2026-08-12", 100);
+	await one.sync(() => csv(PAY_CSV, ...earlier, ...inner, LATE_CSV, late));
+	await one.sync(() => csv(charge("2026-07-30", 101), ...inner.slice(4), LATE_CSV));
+	assert.equal(chargesInStore(one).filter(row => row.date === "2026-08-01").length, 10);
+	await one.sync(() => csv(PAY_CSV, ...earlier, charge("2026-07-30", 101), ...inner.slice(4), LATE_CSV, late));
+	assert.equal(chargesInStore(one).filter(row => row.date === "2026-08-01").length, 6);
+});
+
+test("a statement with no date that can be read gets no guessed year", async () => {
+	const one = owner();
+	const run = await one.sync(
+		() => null,
+		[
+			{
+				delivered: "first quarter",
+				lines: [
+					"Statement Closing Date 07/31/26",
+					"TRANSACTIONS",
+					"07/03 COFFEE SHOP 0042 -$4.50",
+					"ENDING BALANCE",
+				],
+			},
+			{
+				delivered: "second quarter",
+				lines: ["TRANSACTIONS", "01/09 OLD GROCER -$31.00", "ENDING BALANCE"],
+			},
+		],
+	);
+	assert.deepEqual(one.rows(), ["2026-07-03 -450 COFFEE SHOP 0042"]);
+	const skips = run.messages
+		.filter((m) => m.type === "SKIP_RESULT")
+		.filter((m) => m.reason.startsWith("pdf_"));
+	assert.deepEqual(
+		skips.map((m) => [m.stream, m.reason, m.message]),
+		[
+			[
+				"transactions",
+				"pdf_template_unknown",
+				"No date could be read for the statement at row 2, so its transactions were not saved",
+			],
+		],
+	);
+});
+
+test("a card statement line that cannot be read is reported, and the others are kept", async () => {
+	const one = owner([card]);
+	const run = await one.sync(
+		() => null,
+		[
+			cardStatement(
+				"TRANSACTIONS",
+				"07/03 07/04 COFFEE SHOP 0042 $4.50",
+				"07/05 07/06 OLD GROCER $3I.O0",
+				"TOTAL TRANSACTIONS $35.50",
+			),
+		],
+	);
+	assert.equal(one.store.size, 1, "the line that was read is stored");
+	const skips = run.messages
+		.filter((m) => m.type === "SKIP_RESULT")
+		.filter((m) => m.reason.startsWith("pdf_"));
+	assert.deepEqual(
+		skips.map((m) => [m.stream, m.reason, m.message]),
+		[
+			[
+				"transactions",
+				"pdf_parse_failed",
+				"1 line(s) of the statement at row 1 could not be read",
+			],
+		],
+	);
+	assert.equal(JSON.stringify(skips).includes("GROCER"), false);
+});
+
+// ─── Two real purchases that look the same ──────────────────────────────
+
+const TWICE_JULY = bankStatement(
+	"07/31/2026",
+	"07/03 COFFEE SHOP 0042 -$4.50",
+	"07/03 COFFEE SHOP 0042 -$4.50",
+);
+const ONCE_JULY = bankStatement("07/31/2026", "07/03 COFFEE SHOP 0042 -$4.50");
+
+for (const [name, inFile, statements] of [
+	["the export alone", 2, []],
+	["a statement alone", 0, [TWICE_JULY]],
+	["two in the export and two in a statement", 2, [TWICE_JULY]],
+	["two in the export and one in a statement", 2, [ONCE_JULY]],
+	["one in the export and two in a statement", 1, [TWICE_JULY]],
+] as const) {
+	const file = (count: number) => () =>
+		inFile === 0
+			? null
+			: csv(...Array<string>(count).fill(COFFEE_CSV), PAY_CSV, LATE_CSV);
+	const coffees = (one: ReturnType<typeof owner>) =>
+		one.rows().filter((row) => row.includes("COFFEE")).length;
+
+	test(`two equal purchases both stay: ${name}`, async () => {
+		const one = owner();
+		for (let i = 0; i < 3; i += 1) {
+			await one.sync(file(inFile), [...statements]);
+			assert.equal(coffees(one), 2, `sync ${i + 1}`);
+		}
+		// A saved place from before the list of exported rows.
+		delete (one.saved.transactions["acct-1"] as { exported?: unknown } | undefined)
+			?.exported;
+		for (let i = 0; i < 2; i += 1) {
+			await one.sync(file(inFile), [...statements]);
+			assert.equal(coffees(one), 2, `after the update, sync ${i + 1}`);
+		}
+	});
+
+	if (inFile > 0 && statements.length > 0) {
+		test(`two equal purchases both stay when the export comes later: ${name}`, async () => {
+			const one = owner();
+			await one.sync(() => null, [...statements]);
+			for (let i = 0; i < 2; i += 1) {
+				await one.sync(file(inFile), [...statements]);
+				assert.equal(coffees(one), 2, `sync ${i + 1}`);
+			}
+		});
+	}
+}
+
+// ─── A delete names the row that takes its place ────────────────────────
+
+/** The text of the rows each delete names, `undefined` for a plain delete. */
+const named = (one: ReturnType<typeof owner>) =>
+	one.deletes.map(([, by]) =>
+		by?.map((id) => one.store.get(id)?.original_description).join(),
+	);
+
+test("a statement copy of an export row is deleted in favour of that row", async () => {
+	for (const early of [null, () => csv(PAY_CSV)]) {
+		const one = owner();
+		await one.sync(early ?? (() => null), [ONCE_JULY]);
+		await one.sync(() => csv(COFFEE_CSV, PAY_CSV), [ONCE_JULY]);
+		assert.deepEqual(named(one), ["COFFEE SHOP 0042 AUSTIN"]);
+		assert.equal(one.rows().length, 2);
+	}
+	// The export row is from an earlier sync, and this one has no export.
+	const one = owner();
+	await one.sync(() => csv(COFFEE_CSV, PAY_CSV));
+	await one.sync(() => null, [ONCE_JULY]);
+	assert.deepEqual(named(one), ["COFFEE SHOP 0042 AUSTIN"]);
+});
+
+test("each of two equal statement rows names its own export row", async () => {
+	const one = owner();
+	await one.sync(() => null, [TWICE_JULY]);
+	await one.sync(() => csv(COFFEE_CSV, COFFEE_CSV, PAY_CSV), [TWICE_JULY]);
+	const ids = one.deletes.map(([, by]) => by?.join());
+	assert.equal(new Set(ids).size, 2);
+	assert.ok(ids.every((id) => id && one.store.has(id)));
+});
+
+test("an export row that was not chosen is not named", async () => {
+	const one = owner();
+	await one.sync(() => null, [ONCE_JULY]);
+	await one.sync(() => csv(COFFEE_CSV, PAY_CSV), [ONCE_JULY], {
+		leftOut: (row) => row.original_description === "COFFEE SHOP 0042 AUSTIN",
+	});
+	assert.deepEqual(named(one), [undefined]);
+});
+
+test("a row stored under an older id is deleted in favour of the new one", async () => {
+	const one = owner([card]);
+	one.had(
+		pdfRow("2024-04-03", 450, "COFFEE SHOP", "2024-04", "card-1", "Fixture Card"),
+	);
+	await one.sync(() => null, [CARD_BOTH]);
+	assert.deepEqual(named(one), ["COFFEE SHOP"]);
+
+	// Stored before the card was known, under the number on the statement.
+	const equal = cardStatement(
+		"PURCHASES",
+		"04/03 04/04 COFFEE SHOP 4.50",
+		"04/03 04/04 COFFEE SHOP 4.50",
+		"TOTAL PURCHASES 9.00",
+	);
+	const former = owner([card]);
+	const old = [0, 1].map((ord) => ({
+		...pdfRow("2024-04-03", -450, "COFFEE SHOP", "2024-04", equal.reference),
+		id: hashId(`${equal.reference}|2024-04-03|-450|COFFEE SHOP|#${ord}`),
+	}));
+	former.had(...old);
+	await former.sync(() => null, [equal]);
+	assert.deepEqual(named(former), ["COFFEE SHOP", "COFFEE SHOP"]);
+	assert.equal(new Set(former.deletes.map(([, by]) => by?.join())).size, 2);
+	assert.equal(former.store.size, 2);
+});
+
+test("a pending row and a charge the bank took back are deleted as before", async () => {
+	const pending = owner();
+	pending.had({
+		...pdfRow("2026-08-01", -100, "FUEL STOP HOLD", ""),
+		id: hashId("acct-1|2026-08-01|-1.00|FUEL STOP HOLD|#0"),
+		source: "csv_export",
+	});
+	await pending.sync(() => csv(PAY_CSV, HOLD));
+	assert.deepEqual(named(pending), [undefined]);
+
+	const corrected = owner();
+	const grocer = (amount: string) =>
+		`2026-08-01,Grocer,GROCER,Food,${amount},Posted`;
+	await corrected.sync(() => csv(PAY_CSV, grocer("-10.00"), LATE_CSV));
+	await corrected.sync(() => csv(PAY_CSV, grocer("-12.00"), LATE_CSV));
+	assert.deepEqual(named(corrected), [undefined]);
+});

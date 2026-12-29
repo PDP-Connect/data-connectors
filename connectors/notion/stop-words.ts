@@ -6,7 +6,7 @@ import { plainStops } from "../../packages/polyfill-connectors/src/plain-stop.ts
 
 /** Notion was busy or out of reach, so the same sync can work later. */
 export const NOTION_NO_RESPONSE =
-	/notion_rate_limited|fetch failed|ECONN|ETIMEDOUT|retry budget|notion_http_5\d\d|retryable status \d+/i;
+	/notion_bad_response|notion_rate_limited|fetch failed|ECONN|ETIMEDOUT|retry budget|notion_http_5\d\d|retryable status \d+/i;
 
 /**
  * A stopped Notion sync gives DataConnect a reason it knows (a recovery hint)

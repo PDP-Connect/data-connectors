@@ -54,7 +54,12 @@ const STATEMENT_RE = /statement/i;
 
 const ACCOUNT_SLUG_SAFE_RE = /^[A-Za-z0-9_-]+$/;
 const STATEMENT_LAST_FOUR_RE = /\.\.\.(\d{3,4})/;
+// Brackets mean money only with a $ or cents: "(123)" is part of a shop's name.
 const AMOUNT_RE =
+	/(?:[-+]?\s*\$\s*\d[\d,]*(?:\.\d{2})?|\(\s*(?:\$\s*\d[\d,]*(?:\.\d{2})?|\d[\d,]*\.\d{2})\s*\))/;
+// What a dashboard table row's description has always had removed. Its id is
+// made from the description, so a narrower pattern there would store it twice.
+const MDS_DESCRIPTION_AMOUNT_RE =
 	/(?:[-+]?\s*\$\s*\d[\d,]*(?:\.\d{2})?|\(\s*\$?\s*\d[\d,]*(?:\.\d{2})?\s*\))/;
 const DATE_NUMERIC_RE = /\b(\d{1,2})\/(\d{1,2})(?:\/(\d{2,4}))?\b/;
 const DATE_MONTH_RE =
@@ -297,7 +302,7 @@ export function ofxNumber(v: OfxValue): number | null {
 	} else {
 		s = "";
 	}
-	if (!s) {
+	if (!s.trim()) {
 		return null;
 	}
 	const n = Number(s);
@@ -567,11 +572,11 @@ function extractUiTransactionId(el: Element): string | null {
 	return null;
 }
 
-function normalizeDescription(text: string): string {
+function normalizeDescription(text: string, amountRe = AMOUNT_RE): string {
 	return normWhitespace(
 		text
 			.replace(/\u2212/g, "-")
-			.replace(AMOUNT_RE, " ")
+			.replace(amountRe, " ")
 			.replace(DATE_MONTH_RE, " ")
 			.replace(DATE_NUMERIC_RE, " ")
 			.replace(/\b(Pending|Posted|Completed)\b/gi, " "),
@@ -661,9 +666,14 @@ function parseMdsActivityDataValues(
 	if (!activityDate) {
 		return null;
 	}
+	// A dated row can still say Pending in its status column, after the amount.
+	if (parts.slice(amountIndex).some((part) => /^pending$/i.test(part))) {
+		status = "pending";
+	}
 
 	const description = normalizeDescription(
 		parts.slice(descriptionStart, amountIndex).join(", "),
+		MDS_DESCRIPTION_AMOUNT_RE,
 	);
 	const amounts = activityAmount(amount, description, accountType);
 	if (!amounts || !description || description.length > 240) {

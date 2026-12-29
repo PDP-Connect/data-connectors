@@ -44,6 +44,9 @@ export function createMetaFixtures(options = {}) {
    }
    if (url.pathname === "/accounts/web_info/") {
     webReads++;
+    // The reads are: 1 sign-in check, 2 start, 3 account of the lists, 4 end.
+    const special = options.webInfo?.(webReads);
+    if (special) return special;
     if (!loggedIn || (options.logoutAtEnd && webReads >= 4)) return html('<form><input type="password"></form>');
     return html('<script type="application/json" data-sjs>' + JSON.stringify(["PolarisViewer", owner.id, {data: owner}]) + '</script>');
    }

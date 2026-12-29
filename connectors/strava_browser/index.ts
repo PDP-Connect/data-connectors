@@ -40,6 +40,7 @@ import {
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
 	activityGearId,
@@ -120,6 +121,7 @@ const SKIP_REASON: Record<CoverageReason, string> = {
  */
 export interface StravaCollectContext {
 	collectionMode?: BrowserCollectContext["collectionMode"];
+	replacesLists?: BrowserCollectContext["replacesLists"];
 	emit: BrowserCollectContext["emit"];
 	emitRecord: BrowserCollectContext["emitRecord"];
 	isRecordSelected?: BrowserCollectContext["isRecordSelected"];
@@ -187,6 +189,8 @@ interface ActivitiesState {
 	pending_detail_order?: "oldest_first";
 	detail_attempts?: Array<[string, number]>;
 	unavailable_detail_ids?: string[];
+	/** Known rows held through a detail-enabled refresh; never send a poorer fallback. */
+	refresh_preserve_detail_ids?: string[];
 	/** Last attempt of an unavailable detail. */
 	unavailable_retried_at?: Array<[string, string]>;
 	/** Set after a complete initial inventory; detail work starts next run. */
@@ -198,6 +202,8 @@ interface ActivitiesState {
 	/** A read of the whole list still owed: every page before `page` was read
 	 * since `started_at`, when Strava counted `total` activities. */
 	list_walk?: { page: number; started_at: string; total: number };
+	/** By how many a read from page 1 last ended short of Strava's total. */
+	list_gap?: number;
 	/** The list row of each known activity, as last saved: a changed one is saved again. */
 	fingerprints?: Record<string, string>;
 	/** Earliest requested full-date represented by known_ids, when range-limited. */
@@ -784,6 +790,7 @@ export async function collectStravaBrowser(
 	const transientRetryDelayMs =
 		options.transientRetryDelayMs ?? TRANSIENT_RETRY_DELAY_MS;
 	const fullRefresh = ctx.collectionMode === "full_refresh";
+	const protectRefresh = fullRefresh && maxDetails > 0 && !ctx.replacesLists;
 	const stored =
 		(ctx.state[ACTIVITIES_STREAM] as ActivitiesState | undefined) ?? {};
 	const timeRange = ctx.requested.get(ACTIVITIES_STREAM)?.time_range;
@@ -792,6 +799,11 @@ export async function collectStravaBrowser(
 	const priorKnownIds = new Set(
 		Array.isArray(stored.known_ids)
 			? stored.known_ids.filter((id): id is string => typeof id === "string")
+			: [],
+	);
+	const refreshPreserve = new Set(
+		Array.isArray(stored.refresh_preserve_detail_ids)
+			? stored.refresh_preserve_detail_ids.filter((id) => priorKnownIds.has(id))
 			: [],
 	);
 	const storedPendingIds = Array.isArray(stored.pending_detail_ids)
@@ -845,9 +857,18 @@ export async function collectStravaBrowser(
 		retryCounts.set(id, MAX_DETAIL_ATTEMPTS - 1);
 	}
 	const backlog = [...debt].filter((id) => !unavailable.has(id));
-	const orderedBacklog = [...backlog].sort(
-		(a, b) => (retryCounts.get(a) ?? 0) - (retryCounts.get(b) ?? 0),
-	);
+	// Healthy debt goes first, except in a full refresh: there the details on
+	// their last try (the given-up ones above, and any a refresh had no room
+	// for) go first among the owed, or a healthy queue larger than the owed
+	// share fills it and the refresh never reaches them.
+	const orderedBacklog = [...backlog].sort((a, b) => {
+		if (fullRefresh) {
+			const lastTry = (id: string): boolean =>
+				(retryCounts.get(id) ?? 0) >= MAX_DETAIL_ATTEMPTS - 1;
+			if (lastTry(a) !== lastTry(b)) return lastTry(a) ? -1 : 1;
+		}
+		return (retryCounts.get(a) ?? 0) - (retryCounts.get(b) ?? 0);
+	});
 	const freshIds = (entries: typeof listed): string[] =>
 		entries
 			.map(({ record }) => record.id)
@@ -939,6 +960,49 @@ export async function collectStravaBrowser(
 		resumed
 			? (pageNumber - 1) * PER_PAGE + onPage
 			: sourceIds.size + unreadableSourceIds.size;
+	/**
+	 * A whole read drops the details owed for what it did not show, and shows a
+	 * known activity it did not list as gone. An app that keeps no saved place
+	 * replaces its list with whatever was read. Such a read is believed only when
+	 * page 1 gives the same total again, so that one mistaken answer cannot do it.
+	 */
+	const confirmEnd = async (): Promise<void> => {
+		const missing = [
+			...debt,
+			...unavailable,
+			...refreshPreserve,
+			...priorKnownIds,
+		].some((id) => !sourceIds.has(id) && !unreadableSourceIds.has(id));
+		// With `failRunOnIncompleteList` there is no saved place to compare with.
+		if (resumed || unidentified > 0) return;
+		if (!missing && !options.failRunOnIncompleteList) return;
+		await delay(pageDelayMs);
+		const outcome = await fetchPageWithRetry(
+			ctx,
+			1,
+			rateLimitDelayMs,
+			transientRetryDelayMs,
+		);
+		const again = outcome.ok
+			? parseTrainingActivitiesPage(outcome.body)
+			: null;
+		if (again?.ok && again.total === advertisedTotal) return;
+		reachedEnd = false;
+		stopList(
+			outcome.ok
+				? {
+						reason: "collection_interrupted",
+						message:
+							"Strava did not report the same number of activities a second time.",
+					}
+				: outcome,
+		);
+	};
+	/** The list ended before the pages read account for it: a page was missed. */
+	let endedShort = false;
+	let shortBy: number | undefined;
+	/** The same gap as the last read from the top: the total is the odd one. */
+	let gapKnown = false;
 	/** Reads on until `enough`, the end of the list or a page it cannot read. */
 	const readList = async (enough: () => boolean): Promise<void> => {
 		while (true) {
@@ -965,13 +1029,23 @@ export async function collectStravaBrowser(
 			if (parsed.models.length === 0) {
 				reachedEnd = listPosition(0) >= advertisedTotal;
 				if (!reachedEnd) {
+					// Accepted, not complete: nothing unlisted counts as deleted. An
+					// app that replaces its list keeps the notice, so it only adds.
+					const gap = advertisedTotal - listPosition(0);
+					if (!(resumed || ctx.replacesLists) && gap === stored.list_gap) {
+						gapKnown = true;
+						return;
+					}
+					endedShort = true;
+					if (!resumed) shortBy = gap;
 					stopList({
 						reason: "collection_interrupted",
 						message:
 							"Strava ended the activity list before all reported activities were read.",
 					});
+					return;
 				}
-				return;
+				return confirmEnd();
 			}
 			const records = parsed.models.map((model) => ({
 				model,
@@ -1020,6 +1094,7 @@ export async function collectStravaBrowser(
 					continue;
 				}
 				pageHasKnown = true;
+				if (protectRefresh) refreshPreserve.add(record.id);
 				// Without a prior row there is nothing to compare: it is the baseline.
 				if (rowChanged && rows.priorFingerprint(record.id) !== undefined) {
 					toDetail.push({ model, record });
@@ -1057,7 +1132,8 @@ export async function collectStravaBrowser(
 			});
 			knownReached ||= !fullListWalk && pageHasKnown;
 			reachedEnd = listPosition(parsed.models.length) >= advertisedTotal;
-			if (reachedEnd || enough()) return;
+			if (reachedEnd) return confirmEnd();
+			if (enough()) return;
 			pageNumber += 1;
 		}
 	};
@@ -1083,7 +1159,7 @@ export async function collectStravaBrowser(
 	const totalFits = (): boolean =>
 		advertisedTotal === (stored.list_total ?? 0) + newlyListed.length;
 	let walkOwed =
-		!(reachedEnd || listFailed) &&
+		!(reachedEnd || gapKnown || listFailed) &&
 		(interrupted !== null || walkDue || !totalFits());
 	// New activities push the others to later pages, so the saved page still
 	// follows the ones read. After any other change the walk starts again.
@@ -1120,7 +1196,7 @@ export async function collectStravaBrowser(
 		}
 	};
 	await saveSummaries(
-		fullRefresh ? listed : maxDetails > 0 ? newlyListed : toDetail,
+		fullRefresh && !protectRefresh ? listed : maxDetails > 0 ? newlyListed : toDetail,
 	);
 
 	const completedDetails = new Set<string>();
@@ -1157,6 +1233,7 @@ export async function collectStravaBrowser(
 				resolveGearName,
 				// An edited one has its gear saved: null would take its place.
 				!changed.has(id) &&
+					!refreshPreserve.has(id) &&
 					(retryCounts.get(id) ?? 0) + 1 >= MAX_DETAIL_ATTEMPTS,
 			);
 			detailAttempts += 1;
@@ -1185,6 +1262,7 @@ export async function collectStravaBrowser(
 				defer(id);
 			} else {
 				completedDetails.add(id);
+				refreshPreserve.delete(id);
 				retryCounts.delete(id);
 				unavailable.delete(id);
 				unavailableRetriedAt.delete(id);
@@ -1263,16 +1341,32 @@ export async function collectStravaBrowser(
 	const listComplete = positionKnown && !walkOwed;
 	const knownIds = new Set(priorKnownIds);
 	for (const { record } of listed) knownIds.add(record.id);
-	const walkPage = Math.max(
-		interrupted ? pageNumber : pageNumber + 1,
-		resume?.page ?? 0,
-	);
-	// Deleted in Strava since: its details will never come.
+	// Which page was missed is not known, so the next walk starts from the top.
+	const walkPage = endedShort
+		? 1
+		: Math.max(
+				interrupted ? pageNumber : pageNumber + 1,
+				resume?.page ?? 0,
+			);
+	// Deleted in Strava since: its details will never come. A wrong answer can
+	// repeat within one sync, so owed details, also those that wait for a later
+	// retry, are dropped only when the sync before ended with this total too. A
+	// sync that saves no total cannot wait.
+	const unconfirmed =
+		unreadable === 0 &&
+		!leftOut &&
+		(stored.list_total === undefined || !totalFits());
+	const held = new Set<string>();
 	if (reachedEnd && !resumed && unidentified === 0) {
-		for (const id of [...debt, ...unavailable]) {
+		for (const id of [...debt, ...unavailable, ...refreshPreserve]) {
 			if (sourceIds.has(id) || unreadableSourceIds.has(id)) continue;
+			if (unconfirmed && (debt.has(id) || unavailable.has(id))) {
+				held.add(id);
+				continue;
+			}
 			debt.delete(id);
 			unavailable.delete(id);
+			refreshPreserve.delete(id);
 			retryCounts.delete(id);
 		}
 	}
@@ -1335,6 +1429,24 @@ export async function collectStravaBrowser(
 			},
 			...stillListed,
 		});
+	} else if (
+		held.size > 0 &&
+		held.size === pendingInRange.length + unavailableInRange.length
+	) {
+		// Nothing but held details is owed: an app that drops its saved place
+		// beside a notice must still save this total.
+		for (const message of notedMissing({
+			ctx,
+			considered: listed.length + held.size,
+			covered: listed.length,
+			message:
+				"Strava no longer lists some activities whose details are still owed. The next sync checks again.",
+			reason: "strava_browser_details_deferred",
+			stream: ACTIVITIES_STREAM,
+			notedInState: true,
+		})) {
+			await ctx.emit(message);
+		}
 	} else if (deferred) {
 		// Owed details that a later run will fetch are a deferred skip: the phone
 		// host keeps a skipped stream's cursor only for a `_deferred` reason with a
@@ -1397,7 +1509,8 @@ export async function collectStravaBrowser(
 		const retryOwed =
 			positionKnown &&
 			unavailableInRange.every(
-				(id) => modelsById.has(id) && unavailableRetriedAt.has(id),
+				(id) =>
+					held.has(id) || (modelsById.has(id) && unavailableRetriedAt.has(id)),
 			);
 		await ctx.emit({
 			type: "SKIP_RESULT",
@@ -1446,6 +1559,7 @@ export async function collectStravaBrowser(
 		known_ids: [...knownIds],
 		pending_detail_ids: pendingIds,
 		pending_detail_order: "oldest_first",
+		...(refreshPreserve.size > 0 ? { refresh_preserve_detail_ids: [...refreshPreserve] } : {}),
 		...(retryCounts.size > 0 ? { detail_attempts: [...retryCounts] } : {}),
 		...(unavailable.size > 0
 			? { unavailable_detail_ids: [...unavailable], unavailable_retried_at: [...unavailableRetriedAt].filter(([id]) => unavailable.has(id)) }
@@ -1459,11 +1573,18 @@ export async function collectStravaBrowser(
 				: stored.list_total === undefined
 					? {}
 					: { list_total: stored.list_total + newlyListed.length }),
-		...(reachedEnd
-			? { list_walked_at: resumed && resume ? resume.started_at : startedAt }
-			: stored.list_walked_at
-				? { list_walked_at: stored.list_walked_at }
-				: {}),
+		...(!reachedEnd && (shortBy ?? stored.list_gap) !== undefined
+			? { list_gap: shortBy ?? stored.list_gap }
+			: {}),
+		// While something is held, the next sync reads the whole list again: a
+		// read of page 1 alone cannot confirm that it is gone.
+		...(held.size > 0
+			? {}
+			: reachedEnd || gapKnown
+				? { list_walked_at: resumed && resume ? resume.started_at : startedAt }
+				: stored.list_walked_at
+					? { list_walked_at: stored.list_walked_at }
+					: {}),
 		...(walkOwed
 			? {
 					list_walk: {

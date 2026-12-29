@@ -833,18 +833,22 @@ export function parseCreditCardEra(
  *
  * `contested` rows also have an export row in reach, but it is or can be the
  * one of another statement row. Another statement can change which one pairs.
+ * `replacedBy` is the id of the export row of each paired row, if given.
  */
 export function pairWithExport<
 	T extends { amount: number; date: string; id: string },
 >(
 	statementRows: readonly T[],
-	exportRows: Iterable<readonly [date: string, amount: number]>,
+	exportRows: Iterable<readonly [date: string, amount: number, id?: string]>,
 	isCard: boolean,
-): { contested: Set<T>; paired: Set<T> } {
-	const byAmount = new Map<number, { amount: number; date: string }[]>();
-	for (const [date, amount] of exportRows) {
+): { contested: Set<T>; paired: Set<T>; replacedBy: Map<T, string> } {
+	const byAmount = new Map<
+		number,
+		{ amount: number; date: string; id: string | undefined }[]
+	>();
+	for (const [date, amount, id] of exportRows) {
 		const size = Math.abs(amount);
-		byAmount.set(size, [...(byAmount.get(size) ?? []), { amount, date }]);
+		byAmount.set(size, [...(byAmount.get(size) ?? []), { amount, date, id }]);
 	}
 	const candidates = statementRows.flatMap((row) =>
 		(byAmount.get(Math.abs(row.amount)) ?? [])
@@ -869,6 +873,7 @@ export function pairWithExport<
 			a.row.id.localeCompare(b.row.id),
 	);
 	const paired = new Set<T>();
+	const replacedBy = new Map<T, string>();
 	const taken = new Set<object>();
 	const reach = new Map<object, number>();
 	for (const { other } of candidates) {
@@ -878,6 +883,7 @@ export function pairWithExport<
 		if (!(paired.has(row) || taken.has(other))) {
 			paired.add(row);
 			taken.add(other);
+			if (other.id) replacedBy.set(row, other.id);
 		}
 	}
 	const contested = new Set(
@@ -885,7 +891,7 @@ export function pairWithExport<
 			.filter(({ other }) => (reach.get(other) ?? 0) > 1)
 			.map(({ row }) => row),
 	);
-	return { contested, paired };
+	return { contested, paired, replacedBy };
 }
 
 // ─── Check-number extraction (shared) ────────────────────────────────────
@@ -902,7 +908,15 @@ export function checkNumberFromDescription(description: string): string | null {
  *  exposes no account id on some dashboard tiles, so we fall back to a hash
  *  of the raw tile text — identical input across the two builders. */
 export function accountId(a: DashboardAccount): string {
-	return a.account_id_raw || hashId(a.raw_text);
+	if (a.account_id_raw) return a.account_id_raw;
+	// Remove only a displayed currency amount matching the actual balance.
+	// Do not remove account numbers, dates, or other amounts in the tile.
+	const amounts = [...a.raw_text.matchAll(/-?\$-?[\d,]+\.\d{2}/g)]
+		.filter(match => a.balance_cents !== null && currencyToCents(match[0]) === a.balance_cents);
+	if (amounts.length !== 1) return hashId(a.raw_text);
+	const amount = amounts[0]!;
+	const at = amount.index ?? 0;
+	return hashId(a.raw_text.slice(0,at) + "$balance" + a.raw_text.slice(at + amount[0].length));
 }
 
 export function buildAccountRecord(
@@ -910,9 +924,10 @@ export function buildAccountRecord(
 	// Collection time is the envelope's job (PDPP spec-core), not `data`'s.
 	// Kept positionally so call sites and siblings stay stable.
 	_fetchedAt: string,
+	id = accountId(a),
 ): AccountRecord {
 	return {
-		id: accountId(a),
+		id,
 		type: a.account_type,
 		name: stableAccountName(a),
 		last_four: a.last_four,
@@ -940,8 +955,8 @@ function stableAccountName(a: DashboardAccount): string | null {
 export function buildAccountStatsRecord(
 	a: DashboardAccount,
 	observedOn: string,
+	id = accountId(a),
 ): AccountStatsRecord {
-	const id = accountId(a);
 	return {
 		id: `${id}:${observedOn}`,
 		account_id: id,

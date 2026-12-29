@@ -515,6 +515,60 @@ test("collectShopify's fingerprint cursor suppresses a duplicate RECORD on a sec
 	);
 });
 
+test("a full refresh resends complete unchanged orders without writing poorer cards", async () => {
+	const requested = requestedMap(["orders"]);
+	const rich = () => Promise.resolve(makeCache(["Order:1"], false));
+	const run = async (state: Record<string, unknown>, mode?: "full_refresh" | "incremental", poor = false) => {
+		const rec = makeRecordingEmit(validateRecord);
+		await collectShopify({
+			emit: rec.emit, emitRecord: rec.emitRecord, progress: async () => undefined,
+			requested, state, collectionMode: mode,
+			readCache: poor ? () => Promise.resolve(makeCache([], false)) : rich,
+			cacheWaitTimeoutMs: 0,
+			...(poor ? { readDomOrders: async () => [{
+				currency: "USD", detailUrl: "https://shop.app/orders/1",
+				id: "https://shop.app/orders/1", itemCount: 1, lineItemTitles: [],
+				merchantName: "Acme Goods", orderNumber: null, placedAt: null,
+				status: "DELIVERED", totalCents: 1999,
+			}] } : {}),
+			scroll: async () => undefined,
+		});
+		const msg = rec.protocolMessages.findLast((m) => m.type === "STATE" && m.stream === "orders");
+		return { rows: recordsOf(rec.emitted, "orders"), messages: rec.protocolMessages, cursor: msg?.type === "STATE" ? msg.cursor : undefined };
+	};
+	const first = await run({});
+	assert.equal(first.rows.length, 1);
+	assert.ok(first.cursor);
+	const prior = { orders: first.cursor };
+	assert.equal((await run(prior, "incremental")).rows.length, 0);
+	for (const mode of ["incremental", "full_refresh"] as const) {
+		const partial = await run(prior, mode, true);
+		assert.deepEqual(partial.rows, []);
+		assert.equal(partial.cursor, undefined);
+		assert.ok(partial.messages.some((m) => m.type === "SKIP_RESULT" && m.reason === "shopify_order_rows_unresolved"));
+	}
+	const reread = await run(prior, "full_refresh");
+	assert.deepEqual(reread.rows, first.rows);
+	assert.ok(reread.cursor);
+	assert.equal((await run({ orders: reread.cursor }, "incremental")).rows.length, 0);
+});
+
+test("a time-limited full refresh retains the prior saved place", async () => {
+	const rec = makeRecordingEmit(validateRecord);
+	const state = { orders: { fingerprints: { "gid://shopify/Order/1": "previous" } } };
+	const before = structuredClone(state);
+	await collectShopify({
+		emit: rec.emit, emitRecord: rec.emitRecord, progress: async () => undefined,
+		requested: requestedMap(["orders"]), state, collectionMode: "full_refresh",
+		readCache: async () => makeCache(["Order:1"], true),
+		scroll: async () => undefined, wait: async () => new Promise((resolve) => setTimeout(resolve, 50)),
+		runBudgetMs: 25, browserOperationTimeoutMs: 100,
+	});
+	assert.ok(rec.protocolMessages.some((m) => m.type === "SKIP_RESULT"));
+	assert.ok(!rec.protocolMessages.some((m) => m.type === "STATE"));
+	assert.deepEqual(state, before);
+});
+
 test("collectShopify re-emits a changed order (fingerprint mismatch) on the next run", async () => {
 	const requested = requestedMap(["orders"]);
 

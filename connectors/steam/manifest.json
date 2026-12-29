@@ -9,7 +9,7 @@
 	},
 	"connector_key": "steam",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/steam",
-	"version": "0.1.44",
+	"version": "0.1.45",
 	"display_name": "Steam",
 	"brand": {
 		"icon": "icon.svg",
@@ -55,6 +55,7 @@
 		}
 	},
 	"reason_display_messages": {
+		"steam_forbidden_auth_or_visibility": "Steam refused this request, so check the API key and that your game details are public.",
 		"steam_optional_resource_unavailable": "Steam did not make this optional account data available",
 		"steam_response_malformed": "Steam sent an unreadable answer, so this data was skipped and a later sync retries",
 		"steam_friend_persona_batch_incomplete": "Some friend names and avatars could not be refreshed from Steam, and a later sync retries"

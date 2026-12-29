@@ -682,7 +682,8 @@ async function fetchConnections(
 /** Batch-resolve connection member URNs to profile summaries (name,
  *  headline, public identifier) via the same dash/profiles endpoint used
  *  for the owner's own profile. Failed batches receive singleton retries
- *  after the first two consecutive batch failures; only an explicit per-member
+ *  during the first two consecutive batch failures. An ordinary HTTP 400 batch
+ *  with readable singleton results is not a failed group; only an explicit per-member
  *  404 is treated as permanent. Other unresolved enrichment withholds rows. */
 async function resolveConnectionProfiles(
 	page: Page,
@@ -775,6 +776,8 @@ async function resolveConnectionProfiles(
 			// One by one helps when a member breaks the batch, not when nothing answers.
 			const unanswered = isFetchError(result) && result._error === "transport_failed";
 			if (consecutiveFailures <= 2 && !unanswered) {
+				let ordinaryPartialBatch = isFetchError(result) && result._error === "http_400";
+				let readableSingleton = false;
 				for (const urn of batch) {
 					const label = `resolve-single-${String(singletonIndex).padStart(3, "0")}`;
 					singletonIndex += 1;
@@ -789,9 +792,14 @@ async function resolveConnectionProfiles(
 						(isRecord(singleton.results) || Array.isArray(singleton.elements) || isRecord(singleton.errors))
 					) {
 						acceptBatch(singleton, new Set([urn]));
+						if (resolved.get(urn)?.complete) readableSingleton = true;
+						else ordinaryPartialBatch = false;
+					} else if (!(isFetchError(singleton) && singleton._error === "http_400")) {
+						ordinaryPartialBatch = false;
 					}
 					await politeDelay(PAGE_DELAY_MS);
 				}
+				if (ordinaryPartialBatch && readableSingleton) consecutiveFailures = 0;
 			}
 			await politeDelay(PAGE_DELAY_MS);
 			continue;
@@ -830,6 +838,21 @@ async function resolveConnectionProfiles(
 interface ResolvedConnectionProfile {
 	profile: VoyagerResolvedProfile;
 	complete: boolean;
+}
+
+/** The members whose bare connection would only replace a fuller stored row:
+ * the last complete read already sent each connection made before it. A host
+ * that keeps only what a sync sends still gets every connection. */
+function alreadyDelivered(
+	ctx: Pick<BrowserCollectContext, "replacesLists" | "state">,
+	gone: ReadonlySet<string>,
+): (record: Record<string, unknown>) => boolean {
+	const saved = ctx.state?.connections;
+	const fullScan = isRecord(saved) ? Date.parse(String(saved.full_scan_at)) : Number.NaN;
+	return (record) =>
+		ctx.replacesLists !== true &&
+		gone.has(String(record.id)) &&
+		Date.parse(String(record.connected_at)) < fullScan;
 }
 
 interface ConnectionProfileResolution {
@@ -1192,6 +1215,7 @@ export async function collectLinkedIn(
 				enumerated: connectionsComplete,
 				...(readFailure === undefined ? {} : { readFailure }),
 				gapReason: "connectionFieldsUnreadable",
+				keepStored: alreadyDelivered(ctx, resolution.permanentlyMissingUrns),
 				diagnostics: {
 					evidence_reason: evidenceReason,
 					withheld_count: withheldCount,
@@ -1269,6 +1293,8 @@ async function emitRows(
 		diagnostics?: Record<string, unknown>;
 		enumerated: boolean;
 		gapReason: RowGapReason;
+		/** The host already has this row, fuller than it can be read now. */
+		keepStored?: (record: Record<string, unknown>) => boolean;
 		/** Saved with the position of a complete read. */
 		position?: Record<string, unknown>;
 		/** The walk stopped because a request failed, not because the end was
@@ -1280,6 +1306,7 @@ async function emitRows(
 	const { gapReason } = options;
 	await reportRowIssues(stream, rows, sink.progress);
 	for (const record of rows.records) {
+		if (options.keepStored?.(record)) continue;
 		await sink.emitRecord(stream, record);
 	}
 	if (options.readFailure === "session_rejected") {

@@ -1328,7 +1328,7 @@ test("collectAnthropic: export never becomes ready within the poll budget -> ret
 	}
 });
 
-test("collectAnthropic: a projects-only poll timeout does not promise to resume", async () => {
+test("collectAnthropic: a projects-only poll timeout saves its request with projects", async () => {
 	const { ctx, protocolMessages } = makeContext({
 		streams: ["projects"],
 		fetchStub: oldFormatFetchStub({ exportRequests: 0 }),
@@ -1336,8 +1336,12 @@ test("collectAnthropic: a projects-only poll timeout does not promise to resume"
 	await collectAnthropic(ctx);
 	const [skip] = skipsOf(protocolMessages);
 	assert.equal(skip?.reason, "export_pending");
-	assert.doesNotMatch(skip?.message ?? "", /checkpoint|resume/iu);
-	assert.deepEqual(statesOf(protocolMessages), []);
+	assert.ok(skip?.continuation);
+	assert.match(skip?.message ?? "", /check the same export again/u);
+	assert.deepEqual(
+		statesOf(protocolMessages).map((state) => state.stream),
+		["projects"],
+	);
 });
 
 // ─── NEW multi-part manifest format (2026-09-22 observation) ─────────────
@@ -1662,6 +1666,46 @@ test("collectAnthropic: multi-part manifest — one part's one-shot URL fails to
 		});
 	}
 });
+
+for (const { streams, fails, keys } of [
+	{
+		streams: ["conversations", "messages"],
+		fails: "projects",
+		keys: ["conv-1", "msg-1"],
+	},
+	{ streams: ["messages"], fails: "projects", keys: ["msg-1"] },
+	{ streams: ["projects"], fails: "conversations", keys: ["proj-1"] },
+	{
+		streams: ["project_documents"],
+		fails: "conversations",
+		keys: ["doc-1", "doc-2"],
+	},
+]) {
+	test(`collectAnthropic: a failed ${fails} part does not discard ${streams.join("+")}, which is then not called complete`, async () => {
+		const run = await runFullCompletion("manifest", {
+			streams,
+			failParts: [fails],
+		});
+
+		assert.deepEqual(skipsOf(run.protocolMessages), []);
+		assert.deepEqual(
+			streams.flatMap((stream) =>
+				run.recordsOf(stream).map((record) => record.data.id),
+			),
+			keys,
+		);
+		// The failed part could hold some of these too, so a host must not
+		// replace what it stored with this list.
+		assert.deepEqual(run.proofs, []);
+		assert.ok(
+			statesOf(run.protocolMessages).some(
+				(state) =>
+					state.stream === streams[0] &&
+					"synced_at" in (state.cursor as Record<string, unknown>),
+			),
+		);
+	});
+}
 
 // ─── Archive recognition, nonce retention, export rate limit ─────────────
 
@@ -2482,7 +2526,7 @@ test("collectAnthropic: export_data 429 without Retry-After -> export_rate_limit
 	);
 });
 
-test("collectAnthropic: siblings alone never emit out-of-scope request state", async () => {
+test("collectAnthropic: siblings alone save the request state with a requested stream only", async () => {
 	const run = makeContext({
 		streams: ["projects"],
 		fetchStub: (url) =>
@@ -2494,7 +2538,10 @@ test("collectAnthropic: siblings alone never emit out-of-scope request state", a
 	});
 	await collectAnthropic(run.ctx);
 
-	assert.deepEqual(statesOf(run.protocolMessages), []);
+	assert.deepEqual(
+		statesOf(run.protocolMessages).map((state) => state.stream),
+		["projects"],
+	);
 	assert.deepEqual(
 		skipsOf(run.protocolMessages).map(({ stream, reason }) => [stream, reason]),
 		[["projects", "export_rate_limited"]],
@@ -2726,7 +2773,10 @@ function emailedCodeExport(accepted: string) {
 		if (url === `${CHALLENGE_URL}/verify`) {
 			verified = (body as { code?: unknown }).code === accepted;
 			return verified
-				? jsonResponse(200, { status: "verified", grant_expires_at: "2026-01-08T00:00:00Z" })
+				? jsonResponse(200, {
+						status: "verified",
+						grant_expires_at: "2026-01-08T00:00:00Z",
+					})
 				: jsonResponse(400, { error: { type: "invalid_request_error" } });
 		}
 		assert.equal(url, "https://claude.ai/api/organizations/org-1/export_data");
@@ -2759,13 +2809,19 @@ test("collectAnthropic: an emailed code asked of the host confirms it's you and 
 			prompts.push(prompt);
 			assert.deepEqual(
 				claude.calls.map(({ path }) => path),
-				["/api/organizations/org-1/export_data", `${CHALLENGE_URL.slice(17)}/start`],
+				[
+					"/api/organizations/org-1/export_data",
+					`${CHALLENGE_URL.slice(17)}/start`,
+				],
 			);
 			return "1234 5678";
 		},
 	});
 	assert.equal(prompts.length, 1);
-	assert.match(prompts[0]!.message, /emailed you an 8-digit code to approve this export/u);
+	assert.match(
+		prompts[0]!.message,
+		/emailed you an 8-digit code to approve this export/u,
+	);
 	assert.ok(prompts[0]!.timeoutSeconds > 500);
 	assert.deepEqual(claude.calls, [
 		{ path: "/api/organizations/org-1/export_data", body: {} },
@@ -2775,10 +2831,17 @@ test("collectAnthropic: an emailed code asked of the host confirms it's you and 
 	]);
 	assert.equal(page.gotoCalls.includes(PRIVACY_SETTINGS), false);
 	assert.ok(
-		page.gotoCalls.includes("https://claude.ai/export/org-1/download/verified-export"),
+		page.gotoCalls.includes(
+			"https://claude.ai/export/org-1/download/verified-export",
+		),
 	);
-	assert.ok(skipsOf(protocolMessages).every((msg) => msg.reason === "export_pending"));
-	assert.match(JSON.stringify(statesOf(protocolMessages)), /"nonce":"verified-export"/);
+	assert.ok(
+		skipsOf(protocolMessages).every((msg) => msg.reason === "export_pending"),
+	);
+	assert.match(
+		JSON.stringify(statesOf(protocolMessages)),
+		/"nonce":"verified-export"/,
+	);
 });
 
 test("collectAnthropic: a rejected emailed code is asked for again", async () => {
@@ -2798,7 +2861,10 @@ test("collectAnthropic: a rejected emailed code is asked for again", async () =>
 	});
 	assert.equal(messages.length, 2);
 	assert.match(messages[1]!, /did not accept that code/u);
-	assert.equal(claude.calls.filter(({ path }) => path.endsWith("/start")).length, 1);
+	assert.equal(
+		claude.calls.filter(({ path }) => path.endsWith("/start")).length,
+		1,
+	);
 	assert.equal(skipsOf(protocolMessages)[0]?.reason, "export_pending");
 });
 
@@ -2814,7 +2880,8 @@ for (const outcome of ["unanswered", "never accepted"] as const) {
 			...ctx,
 			requestEmailedCode: async () => {
 				asked += 1;
-				if (outcome === "unanswered") throw new Error("no answer within the prompt window");
+				if (outcome === "unanswered")
+					throw new Error("no answer within the prompt window");
 				return "00000000";
 			},
 		});
@@ -2828,7 +2895,10 @@ for (const outcome of ["unanswered", "never accepted"] as const) {
 		assert.equal(rest.length, 0);
 		assert.equal(skip?.reason, "export_verification_required");
 		assert.match(skip?.message ?? "", /no code it accepted was entered/u);
-		assert.deepEqual(skip?.recovery_hint, { action: "retry_by_runtime", retryable: true });
+		assert.deepEqual(skip?.recovery_hint, {
+			action: "retry_by_runtime",
+			retryable: true,
+		});
 	});
 }
 
@@ -2852,8 +2922,14 @@ test("collectAnthropic: a refusal without a challenge id never asks for a code",
 	});
 	assert.equal(asked, 0);
 	assert.ok(paths.some((url) => url.endsWith("/export_data")));
-	assert.equal(paths.some((url) => url.includes("/challenge")), false);
-	assert.equal(skipsOf(protocolMessages)[0]?.reason, "export_verification_required");
+	assert.equal(
+		paths.some((url) => url.includes("/challenge")),
+		false,
+	);
+	assert.equal(
+		skipsOf(protocolMessages)[0]?.reason,
+		"export_verification_required",
+	);
 });
 
 function pendingVerificationValue<T>() {
@@ -3129,7 +3205,9 @@ for (const { status, reason, action, retryable } of [
 		assert.deepEqual(skip?.recovery_hint, { action, retryable });
 		const states = statesOf(protocolMessages);
 		if (status === 429) {
-			const diagnostics = skip?.diagnostics as Record<string, unknown> | undefined;
+			const diagnostics = skip?.diagnostics as
+				| Record<string, unknown>
+				| undefined;
 			assert.equal(diagnostics?.retry_after, 75);
 			assert.equal(
 				(states[0]?.cursor as Record<string, unknown>)?.export_retry_not_before,
@@ -4969,6 +5047,8 @@ async function runFullCompletion(
 			part: number;
 			entries: Array<{ name: string; content: unknown }>;
 		}>;
+		/** Manifest mode: parts of these categories never download. */
+		failParts?: string[];
 		/** Manifest mode: override the declared file count to test inventory integrity. */
 		manifestTotalFiles?: number;
 		/** Awaited before each RECORD reaches the sink; may defer or reject. */
@@ -5080,7 +5160,13 @@ async function runFullCompletion(
 		);
 		serveDownloads(
 			context.page,
-			new Map(zips.map((bytes, index) => [`tok-${index}`, bytes])),
+			new Map(
+				zips.flatMap((bytes, index) =>
+					input.failParts?.includes(parts[index]?.category ?? "")
+						? []
+						: [[`tok-${index}`, bytes] as const],
+				),
+			),
 		);
 	} else {
 		serveDownload(context.page, await buildManifestPartZip(flat));
@@ -5274,8 +5360,33 @@ for (const mode of ["buffered", "streaming", "manifest"] as const) {
 		assert.equal(run.proofFor("project_documents").length, 0);
 		assertSelfMapped(run, "conversations", 1);
 	});
-	test(`full completion ${mode}: documents never prove without their parent stream`, async () => {
+	test(`full completion ${mode}: documents prove their whole boundary with projects left out`, async () => {
 		const run = await runFullCompletion(mode, {
+			streams: ["project_documents"],
+		});
+		assertSelfMapped(run, "project_documents", 2);
+		assert.equal(run.proofs.length, 1);
+		assert.equal(run.recordsOf("projects").length, 0);
+	});
+	for (const [label, damaged] of [
+		["without an id", { uuid: undefined }],
+		["without a document list", { docs: undefined, archived_at: null }],
+		["that its own schema refuses", { uuid: "p".repeat(129) }],
+	] as const) {
+		test(`full completion ${mode}: documents alone give no proof over one project ${label}`, async () => {
+			const run = await runFullCompletion(mode, {
+				projects: [
+					FULL_PROJECT,
+					{ ...FULL_PROJECT, uuid: "p-2", docs: [], ...damaged },
+				],
+				streams: ["project_documents"],
+			});
+			assert.equal(run.proofs.length, 0);
+		});
+	}
+	test(`full completion ${mode}: documents alone give no proof over a repeated project`, async () => {
+		const run = await runFullCompletion(mode, {
+			projects: [FULL_PROJECT, { ...FULL_PROJECT, docs: [] }],
 			streams: ["project_documents"],
 		});
 		assert.equal(run.proofs.length, 0);
@@ -5321,6 +5432,14 @@ test("full completion manifest: an explicit empty projects part proves empty pro
 	});
 	assertSelfMapped(run, "projects", 0);
 	assertSelfMapped(run, "project_documents", 0);
+});
+
+test("full completion manifest: documents alone are not proven empty by an absent projects part", async () => {
+	const run = await runFullCompletion("manifest", {
+		projects: [],
+		streams: ["project_documents"],
+	});
+	assert.equal(run.proofs.length, 0);
 });
 
 test("full completion manifest: absent projects part is not a proven empty", async () => {
@@ -7246,7 +7365,11 @@ for (const streaming of [false, true]) {
 }
 
 test("collectAnthropic: a time window selects an oversized parent and children by their own creation times", async () => {
-	const oldParent = messagesFirstParent("outside", "2025-01-01T00:00:00.000Z", 4);
+	const oldParent = messagesFirstParent(
+		"outside",
+		"2025-01-01T00:00:00.000Z",
+		4,
+	);
 	const files = [
 		{
 			name: "conversations.json",
@@ -7255,7 +7378,9 @@ test("collectAnthropic: a time window selects an oversized parent and children b
 				{
 					...oldParent,
 					created_at: "2025-01-01T00:00:00.000Z",
-					chat_messages: (oldParent.chat_messages as Record<string, unknown>[]).map((m) => ({
+					chat_messages: (
+						oldParent.chat_messages as Record<string, unknown>[]
+					).map((m) => ({
 						...m,
 						created_at: "2025-01-01T00:00:00.000Z",
 					})),
@@ -7471,9 +7596,10 @@ test("collectAnthropic: an oversized parent whose chat_messages is replaced by a
 			messages,
 			`${label}: only the last chat_messages counts`,
 		);
+		// A chat_messages that is no list says nothing about the count.
 		assert.equal(
 			emitted.find((r) => r.stream === "conversations")?.data.message_count,
-			messages,
+			label === "array" ? messages : null,
 			label,
 		);
 		// The buffered parser agrees on the child count.
@@ -8253,38 +8379,69 @@ for (const mode of [
 	}
 }
 
-for (const mode of ["buffered", "streaming", "oversized", "manifest"] as const) {
+for (const mode of [
+	"buffered",
+	"streaming",
+	"oversized",
+	"manifest",
+] as const) {
 	test(`selected child does not require a current parent update time: ${mode}`, async () => {
-		const run = await runFullCompletion(mode === "oversized" ? "streaming" : mode, {
-			streams: ["conversations", "messages"],
-			scope: {
-				conversations: { time_range: { since: "2026-06-01T00:00:00Z" } },
-				messages: { time_range: { since: "2026-06-01T00:00:00Z" } },
-			},
-			conversations: [
-				{
-					uuid: "old-parent",
-					created_at: "2026-05-01T00:00:00Z",
-					updated_at: "2026-05-01T00:00:00Z",
-					chat_messages: [
-						{ uuid: "old-child", created_at: "2026-05-01T00:00:00Z", sender: "human", text: "old" },
-						{ uuid: "new-child", created_at: "2026-06-02T00:00:00Z", sender: "human", text: "new" },
-					],
+		const run = await runFullCompletion(
+			mode === "oversized" ? "streaming" : mode,
+			{
+				streams: ["conversations", "messages"],
+				scope: {
+					conversations: { time_range: { since: "2026-06-01T00:00:00Z" } },
+					messages: { time_range: { since: "2026-06-01T00:00:00Z" } },
 				},
-				{
-					uuid: "new-parent",
-					created_at: "2026-06-03T00:00:00Z",
-					chat_messages: [{ uuid: "newer-child", created_at: "2026-06-03T00:00:00Z", sender: "human", text: "newer" }],
+				conversations: [
+					{
+						uuid: "old-parent",
+						created_at: "2026-05-01T00:00:00Z",
+						updated_at: "2026-05-01T00:00:00Z",
+						chat_messages: [
+							{
+								uuid: "old-child",
+								created_at: "2026-05-01T00:00:00Z",
+								sender: "human",
+								text: "old",
+							},
+							{
+								uuid: "new-child",
+								created_at: "2026-06-02T00:00:00Z",
+								sender: "human",
+								text: "new",
+							},
+						],
+					},
+					{
+						uuid: "new-parent",
+						created_at: "2026-06-03T00:00:00Z",
+						chat_messages: [
+							{
+								uuid: "newer-child",
+								created_at: "2026-06-03T00:00:00Z",
+								sender: "human",
+								text: "newer",
+							},
+						],
+					},
+				],
+				projects: [],
+				testOverrides: {
+					initialDelayMs: 0,
+					...(mode === "oversized" ? { maxBufferedObjectUnits: 16 } : {}),
 				},
-			],
-			projects: [],
-			testOverrides: {
-				initialDelayMs: 0,
-				...(mode === "oversized" ? { maxBufferedObjectUnits: 16 } : {}),
 			},
-		});
-		assert.deepEqual(run.recordsOf("conversations").map((r) => r.data.id), ["new-parent"]);
-		assert.deepEqual(run.recordsOf("messages").map((r) => r.data.id), ["new-child", "newer-child"]);
+		);
+		assert.deepEqual(
+			run.recordsOf("conversations").map((r) => r.data.id),
+			["new-parent"],
+		);
+		assert.deepEqual(
+			run.recordsOf("messages").map((r) => r.data.id),
+			["new-child", "newer-child"],
+		);
 	});
 }
 

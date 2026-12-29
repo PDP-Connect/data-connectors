@@ -817,8 +817,9 @@ function parseDetailItem(
 	);
 	const qtyOverlayText = textOf(qtyOverlayEl).trim();
 	const weighed = shownWeightUnit !== null;
-	const quantity =
+	const count =
 		!weighed && INT_RE.test(qtyOverlayText) ? Number(qtyOverlayText) : 1;
+	const quantity = count >= 1 && count <= 999 ? count : 1;
 	const prices = weighed
 		? pricesFromWeight(
 				null,
@@ -828,7 +829,7 @@ function parseDetailItem(
 				store,
 				[priceCellText],
 			)
-		: pricesFromUnitPrice(shownPrice, quantity, store, [priceCellText]);
+		: pricesFromUnitPrice(shownPrice, count >= 1 && count <= 999 ? quantity : 0, store, [priceCellText]);
 
 	const img = scanRoot.querySelector<HTMLElement>(
 		'[data-component="itemImage"] img, [data-component="purchasedItemsLeftGrid"] img',
@@ -971,14 +972,19 @@ function parseFopoDetailItem(
 	const weightUnit = qtyMatch?.[2] ?? rates[0]?.unit ?? null;
 	const weighed =
 		weightUnit !== null || (shownQty !== null && !Number.isInteger(shownQty));
-	const quantity = !weighed && shownQty !== null && shownQty > 0 ? shownQty : 1;
+	// A counted quantity outside the record's range is as good as none shown.
+	const counted =
+		!weighed && shownQty !== null && shownQty > 0 && shownQty <= 999
+			? shownQty
+			: null;
+	const quantity = counted ?? 1;
 	const prices = weighed
 		? pricesFromWeight(line_total, shownRate, shownQty, weightUnit, store, [
 				priceText ?? null,
 				qtyText,
 			])
 		: // A unit price needs a quantity the row actually shows.
-			pricesFromLineTotal(line_total, shownQty ?? 0, store, [
+			pricesFromLineTotal(line_total, counted ?? 0, store, [
 				priceText ?? null,
 			]);
 
@@ -1060,8 +1066,9 @@ function parseUfpoDetailItem(
 		null;
 	const weighed =
 		weightUnit !== null || (shownQty !== null && !Number.isInteger(shownQty));
-	const quantity =
+	const count =
 		!weighed && INT_RE.test(quantityText) ? Number(quantityText) : 1;
+	const quantity = count >= 1 && count <= 999 ? count : 1;
 	const totalText = normText(cells.at(-1));
 	const line_total = totalText.match(ITEM_MONEY_RE)?.[1]?.trim() ?? null;
 	// An amount beside the weight is a rate only with a per-weight suffix.
@@ -1076,7 +1083,7 @@ function parseUfpoDetailItem(
 				store,
 				[totalText, weightText],
 			)
-		: pricesFromLineTotal(line_total, quantity, store, [totalText]);
+		: pricesFromLineTotal(line_total, count >= 1 && count <= 999 ? quantity : 0, store, [totalText]);
 	const itemStatus = normText(row.querySelector(".ufpo-item-status"));
 
 	return {
@@ -1221,7 +1228,7 @@ function addItemLines(a: DetailItem, b: DetailItem): DetailItem {
 				? (a.price_per_weight_unit ?? null)
 				: null,
 		// A weighed item is one unit whatever its weight.
-		quantity: weighed ? 1 : a.quantity + b.quantity,
+		quantity: weighed ? 1 : Math.min(999, a.quantity + b.quantity),
 		refund_status: isActualReturn(b.refund_status)
 			? b.refund_status
 			: (a.refund_status ?? b.refund_status),
@@ -1697,17 +1704,41 @@ export function isActualReturn(status: string | null | undefined): boolean {
 	}
 	// Affirmative phrases win even when eligibility text is also present.
 	// Window/eligibility wording alone does not match these phrases.
-	const actions = status.replace(/\b(?:can|may)\s+be\s+returned\b/gi, "");
-	return /\breturned\b|\breturn\s+(?:is\s+)?(?:started|complete|received)\b|\brefund\s+(?:has\s+been\s+)?issued\b|\brefunded\b/i.test(
+	const actions = status
+		.replace(/\b(?:(?:can(?:not)?|could|may)(?:\s+(?:no\s+longer|also|still|only|\w+ly))*|(?:in)?eligible\s+to)\s+be(?:\s+\w+ly)?\s+returned(?:\s+or\s+refunded)?\b/gi, "")
+		.replace(/(?:\bnot|\bnever|\bno\s+items?|n['’]t)(?:\s+(?:yet|be|been|was|were|\w+ly))*\s+(?:returned|refunded)\b/gi, "");
+	return /\breturned\b|\breturn\s+(?:(?:is|was|has\s+been)\s+)?(?:started|completed?|received)\b|\brefund\s+(?:(?:was|has\s+been)\s+)?issued\b|\brefunded\b/i.test(
 		actions,
 	);
+}
+
+/**
+ * The detail row of a list item without an ASIN, when just one row has its
+ * name and no other list item has the row's ASIN: that one takes the row, and
+ * a second item with its price would count the money twice. The row's ASIN is left out: it would change the item's id, and a
+ * stored item would come back as a second one.
+ */
+function onlyNamesake(
+	item: ListPageOrder["items"][number],
+	listItems: ListPageOrder["items"],
+	detailItems: DetailItem[],
+): Partial<DetailItem> | undefined {
+	const name = normalizeItemName(item.name ?? "");
+	if (item.asin || !name) return undefined;
+	const [row, ...others] = detailItems.filter(
+		(di) => di.name && normalizeItemName(di.name) === name,
+	);
+	if (!row || others.length > 0) return undefined;
+	if (listItems.some((other) => other.asin && other.asin === row.asin))
+		return undefined;
+	return { ...row, asin: null };
 }
 
 /**
  * Merge list-page items with detail-page items into the final emit-ordered
  * sequence. Preserves original collect() semantics exactly:
  *   1. For each list-page item, find its detail-page counterpart (ASIN first,
- *      then normalized name), spread list→detail, emit.
+ *      then normalized name, see onlyNamesake), spread list→detail, emit.
  *   2. After that, append any detail-page items not seen in the list
  *      (dedup by ASIN or normalized name against list items).
  *   3. Dedup emitted items by their final itemId() so repeats within a
@@ -1736,6 +1767,7 @@ export function mergeOrderItems(
 		const d: Partial<DetailItem> =
 			(it.asin ? detailByAsin.get(it.asin) : undefined) ??
 			(it.name ? detailByName.get(normalizeItemName(it.name)) : undefined) ??
+			onlyNamesake(it, listOrder.items, detailItems) ??
 			{};
 		push({ ...it, ...d });
 	}
@@ -1744,10 +1776,15 @@ export function mergeOrderItems(
 		const dupByAsin =
 			di.asin && listOrder.items.some((x) => x.asin === di.asin);
 		const diNorm = di.name ? normalizeItemName(di.name) : "";
+		// A shared name is not the same item when the detail page also has the
+		// list item's own product number: the two are separate purchases.
 		const dupByName =
 			diNorm &&
 			listOrder.items.some(
-				(x) => x.name && normalizeItemName(x.name) === diNorm,
+				(x) =>
+					x.name &&
+					normalizeItemName(x.name) === diNorm &&
+					!(di.asin && x.asin && detailByAsin.has(x.asin)),
 			);
 		if (!(dupByAsin || dupByName)) {
 			push(di);

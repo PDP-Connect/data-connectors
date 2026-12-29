@@ -140,8 +140,20 @@ async function journey(path: string, host: Host, stream: Stream, steps: readonly
 		}, kept);
 		if (step.fault === "member" || step.fault === "row")
 			failureReported ||= run.messages.some(m => m.type === "SKIP_RESULT") || run.done.status === "failed";
-		assert.ok(!run.messages.some(m => m.type === "STATE"), "a Fitbit upload has no list checkpoint");
+		for (const message of run.messages)
+			if (message.type === "STATE") {
+				const cursor = message.cursor as { exported_at?: string; daily_months?: Record<string, Record<string, number>> };
+				assert.equal(cursor.exported_at, "2026-09-20T08:15:00.000Z", "the saved place holds the export time");
+				for (const place of Object.values(cursor.daily_months ?? {}))
+					for (const [month, mask] of Object.entries(place)) {
+						assert.match(month, /^\d{4}-\d{2}$/, "one mask per month");
+						assert.ok(Number.isInteger(mask) && mask > 0 && mask <= 0x7fffffff);
+					}
+			}
 		const decision = host.decide(run);
+		for (const message of run.messages)
+			if (message.type === "STATE" && decision.positions.includes(message.stream))
+				kept.positions[message.stream] = message.cursor;
 		if (decision.rows && decision.replaced.includes(stream)) stored.clear();
 		for (const message of run.messages) {
 			if (message.type === "RECORD" && message.stream === stream && decision.rows) {
@@ -205,3 +217,46 @@ test("216 seeded Fitbit uploads retain every newest value once on each host", { 
 		rmSync(root, { recursive: true, force: true });
 	}
 });
+
+// A partial import can stage a valid union cursor, but none of these hosts
+// commits a skipped stream's state. Never hand a discarded cursor back as
+// if it were persisted by the host.
+for (const host of HOSTS) {
+	test(`Fitbit missing-only partial cursor is not committed on ${host.name}`, async () => {
+		const root = mkdtempSync(join(tmpdir(), "fitbit-partial-position-"));
+		const previous = process.env.FITBIT_EXPORT_DIR;
+		process.env.FITBIT_EXPORT_DIR = root;
+		setConnectorDiagnosticSink(() => {});
+		try {
+			const kept: Parameters<typeof runOnce>[1] = { positions: {}, gaps: new Map() };
+			const plan = { host, manifest, streams: ["daily_summaries"], validateRecord,
+				timeRangeFieldFor: consentTimeFieldResolver("fitbit"), collect: collectFitbit };
+			const all = Array.from({ length: 15 }, (_, i) => row(i + 1, i));
+			const firstPath = join(root, partName(1, 1, "20260920T081500Z"));
+			writeZip(firstPath, members("daily_summaries", all));
+			const first = await runOnce(plan, kept);
+			assert.ok(host.decide(first).positions.includes("daily_summaries"));
+			const before = first.messages.find(m => m.type === "STATE");
+			assert.ok(before && before.type === "STATE");
+			kept.positions.daily_summaries = before.cursor;
+			rmSync(firstPath);
+			writeZip(join(root, partName(1, 1, "20260921T081500Z")), members("daily_summaries", [...all.slice(7), row(16, 15)]));
+			const partial = await runOnce(plan, kept);
+			assert.equal(partial.done.status, "succeeded");
+			assert.ok(partial.messages.some(m => m.type === "SKIP_RESULT" && m.stream === "daily_summaries"));
+			const candidate = partial.messages.find(m => m.type === "STATE");
+			assert.ok(candidate && candidate.type === "STATE");
+			const cursor = candidate.cursor as { exported_at: string; daily_months: Record<string, Record<string, number>> };
+			assert.equal(cursor.exported_at, "2026-09-21T08:15:00.000Z");
+			assert.equal(cursor.daily_months.steps?.["2026-03"], (1 << 16) - 1);
+			const decision = host.decide(partial);
+			assert.ok(!decision.complete.includes("daily_summaries"), "the partial report remains visible");
+			assert.ok(!decision.positions.includes("daily_summaries"), "the host does not commit the candidate");
+		} finally {
+			setConnectorDiagnosticSink(undefined);
+			if (previous === undefined) delete process.env.FITBIT_EXPORT_DIR;
+			else process.env.FITBIT_EXPORT_DIR = previous;
+			rmSync(root, { recursive: true, force: true });
+		}
+	});
+}
