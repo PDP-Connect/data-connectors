@@ -1,6 +1,6 @@
 {
 	"repository": "https://github.com/PDP-Connect/data-connect",
-	"commit": "b030065c48b8b7e4c9e61be04db45da1a11a773f",
+	"commit": "d1d99446fa402dfef13a4952f126139284b19667",
 	"originals": [
 		{
 			"host": "server",
@@ -311,7 +311,7 @@
 			"rule": "whether an update may install without the person",
 			"file": "reference-implementation/server/connector-install/update-classifier.ts",
 			"copy": "data-connect/update-classifier.ts",
-			"sha256": "467c6286ed967b2c2f9dd713d330b2755cca5e2e0e8a78c8aadbaa47fbd871a5"
+			"sha256": "9a8fc533edb8002d959a1776d61e67c4e0a79cf3f8eca3b06f702823618d5e63"
 		}
 	]
 }
