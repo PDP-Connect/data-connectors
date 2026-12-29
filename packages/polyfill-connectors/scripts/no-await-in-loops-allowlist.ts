@@ -13937,7 +13937,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/instinct/scope.test.ts",
-			line: 1106,
+			line: 1107,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",

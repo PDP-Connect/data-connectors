@@ -1037,6 +1037,7 @@ test("manifest: owner copy for every reason this connector or its runtime emits"
 	const { reason_display_messages: reasons } = await manifest();
 	assert.ok(reasons.stream_collection_failed);
 	assert.ok(reasons.scope_not_supported);
+	assert.match(String(reasons.instinct_chat_unavailable_deferred), /did not load/);
 	assert.equal(reasons.not_available, undefined, "never emitted");
 });
 
@@ -1133,7 +1134,7 @@ test("a chat that stays unreadable keeps only its own place, the others are save
 			(message) =>
 				message.type === "SKIP_RESULT" &&
 				message.stream === "chats" &&
-				message.reason === "instinct_history_deferred",
+				message.reason === "instinct_chat_unavailable_deferred",
 		),
 	);
 });

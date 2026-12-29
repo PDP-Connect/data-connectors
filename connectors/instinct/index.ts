@@ -2522,7 +2522,7 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 		considered: records.length + held.size,
 		covered: records.length,
 		message: `Instinct did not answer with the messages of ${String(held.size)} chat(s), so it is unknown whether they fall in the time range. The other chats are saved, and the next sync asks again.`,
-		reason: "instinct_history_deferred",
+		reason: "instinct_chat_unavailable_deferred",
 		stream: "chats",
 		notedInState: true,
 	});
