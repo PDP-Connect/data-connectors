@@ -28,6 +28,7 @@ import {
 } from "../_conformance/host-model/run-syncs.ts";
 import * as amazon from "./index.ts";
 import { validateRecord } from "./schemas.ts";
+import { DEFAULT_AMAZON_STORE } from "./stores.ts";
 import type { ListPageDiagnostics, ListPageOrder } from "./types.ts";
 
 watchReportFaults();
@@ -82,7 +83,8 @@ function madeUpOrders(): Order[] {
 /**
  * Amazon's list and detail pages for `source`. No browser and no account.
  * A `broken` order page never loads. A `signIn` one shows a sign-in page, and
- * a `check` one a character check, at the address that was asked.
+ * a `check` one a character check, at the address that was asked. A `refused`
+ * one loads, with an item name that no record may have.
  */
 function site(
 	source: readonly Order[],
@@ -90,6 +92,7 @@ function site(
 	signIn: ReadonlySet<string>,
 	check: ReadonlySet<string>,
 	brokenYears: ReadonlySet<number>,
+	refused: ReadonlySet<string>,
 ) {
 	let html = "";
 	let blocked = false;
@@ -107,7 +110,7 @@ function site(
 		<div data-component="alerts">Left at the fictional door</div>
 		<div data-component="chargeSummary">Grand Total: ${money(o.cents)}</div>
 		<div data-component="purchasedItemsRightGrid">
-		<div data-component="itemTitle"><a href="/dp/${asin(o.id)}">Fictional widget</a></div>
+		<div data-component="itemTitle"><a href="/dp/${asin(o.id)}">${refused.has(o.id) ? "x" : "Fictional widget"}</a></div>
 		<div data-component="unitPrice">${money(o.cents)} ${money(o.cents)}</div></div></div></body></html>`;
 	const page = {
 		content: async () => html,
@@ -186,6 +189,7 @@ function person(
 	const signIn = new Set<string>();
 	const check = new Set<string>();
 	const brokenYears = new Set<number>();
+	const refused = new Set<string>();
 	const stored = new Map<string, RecordData>();
 	/** Stored values that a later record of the same key no longer had. */
 	const lost: string[] = [];
@@ -209,6 +213,7 @@ function person(
 			signIn,
 			check,
 			brokenYears,
+			refused,
 		);
 		day += options.daysLater ?? 1;
 		const emittedAt = new Date(Date.parse(RUN_AT) + day * DAY_MS).toISOString();
@@ -247,6 +252,7 @@ function person(
 						Object.entries(saved.waitingOrders ?? {}),
 					);
 					const waitingFailed = amazon.readPriorWaitingFailed(ctx.state);
+					const waitingSignIn = amazon.readPriorWaitingSignIn(ctx.state);
 					const fingerprints = wantsOrders
 						? openFingerprintCursor(saved, {
 								excludeFromFingerprint: ["fetched_at"],
@@ -273,6 +279,8 @@ function person(
 						replacesLists: ctx.replacesLists,
 						waitingOrders,
 						waitingFailed,
+						waitingSignIn,
+						store: DEFAULT_AMAZON_STORE,
 						wantsItems,
 						wantsOrders,
 					};
@@ -294,7 +302,12 @@ function person(
 						},
 						waitingOrders,
 					);
-					const years = position.years;
+					const sought = amazon.seekOrdersWithoutItems(
+						saved,
+						position.years,
+						deps,
+					);
+					const years = sought.years;
 					const cursorOf = (progress: amazon.YearWalkProgress) =>
 						amazon.buildAmazonOrdersStateCursor(
 							progress,
@@ -305,6 +318,7 @@ function person(
 							undefined,
 							undefined,
 							waitingFailed,
+							{ itemsSought: sought.itemsSought, waitingSignIn },
 						);
 					const listed = [...new Set(source.map((o) => o.year))].sort(
 						(x, y) => y - x,
@@ -328,7 +342,7 @@ function person(
 							type: "STATE",
 							stream: "orders",
 							cursor: cursorOf({
-								years: position.years,
+								years,
 								...(position.resume ? { resume: position.resume } : {}),
 							}),
 						});
@@ -377,6 +391,7 @@ function person(
 		check,
 		lost,
 		positions,
+		refused,
 		signIn,
 		sync,
 		orderIds: () => new Set(rows("orders").map((r) => String(r.id))),
@@ -715,7 +730,7 @@ for (const [name, bad] of [
 }
 
 for (const kind of ["signIn", "check"] as const) {
-	test(`a ${kind} page in place of a waiting order stops the queue and marks nothing`, async () => {
+	test(`a ${kind} page in place of a waiting order stops that sync, not the list`, async () => {
 		const p = await ordersFirst(tenYears([30, 30, 30]));
 		await p.sync(ALL, REAL_LIMIT);
 		const next = waitingIds(p).filter((id) => id.startsWith("126-0002026"));
@@ -726,11 +741,43 @@ for (const kind of ["signIn", "check"] as const) {
 		assert.equal(hit.details.length, 3, "nothing is asked after it");
 		assert.equal(hit.state?.waitingFailed, undefined);
 		assert.ok(waitingIds(p).includes(blocked));
+		for (let n = 0; n < 5; n += 1) {
+			const before = p.itemOrderIds().size;
+			const { details } = await p.sync(ALL, REAL_LIMIT);
+			assert.ok(!details.includes(blocked), "it waits behind the others");
+			assert.equal(p.itemOrderIds().size, before + 6, `sync ${n}`);
+		}
+		await untilItems(p, 89, 30);
+		for (let n = 0; n < 5; n += 1) {
+			const { details, messages, state } = await p.sync(ALL, {
+				...REAL_LIMIT,
+				daysLater: 20,
+			});
+			assert.deepEqual(details, [blocked], "still asked");
+			assert.equal(state?.waitingFailed, undefined, "no failed try");
+			assert.match(said(messages), /1 order still lacks items; Amazon asked/);
+			assert.doesNotMatch(said(messages), /does not load|read them/);
+		}
 		p[kind].clear();
-		await untilItems(p, 90, 30);
+		await untilItems(p, 90, 1);
+		assert.equal(
+			(p.positions.orders as amazon.OrdersStateShape).waitingSignIn,
+			undefined,
+		);
 		assert.deepEqual(p.lost, []);
 	});
 }
+
+test("the newest order always showing a sign-in does not take the list's page again", async () => {
+	const p = await ordersFirst(tenYears([30, 30, 30]));
+	await p.sync(ALL, REAL_LIMIT);
+	const [newest] = waitingIds(p).reverse() as [string];
+	p.signIn.add(newest);
+	await p.sync(ALL, REAL_LIMIT);
+	const { details } = await p.sync(ALL, REAL_LIMIT);
+	assert.ok(!details.includes(newest), `${details}`);
+	assert.equal(details.length, 6);
+});
 
 // 0.2.45 saves only these, and writes the two recent years anew.
 test("a step back to 0.2.45 and forward again loses no waiting order", async () => {
@@ -805,8 +852,9 @@ test("items on from the start with nothing waiting: no page more than before", a
 	for (let n = 0; n < 75; n += 1) await p.sync(ALL, REAL_LIMIT);
 	assert.equal(p.itemOrderIds().size, 70);
 	for (let n = 0; n < 3; n += 1) {
-		const { details, messages } = await p.sync(ALL, REAL_LIMIT);
+		const { details, opened, messages } = await p.sync(ALL, REAL_LIMIT);
 		assert.deepEqual(details, []);
+		assert.deepEqual(opened, ["2026/0", "2026/10", "2025/0", "2025/10"]);
 		assert.equal(said(messages), "");
 	}
 	assert.deepEqual(p.lost, []);
@@ -930,6 +978,246 @@ test("a recovery run settles the gap of an order read since, without opening its
 
 // So "items for this year only" is a sync with items left out, covered above:
 // the runtime does not collect a list whose time range it cannot apply.
+// ─── Places saved by the published version ─────────────────────────────
+
+const PUBLISHED = JSON.parse(
+	readFileSync(
+		new URL("./__fixtures__/published-places.json", import.meta.url),
+		"utf8",
+	),
+) as Record<
+	"orders_only_then_items" | "items_then_orders_only" | "never_switched",
+	amazon.OrdersStateShape
+>;
+
+/** The made-up orders those places were saved from. */
+function publishedOrders(): Order[] {
+	const year = (of: number, count: number): Order[] =>
+		Array.from({ length: count }, (_, i) => ({
+			...order(of, count - i),
+			status: "Delivered",
+		}));
+	return [
+		...year(2026, 12),
+		...year(2025, 4),
+		...year(2023, 14),
+		...year(2022, 8),
+	];
+}
+
+/** The orders with no items among `place`'s evidence: what a sync must still read. */
+const unread = (place: amazon.OrdersStateShape): string[] =>
+	publishedOrders()
+		.map((o) => o.id)
+		.filter((id) => !place.hydratedOrders?.[id])
+		.sort();
+
+/** Syncs until nothing more is asked of older years, keeping what was opened. */
+async function fromPublished(place: amazon.OrdersStateShape) {
+	const p = person(SERVER, false, publishedOrders());
+	p.positions.orders = structuredClone(place);
+	const details: string[] = [];
+	const opened: string[] = [];
+	for (let n = 0; n < 12; n += 1) {
+		const sync = await p.sync(ALL, REAL_LIMIT);
+		details.push(...sync.details);
+		opened.push(...sync.opened);
+		if (n === 0) {
+			// A list card alone sends nothing again that is stored.
+			const sent = [...p.orderIds()].filter((id) => !p.itemOrderIds().has(id));
+			assert.deepEqual(sent, [], "orders sent again without new content");
+		}
+	}
+	const last = await p.sync(ALL, REAL_LIMIT);
+	return { p, details, opened, last };
+}
+
+const older = (pages: readonly string[]): string[] =>
+	pages.filter((page) => !/^202[56]\//.test(page));
+
+test("published: items switched on again reach the older years, listed once", async () => {
+	const place = PUBLISHED.orders_only_then_items;
+	assert.equal(Object.keys(place.hydratedOrders ?? {}).length, 16);
+	assert.equal(place.waitingOrders, undefined, "nothing in line for them");
+	const { p, details, opened, last } = await fromPublished(place);
+	assert.deepEqual([...p.itemOrderIds()].sort(), unread(place));
+	assert.deepEqual([...details].sort(), unread(place), "each page once");
+	assert.deepEqual(older(opened), [
+		"2023/0",
+		"2023/10",
+		"2023/20",
+		"2022/0",
+		"2022/10",
+	]);
+	assert.deepEqual(older(last.opened), []);
+	assert.deepEqual(last.details, []);
+	assert.equal(said(last.messages), "");
+	assert.equal(last.state?.itemsSought, true);
+	assert.deepEqual(
+		Object.values(last.state?.years ?? {}).filter((y) => y?.seek_items),
+		[],
+	);
+	assert.deepEqual(p.lost, []);
+});
+
+test("published: a year is not listed when every order looked for is found", async () => {
+	const place = structuredClone(PUBLISHED.orders_only_then_items);
+	// The same place, had the published version read the items of 2022.
+	for (let n = 1; n <= 8; n += 1) {
+		(place.hydratedOrders as Record<string, string>)[orderId(2022, n)] = "p1:0";
+	}
+	const { p, opened, last } = await fromPublished(place);
+	assert.deepEqual(older(opened), ["2023/0", "2023/10", "2023/20"]);
+	assert.equal(p.itemOrderIds().size, 14);
+	assert.deepEqual(
+		Object.values(last.state?.years ?? {}).filter((y) => y?.seek_items),
+		[],
+	);
+});
+
+test("published: orders that left the line while items were off get them, without older pages", async () => {
+	const place = PUBLISHED.items_then_orders_only;
+	const inLine = Object.keys(place.waitingOrders ?? {});
+	assert.ok(
+		unread(place).some((id) => !inLine.includes(id)),
+		"some are in no line",
+	);
+	const { p, opened } = await fromPublished(place);
+	assert.deepEqual([...p.itemOrderIds()].sort(), unread(place));
+	assert.deepEqual(older(opened), [], "they are of the recent years");
+	assert.deepEqual(p.lost, []);
+});
+
+test("published: never switched anything off, only the line is read", async () => {
+	const place = PUBLISHED.never_switched;
+	assert.deepEqual(
+		Object.keys(place.waitingOrders ?? {}).sort(),
+		unread(place),
+		"the published version left them in line",
+	);
+	const { p, details, opened } = await fromPublished(place);
+	assert.deepEqual([...p.itemOrderIds()].sort(), unread(place));
+	assert.deepEqual([...details].sort(), unread(place));
+	assert.deepEqual(older(opened), []);
+	assert.deepEqual(p.lost, []);
+});
+
+test("published: an order Amazon no longer lists is looked for once", async () => {
+	const place = structuredClone(PUBLISHED.orders_only_then_items);
+	(place.fingerprints as Record<string, string>)["126-0009999-0000001"] = "0";
+	const { last } = await fromPublished(place);
+	assert.deepEqual(older(last.opened), []);
+	assert.equal(said(last.messages), "");
+});
+
+test("published: looking goes on in later syncs when one sync's pages run out", async () => {
+	const p = person(SERVER, false, publishedOrders());
+	p.positions.orders = structuredClone(PUBLISHED.orders_only_then_items);
+	const opened: string[] = [];
+	for (let n = 0; n < 12; n += 1) {
+		opened.push(
+			...(await p.sync(ALL, { ...REAL_LIMIT, pageBudget: 5 })).opened,
+		);
+	}
+	assert.deepEqual(older(opened).sort(), [
+		"2022/0",
+		"2022/10",
+		"2023/0",
+		"2023/10",
+		"2023/20",
+	]);
+	assert.equal(p.itemOrderIds().size, 22);
+});
+
+// ─── What the person is told ─────────────────────────────────────────
+
+test("while years are not read to their end the count is 'or more', and true", async () => {
+	const p = person(SERVER, false, tenYears(THIRTY_A_YEAR));
+	const counts: string[] = [];
+	for (let n = 0; n < 8; n += 1) {
+		const { messages } = await p.sync(ALL, REAL_LIMIT);
+		const atLeast = /(\d+) orders or more still lack items/.exec(
+			said(messages),
+		);
+		const upTo = /up to (\d+) orders? still lacks? items/.exec(said(messages));
+		const missing = 300 - p.itemOrderIds().size;
+		if (atLeast) {
+			assert.ok(Number(atLeast[1]) <= missing, `${atLeast[1]} of ${missing}`);
+			counts.push("or more");
+		} else {
+			assert.ok(upTo, said(messages));
+			assert.ok(Number(upTo[1]) >= missing, `${upTo[1]} of ${missing}`);
+			counts.push("up to");
+		}
+	}
+	assert.equal(counts[0], "or more", `${counts}`);
+	assert.equal(counts.at(-1), "up to", `${counts}`);
+});
+
+test("with orders left out nothing is promised for later syncs", async () => {
+	const p = await ordersFirst(tenYears([30, 30, 30]));
+	await p.sync(ALL, REAL_LIMIT);
+	const { messages } = await p.sync(["profile", "order_items"], REAL_LIMIT);
+	assert.match(said(messages), /they are read while orders are also on\./);
+	assert.doesNotMatch(said(messages), /later syncs read them/);
+});
+
+test("when a list page does not load, nothing is promised for later syncs", async () => {
+	const p = await ordersFirst(tenYears([30, 30, 30]));
+	await p.sync(ALL, REAL_LIMIT);
+	p.brokenYears.add(2025);
+	const { messages } = await p.sync(ALL, REAL_LIMIT);
+	assert.match(said(messages), /still lacks? items\./);
+	assert.doesNotMatch(said(messages), /later syncs read them/);
+});
+
+test("a page that loads and whose items are refused is not said to not load", async () => {
+	const p = await ordersFirst(tenYears([30, 30, 30]));
+	const bad = orderId(2024, 5);
+	p.refused.add(bad);
+	await untilItems(p, 89, 30);
+	await p.sync(ALL, { ...REAL_LIMIT, daysLater: 20 });
+	await p.sync(ALL, { ...REAL_LIMIT, daysLater: 20 });
+	const { details, messages } = await p.sync(ALL, REAL_LIMIT);
+	assert.deepEqual(details, [bad]);
+	assert.match(said(messages), /1 order has items that could not be saved/);
+	assert.doesNotMatch(said(messages), /does not load|still lack/);
+});
+
+test("another store's order in the line is neither opened nor counted", async () => {
+	const p = person(SERVER, false, publishedOrders());
+	const place = structuredClone(PUBLISHED.never_switched);
+	const elsewhere = "702-0000000-0000001";
+	(place.waitingOrders as Record<string, ListPageOrder>)[elsewhere] = {
+		deliveryStatus: null,
+		items: [],
+		orderDateRaw: "March 9, 2022",
+		orderId: elsewhere,
+		orderTotal: null,
+		store: "amazon.ca",
+	};
+	p.positions.orders = place;
+	for (let n = 0; n < 8; n += 1) {
+		const { details } = await p.sync(ALL, REAL_LIMIT);
+		assert.ok(!details.includes(elsewhere));
+	}
+	const { messages, state } = await p.sync(ALL, REAL_LIMIT);
+	assert.equal(said(messages), "");
+	assert.ok(state?.waitingOrders?.[elsewhere], "it is kept");
+});
+
+// An order whose items were read without `orders` owes that record. The older
+// year is listed again without items, with pages for only some of them.
+test("orders records owed for older items all arrive when items are then left out", async () => {
+	const p = person(SERVER, true, tenYears([1, 1, 12]));
+	const items = ["profile", "order_items"];
+	const orders = ["profile", "orders"];
+	await p.sync(items);
+	assert.equal(p.itemOrderIds().size, 14);
+	for (let n = 0; n < 6; n += 1) await p.sync(orders, REAL_LIMIT);
+	assert.equal(p.orderIds().size, 14);
+});
+
 test("neither list takes a time range", () => {
 	const fieldOf = consentTimeFieldResolver("amazon");
 	for (const stream of ["orders", "order_items"]) {
