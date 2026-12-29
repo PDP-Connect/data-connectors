@@ -4991,7 +4991,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/strava_browser/index.ts",
-			line: 1435,
+			line: 1448,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "Records and notices go out in order before the position that follows them.",
@@ -10689,13 +10689,6 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/strava_browser/index.ts",
-			line: 1483,
-			column: 5,
-			category: "ordered_protocol_emission",
-			note: "List notices go out in order before the saved place.",
-		},
-		{
-			path: "connectors/strava_browser/index.ts",
 			line: 638,
 			column: 12,
 			category: "dependent_pagination",
@@ -10717,21 +10710,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/strava_browser/index.ts",
-			line: 1007,
+			line: 1010,
 			column: 5,
 			category: "dependent_pagination",
 			note: "Each step follows from the previous answer.",
 		},
 		{
 			path: "connectors/strava_browser/index.ts",
-			line: 1181,
+			line: 1189,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "Records and notices go out in order before the position that follows them.",
 		},
 		{
 			path: "connectors/strava_browser/index.ts",
-			line: 1220,
+			line: 1228,
 			column: 28,
 			category: "dependent_pagination",
 			note: "Each step follows from the previous answer.",
