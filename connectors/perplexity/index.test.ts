@@ -3731,7 +3731,7 @@ test("creation times from an older STATE outlive a run that does not read those 
 });
 
 test("a resumed library still counts a missing answer between the head and the saved place", async () => {
-	const library = countedLibrary(45);
+	let library = countedLibrary(45);
 	await withBrowser(async (input, init) => {
 		if (String(input).includes(threadSlug(25))) {
 			return Response.json({ entries: entriesOf(1, () => 42), has_next_page: false });
@@ -3756,5 +3756,16 @@ test("a resumed library still counts a missing answer between the head and the s
 		await collectPerplexity(narrow.ctx, options);
 		const selected = detailCoverage(narrow.messages, "messages");
 		assert.equal(selected.considered, selected.covered);
+
+		// The saved boundary and the unreadable thread are both gone. The
+		// restarted walk sees the entire current library.
+		library = countedLibrary(23);
+		const restarted = harness(ALL_STREAMS, page(), { messages: cursor });
+		Object.assign(restarted.ctx, { collectionMode: "incremental" });
+		await collectPerplexity(restarted.ctx, { threadDelayMs: 0 });
+		const full = detailCoverage(restarted.messages, "messages");
+		assert.deepEqual([full.considered, full.covered], [23, 23]);
+		const after = stateCursor(restarted.messages, "messages");
+		assert.ok(!Object.hasOwn(after.synced as object, threadId(25)));
 	});
 });
