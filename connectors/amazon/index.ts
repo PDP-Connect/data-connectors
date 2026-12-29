@@ -2387,8 +2387,11 @@ export async function emitOrderAndItems(
 				const held = deps.hydratedOrders?.get(listOrder.orderId);
 				const evidence = held ? decodeHydrationEvidence(held) : null;
 				if (evidence?.ordersOwed) {
-					// Its items were sent before: nothing of this order waits now.
-					deps.waitingOrders?.delete(listOrder.orderId);
+					// Its items were sent before, so nothing of this order waits now,
+					// unless its card changed since and items are left out here.
+					if (deps.wantsItems || evidence.fingerprint === listFingerprint) {
+						deps.waitingOrders?.delete(listOrder.orderId);
+					}
 					deps.hydratedOrders?.set(
 						listOrder.orderId,
 						encodeHydrationEvidence(evidence.fingerprint),
@@ -3498,9 +3501,11 @@ export async function processListOrder(
 	}
 	const readBefore = prior !== null || priorEnriched !== undefined;
 	// A waiting order whose page has failed, or was a sign-in, keeps its turn in
-	// the queue (waitingOrderQueue): it takes none of the list's pages.
+	// the queue (waitingOrderQueue): it takes none of the list's pages. With
+	// items left out that queue reads only the orders whose record is owed.
 	const leftInQueue =
 		drainsWaitingOrders(deps) &&
+		((deps.wantsItems && !deps.itemResourcesRestricted) || ordersOwed) &&
 		deps.waitingOrders?.has(listOrder.orderId) === true &&
 		(deps.waitingFailed?.has(listOrder.orderId) === true ||
 			deps.waitingSignIn?.has(listOrder.orderId) === true);

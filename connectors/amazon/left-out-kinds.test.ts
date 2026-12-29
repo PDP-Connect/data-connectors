@@ -435,6 +435,10 @@ function person(
 		itemOrderIds: () =>
 			new Set(rows("order_items").map((r) => String(r.order_id))),
 		orderRecord: (id: string) => stored.get(`orders ${id}`),
+		itemPrices: (id: string) =>
+			rows("order_items")
+				.filter((r) => r.order_id === id)
+				.map((r) => r.unit_price_cents),
 	};
 }
 
@@ -1471,6 +1475,41 @@ test("orders records owed for older items all arrive when items are then left ou
 	assert.equal(p.itemOrderIds().size, 14);
 	for (let n = 0; n < 6; n += 1) await p.sync(orders, REAL_LIMIT);
 	assert.equal(p.orderIds().size, 14);
+});
+
+// Amazon changed an order that was read before, and its page failed once.
+test("a changed order that failed once is read again while items are left out", async () => {
+	const source = madeUpOrders();
+	const changed = source[0] as Order;
+	const p = person(SERVER, false, source);
+	await p.sync(ALL, REAL_LIMIT);
+	changed.cents = 7700;
+	p.broken.add(changed.id);
+	await p.sync(ALL, REAL_LIMIT);
+	p.broken.clear();
+	await p.sync(["profile", "orders"], REAL_LIMIT);
+	assert.equal(p.orderRecord(changed.id)?.order_total_cents, 7700);
+	assert.deepEqual(p.itemPrices(changed.id), [1002], "items were left out");
+	await p.sync(ALL, REAL_LIMIT);
+	assert.deepEqual(p.itemPrices(changed.id), [7700]);
+});
+
+test("a changed old order keeps its place for its items when only its record is sent", async () => {
+	const source = madeUpOrders();
+	const changed = source.find((o) => o.id === OLD) as Order;
+	const p = person(SERVER, true, source);
+	await p.sync(["profile", "order_items"]);
+	assert.deepEqual(p.itemPrices(OLD), [1001]);
+	changed.cents = 7700;
+	p.broken.add(OLD);
+	for (let n = 0; n < 3; n += 1) await p.sync(ALL, REAL_LIMIT);
+	p.broken.clear();
+	for (let n = 0; n < 2; n += 1)
+		await p.sync(["profile", "orders"], REAL_LIMIT);
+	assert.equal(p.orderRecord(OLD)?.order_total_cents, 7700);
+	assert.deepEqual(p.itemPrices(OLD), [1001], "items were left out");
+	for (let n = 0; n < 2; n += 1) await p.sync(ALL, REAL_LIMIT);
+	assert.deepEqual(p.itemPrices(OLD), [7700]);
 });
 
 test("neither list takes a time range", () => {
