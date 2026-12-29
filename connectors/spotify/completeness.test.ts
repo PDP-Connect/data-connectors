@@ -3675,3 +3675,24 @@ test("a saved song with no added date or an epoch date with an offset shows no d
 	const result = await collectSavedTracks(() => savedResponse(dates.map((addedAt, index) => savedTrack(`example${index}`, { addedAt })), dates.length));
 	assert.deepEqual(result.emittedRecords.map(({ data }) => data.added_at), [null, null, dates[2]]);
 });
+
+test("the main player is read first from the service worker list when the page is Spotify's mobile site", async () => {
+	// Seen 29 Dec 2026: the mobile page loads mobile-web-player.js, which has none
+	// of the needed operations. The service worker lists web-player.js 116th of
+	// 168, past the 60-bundle budget, so every scan missed it.
+	const cdn = "https://open.spotifycdn.com/cdn/build/web-player";
+	const files = [
+		...Array.from({ length: 115 }, (_, index) => `chunk-${index}.js`),
+		"web-player.0605686e.js",
+		"xpui-routes-profile.9f27006e.js",
+	];
+	const chunks: Record<string, string> = Object.fromEntries(files.map((file) => [`${cdn}/${file}`, "unrelated"]));
+	chunks[`${cdn}/web-player.0605686e.js`] = bundleFor(["fetchLibraryTracks"]);
+	const result = await collectSavedTracks(() => savedResponse([], 0), {
+		bundle: () => "unrelated",
+		serviceWorker: `e=[${files.map((file) => `{'revision':null,'url':'${cdn}/${file}'}`).join(",")}]`,
+		chunks,
+	});
+	assert.deepEqual(result.chunkRequests, [`${cdn}/web-player.0605686e.js`]);
+	assert.deepEqual(result.requests, [0]);
+});

@@ -1549,8 +1549,8 @@ export const spotifyPageCollector = async (
 					const file = url.slice(url.lastIndexOf("/") + 1);
 					return hints.some((hint) => file.includes(hint));
 				};
-				precacheUrls.sort(
-					(a, b) => Number(hinted(b)) - Number(hinted(a)),
+				precacheUrls.sort( // main player first: Spotify's mobile page does not load it
+					(a, b) => playerFirst(a) - playerFirst(b) || Number(hinted(b)) - Number(hinted(a)),
 				);
 				for (const url of precacheUrls) {
 					if (exhausted()) break;
