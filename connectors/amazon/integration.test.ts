@@ -523,7 +523,10 @@ test("collect path withholds orders and order_items coverage after an early stop
 		"a recognized mid-walk stop must clear the flag",
 	);
 	assert.match(src, /if \(truncated\) yearSweepFinished = false;/);
-	assert.match(src, /if \(yearSweepFinished && orderItemsCoverage\)/);
+	assert.match(
+		src,
+		/if \(yearSweepFinished && orderItemsCoverage && !itemsMissingSaid\)/,
+	);
 	assert.match(src, /if \(yearSweepFinished && ordersCoverage\)/);
 });
 
@@ -1147,6 +1150,8 @@ test("a place saved by an earlier version, without order numbers, is continued",
 		orders_seen: 14,
 		start_index: 30,
 		undated_rows: 0,
+		// This walk asks for orders only, and the saved place says so.
+		without: ["order_items"],
 	});
 	const second = await runOrdersWalk(page, first.state ?? {}, 20);
 	assert.deepEqual(
@@ -1350,6 +1355,8 @@ test("one order that cannot be read does not stop the older years", {
 					last_scraped: "",
 					tried_at: "2026-06-01T12:00:00.000Z",
 					undated_rows: 1,
+					// The walk asks for orders only.
+					without: ["order_items"],
 				});
 				await run(makeOrderHistoryPage(pages).page, 20);
 				assert.ok(stored.has(unread));
