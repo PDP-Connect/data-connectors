@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { parseHTML } from "linkedom";
+import { parseIsoInstant } from "../../packages/polyfill-connectors/src/time-range.ts";
 import type {
 	ActivityChoice,
 	ActivityKind,
@@ -17,7 +18,6 @@ import type {
 	CurrentActivityStatus,
 	OfxRecord,
 	OfxValue,
-	QfxBalance,
 	QfxExtracted,
 	QfxTransaction,
 	StatementRow,
@@ -1119,27 +1119,36 @@ function extractTransactions(
 	};
 }
 
-function extractBalance(stmt: OfxValue, currency: string): QfxBalance | null {
+function extractBalance(
+	stmt: OfxValue,
+	currency: string,
+): Pick<QfxExtracted, "balance" | "balanceUnreadable"> {
 	const ledgerBal = ofxGet(stmt, "LEDGERBAL");
 	const availBal = ofxGet(stmt, "AVAILBAL");
-	if (!(ledgerBal || availBal)) {
-		return null;
+	if (ledgerBal === undefined && availBal === undefined) {
+		return { balance: null };
 	}
 	const asOf = ofxDateToFullIso(
 		ofxGet(ledgerBal, "DTASOF") ?? ofxGet(availBal, "DTASOF"),
 	);
-	if (!asOf) {
-		return null;
+	if (!asOf || !parseIsoInstant(asOf)) {
+		return { balance: null, balanceUnreadable: true };
 	}
 	const ledgerAmt = ofxNumber(ofxGet(ledgerBal, "BALAMT"));
 	const availAmt = ofxNumber(ofxGet(availBal, "BALAMT"));
+	const amountUnreadable =
+		(ledgerBal !== undefined && ledgerAmt === null) ||
+		(availBal !== undefined && availAmt === null);
 	return {
-		as_of: asOf,
-		ledger_cents:
-			ledgerAmt === null ? null : Math.round(ledgerAmt * CENTS_MULTIPLIER),
-		available_cents:
-			availAmt === null ? null : Math.round(availAmt * CENTS_MULTIPLIER),
-		currency,
+		...(amountUnreadable ? { balanceUnreadable: true as const } : {}),
+		balance: {
+			as_of: asOf,
+			ledger_cents:
+				ledgerAmt === null ? null : Math.round(ledgerAmt * CENTS_MULTIPLIER),
+			available_cents:
+				availAmt === null ? null : Math.round(availAmt * CENTS_MULTIPLIER),
+			currency,
+		},
 	};
 }
 
@@ -1157,6 +1166,7 @@ export function extractFromQfx(
 		return {
 			transactions: [],
 			balance: null,
+			balanceUnreadable: true,
 			integrity: {
 				rawCandidateCount: 0,
 				extractedCount: 0,
@@ -1184,6 +1194,7 @@ export function extractFromQfx(
 		return {
 			transactions: [],
 			balance: null,
+			balanceUnreadable: true,
 			integrity: {
 				rawCandidateCount: 0,
 				extractedCount: 0,
@@ -1196,8 +1207,7 @@ export function extractFromQfx(
 	const curdef = ofxString(ofxGet(stmt, "CURDEF"));
 	const currency = curdef === null ? "USD" : normalizeCurrencyCode(curdef);
 	const { transactions, integrity } = extractTransactions(stmt, currency);
-	const balance = extractBalance(stmt, currency);
-	return { transactions, balance, integrity };
+	return { transactions, ...extractBalance(stmt, currency), integrity };
 }
 
 // ─── Activity choice (cursor + scope → ActivityKind) ─────────────────────

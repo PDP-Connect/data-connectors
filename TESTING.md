@@ -6,7 +6,7 @@ Run `npm run test:fast` while you edit, `npm run verify` and `npm test` before y
 
 | When | Command | What runs | Measured (a 24-core Linux host) |
 |---|---|---|---|
-| While editing | `npm run test:fast` (in the repo root or in `packages/polyfill-connectors`) | Tests related to files changed since `git merge-base HEAD origin/main`, plus uncommitted and untracked files. | one-connector edit, 42 tests, 4-10 s |
+| While editing | `npm run test:fast` (in the repo root or in `packages/polyfill-connectors`) | Tests related to files changed since `git merge-base HEAD origin/main` (else local `main`, else `HEAD`), plus uncommitted and untracked files. | one-connector edit, 42 tests, 4-10 s |
 | Same, against any base | `npm run test:related -- <base>` (in `packages/polyfill-connectors`) | The same selection against `<base>`. When the selector cannot trust the import graph, it runs both polyfill lanes. | |
 | Before a PR | `npm run verify` (in `packages/polyfill-connectors`) | Typecheck, Biome, library metadata, and the no-await-in-loops, credential-env and condition checks. | |
 | Before a PR | `npm test` (root) | Every lane in turn (below). | about 28 min, 16 of them PageShim |

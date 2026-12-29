@@ -534,7 +534,7 @@ test("every workflow step that runs oras or cosign sources the wrapper first", (
       `step at workflow line ${step.start + 1} runs \`${body[first].trim()}\` without sourcing scripts/registry-command.sh first`,
     );
   }
-  assert.equal(checked, 3, "expected the publish, verify and catalog steps");
+  assert.equal(checked, 4, "expected the update-check, publish, verify and catalog steps");
 });
 
 test("the publish matrix is bounded and does not fail fast", () => {

@@ -747,7 +747,9 @@ async function walkQueryPages(
 		return "stopped";
 	};
 	let provedPlace = false;
-	let doubtedEnd = false;
+	let doubt: { cursor: string; end: boolean } | null = null;
+	let previousMore = first?.pageInfo?.hasNextPage === true;
+	let acceptedPages = 0;
 	for (let page = 0; page < plan.maxPages; page += 1) {
 		await pause(services, REQUEST_DELAY_MS);
 		const variables = buildVariables({
@@ -794,16 +796,31 @@ async function walkQueryPages(
 		}
 		provedPlace = state.continued;
 		const { connection, payload } = answer;
-		// A last page that only repeats items already read, after a page that said
-		// more follows, is believed when the same request says so a second time.
+		// Confirm a doubtful page once at exactly the same cursor. An end that
+		// Facebook gives twice is believed; "more follows" without anything new
+		// is not.
+		const emptyEnd =
+			connection.edges.length === 0 &&
+			connection.pageInfo?.hasNextPage === false;
+		const knownEnd =
+			connection.edges.length > 0 && connection.pageInfo?.hasNextPage === false;
+		const end = knownEnd || (previousMore && emptyEnd);
+		// An end counts as given twice only when the doubted answer was one too.
+		const repeated =
+			state.cursor !== null &&
+			doubt?.cursor === state.cursor &&
+			(doubt.end || !end);
+		const noProgressMore =
+			previousMore &&
+			!restartedFromTop &&
+			connection.pageInfo?.hasNextPage === true;
 		if (
 			added === 0 &&
-			connection.edges.length > 0 &&
 			state.cursor !== null &&
-			connection.pageInfo?.hasNextPage === false &&
-			!doubtedEnd
+			(end || noProgressMore) &&
+			!repeated
 		) {
-			doubtedEnd = true;
+			doubt = { cursor: state.cursor, end };
 			continue;
 		}
 		await takePage(
@@ -818,11 +835,14 @@ async function walkQueryPages(
 			next = nextCursor(plan, state, connection, added, restartedFromTop);
 		} catch (error) {
 			// Past the first page, stop before this one: the place reached stands.
-			if (page > 0 && canStop(error)) return stopped(error);
+			if (acceptedPages > 0 && canStop(error)) return stopped(error);
 			throw error;
 		}
 		if (next === "end") return "end";
 		moveTo(plan, state, next);
+		doubt = null;
+		previousMore = true;
+		acceptedPages += 1;
 	}
 	return "limit";
 }

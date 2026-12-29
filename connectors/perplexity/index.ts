@@ -654,6 +654,8 @@ function errorMessage(error: unknown): string {
 }
 
 interface ListWalk {
+	/** The walk jumped over pages between the head and a saved boundary. */
+	readonly skippedPages: boolean;
 	readonly threads: ListedThread[];
 	/** The list time of each row that could not be keyed (null: none). */
 	readonly unreadable: readonly (string | null)[];
@@ -722,7 +724,7 @@ async function walkList(
 	let previous: string | null = null;
 	let oldPages = 0;
 	let resumePos = resume;
-	let jumped = resumePos === undefined;
+	let skippedPages = false;
 	// The saved offset points at the boundary thread (the last one the
 	// earlier segment read). Before trusting the jump, that thread must
 	// be on the jumped-to page or already seen in the re-read head; if
@@ -764,7 +766,7 @@ async function walkList(
 				oldPages = 0;
 				offset = 0;
 				resumePos = undefined;
-				jumped = true;
+				skippedPages = false;
 				continue;
 			}
 		}
@@ -804,17 +806,17 @@ async function walkList(
 			// a 401, and that must not read as "nothing more" (or as an empty
 			// library, checkpointed).
 			await confirmSignedIn(ctx.page, delay);
-			return { threads, unreadable, pages: pageIndex + 1, truncated: false };
+			return { threads, unreadable, skippedPages, pages: pageIndex + 1, truncated: false };
 		}
 		if (!parsed.page.hasNextPage) {
-			return { threads, unreadable, pages: pageIndex + 1, truncated: false };
+			return { threads, unreadable, skippedPages, pages: pageIndex + 1, truncated: false };
 		}
 		oldPages = ordered && pageOld ? oldPages + 1 : 0;
 		if (oldPages >= OLD_PAGES_TO_STOP) {
 			connectorDiagnostic("perplexity", "list_walk_stopped_at_window", {
 				pages: pageIndex + 1,
 			});
-			return { threads, unreadable, pages: pageIndex + 1, truncated: true };
+			return { threads, unreadable, skippedPages, pages: pageIndex + 1, truncated: true };
 		}
 		if (
 			added === 0 &&
@@ -832,12 +834,9 @@ async function walkList(
 		// already covered it, so nothing is lost or duplicated in-run.
 		let nextOffset = offset + parsed.page.items.length;
 		let pendingJump = false;
-		if (!jumped && resumePos !== undefined && resumePos.offset > nextOffset) {
+		if (pageIndex === 0 && resumePos !== undefined && resumePos.offset > nextOffset) {
 			nextOffset = resumePos.offset;
-			jumped = true;
 			pendingJump = true;
-		} else if (!jumped) {
-			jumped = true;
 		}
 		if (pageIndex + 1 >= budget) {
 			if (pendingJump && resumePos !== undefined) {
@@ -847,6 +846,7 @@ async function walkList(
 				return {
 					threads,
 					unreadable,
+					skippedPages,
 					pages: pageIndex + 1,
 					truncated: false,
 					resume: resumePos,
@@ -857,6 +857,7 @@ async function walkList(
 			return {
 				threads,
 				unreadable,
+				skippedPages,
 				pages: pageIndex + 1,
 				truncated: false,
 				// Point the resume at the boundary thread itself, so the
@@ -870,6 +871,7 @@ async function walkList(
 				},
 			};
 		}
+		if (pendingJump) skippedPages = true;
 		offset = nextOffset;
 	}
 }
@@ -2273,6 +2275,20 @@ export async function collectPerplexity(
 		connectorDiagnostic("perplexity", why.class, { thread: thread.id });
 	}
 
+	// A resumed walk sees the head and tail only. Count missing answers
+	// already noted between them, without counting a reread thread twice.
+	let carriedMissing = 0;
+	// A count alone cannot say which message IDs or dates were unreadable.
+	if (wantsMessages && walk.skippedPages &&
+		selection.resources === null && selection.range === null) {
+		const seen = new Set(listed.map((thread) => thread.id));
+		for (const [id, known] of stored) {
+			if (!seen.has(id) && known.unreadable_entries && insideCutoff(known.update_time, cutoff)) {
+				carriedMissing += 1;
+				unreadableEntries += known.unreadable_entries;
+			}
+		}
+	}
 	const savesPlace =
 		inventoryWhole || walk.resume !== undefined || unreadablePrefix;
 	await reportUnreadable(ctx, unreadableEntries, threadsWithoutSlug, savesPlace);
@@ -2400,7 +2416,7 @@ export async function collectPerplexity(
 	// Beside short counts the phone drops the position, and so would a host that
 	// replaces the list. They got the notice of `reportUnreadable` instead.
 	const noticed =
-		unreadableKeys.length + slugless.length > 0 &&
+		unreadableKeys.length + slugless.length + carriedMissing > 0 &&
 		gapKeys.length === 0 &&
 		(ctx.collectionMode === undefined || ctx.replacesLists === true);
 	if (wantsMessages && !noticed) {
@@ -2418,7 +2434,7 @@ export async function collectPerplexity(
 			// did not change or lies outside the range.
 			hydratedKeys: [...hydrated, ...skippedUnchanged, ...outsideRange],
 			gapKeys,
-			considered: listed.length,
+			considered: listed.length + carriedMissing,
 			covered: hydrated.length + skippedUnchanged.length + outsideRange.length,
 		});
 	}
@@ -2439,7 +2455,7 @@ export async function collectPerplexity(
 		// this run is never carried: it was remembered above, or on purpose
 		// not. The same holds for a walk that went on from a saved place: it never
 		// saw the threads before that place.
-		if (truncated || storedEarly.listResume !== undefined) {
+		if (truncated || walk.skippedPages) {
 			const listedIds = new Set(listed.map((thread) => thread.id));
 			for (const [id, kept] of stored) {
 				if (!listedIds.has(id)) {
@@ -2457,7 +2473,7 @@ export async function collectPerplexity(
 					createTimes,
 					synced,
 					listed,
-					truncated || storedEarly.listResume !== undefined,
+					truncated || walk.skippedPages,
 				),
 				...(Object.keys(threadResume).length > 0
 					? { thread_resume: threadResume }

@@ -433,7 +433,7 @@ export function activityRows(json: unknown): unknown[] | null {
 }
 
 /** Garmin's activity id: a positive integer. */
-function activityId(value: unknown): string | null {
+export function activityId(value: unknown): string | null {
 	return typeof value === "number" && Number.isSafeInteger(value) && value > 0
 		? String(value)
 		: null;

@@ -179,7 +179,7 @@ interface RunOptions {
 	/** A chat whose every history read answers with a GraphQL error. */
 	readonly failHistoryFor?: string;
 	/** A chat whose every history read answers with this body. */
-	readonly historyAnswerFor?: { chatId: string; json: unknown };
+	readonly historyAnswerFor?: { chatId: string; json: unknown; status?: number };
 	/** A chat whose newest window is empty but has a cursor to older ones. */
 	readonly emptyFirstWindowFor?: string;
 	readonly histories?: Readonly<Record<string, readonly ChatEvent[]>>;
@@ -217,7 +217,7 @@ async function run(options: RunOptions): Promise<Run> {
 		) {
 			return Promise.resolve({
 				json: answer.json,
-				status: 200,
+				status: answer.status ?? 200,
 			});
 		}
 		if (
@@ -820,16 +820,14 @@ test("chats carry their newest event time, and a time range selects chats by it"
 	assert.deepEqual(ids(bounded, "chats"), [CHAT_B]);
 });
 
-test("under a time range, a chat whose latest activity is unknown fails chats instead of vanishing", async () => {
+test("under a time range, a failed chat is left out with a notice", async () => {
 	const bounded = await run({
 		failHistoryFor: CHAT_B,
 		scopes: { chats: { time_range: { since: iso(T0) } } },
 	});
-	assert.deepEqual(
-		bounded.failures.map((failure) => [failure.stream, failure.retryable]),
-		[["chats", true]],
-	);
-	assert.deepEqual(ids(bounded, "chats"), []);
+	assert.deepEqual(bounded.failures, []);
+	assert.deepEqual(ids(bounded, "chats"), [CHAT_A]);
+	assert.ok(bounded.messages.some((m) => m.type === "SKIP_RESULT" && m.stream === "chats"));
 	const unbounded = await run({
 		failHistoryFor: CHAT_B,
 		scopes: { chats: {} },
@@ -1039,6 +1037,7 @@ test("manifest: owner copy for every reason this connector or its runtime emits"
 	const { reason_display_messages: reasons } = await manifest();
 	assert.ok(reasons.stream_collection_failed);
 	assert.ok(reasons.scope_not_supported);
+	assert.match(String(reasons.instinct_chat_unavailable_deferred), /did not load/);
 	assert.equal(reasons.not_available, undefined, "never emitted");
 });
 
@@ -1135,7 +1134,47 @@ test("a chat that stays unreadable keeps only its own place, the others are save
 			(message) =>
 				message.type === "SKIP_RESULT" &&
 				message.stream === "chats" &&
-				message.reason === "instinct_history_deferred",
+				message.reason === "instinct_chat_unavailable_deferred",
 		),
 	);
+});
+
+test("since: a chat that never loaded does not block other chats or their messages", async () => {
+	const since = { time_range: { since: iso(T0) } };
+	const scopes = CHATS_AND_EVENTS(since, since);
+	const first = await run({ collectionMode: "incremental", failHistoryFor: CHAT_B, scopes });
+	assert.deepEqual(first.failures, []);
+	assert.deepEqual(ids(first, "chats"), [CHAT_A]);
+	assert.ok(ids(first, "chat_events").includes("a-29"));
+	assert.ok(first.messages.some((m) => m.type === "DETAIL_GAP" && m.record_key === CHAT_B));
+	assert.ok(chatMarks(first.nextState)[CHAT_A]);
+	assert.equal(chatMarks(first.nextState)[CHAT_B], undefined);
+	const retry = await run({ scopes, state: first.nextState });
+	assert.ok(ids(retry, "chats").includes(CHAT_B));
+	assert.ok(ids(retry, "chat_events").includes("b-1"));
+});
+
+test("since: a rate limit ends requests and keeps the newest events already read", async () => {
+	const since = { time_range: { since: iso(T0) } };
+	const result = await run({
+		collectionMode: "incremental",
+		scopes: CHATS_AND_EVENTS(since, since),
+		histories: { [CHAT_B]: defaultHistories()[CHAT_A]! },
+		historyAnswerFor: { chatId: CHAT_A, json: {}, status: 429 },
+	});
+	assert.equal(result.calls.filter((op) => op === "InstinctChatHistory").length, 2);
+	assert.ok(ids(result, "chat_events").includes("a-29"));
+	assert.ok(result.messages.some((m) => m.type === "DETAIL_GAP" && m.record_key === CHAT_A));
+});
+
+test("a chats-only rate limit holds unverified activity dates and reports incomplete coverage", async () => {
+	const result = await run({
+		collectionMode: "incremental",
+		scopes: { chats: {} },
+		historyAnswerFor: { chatId: CHAT_B, json: {}, status: 429 },
+	});
+	assert.equal(result.calls.filter((op) => op === "InstinctChatHistory").length, 1);
+	assert.deepEqual(ids(result, "chats"), []);
+	const coverage = result.messages.find((m) => m.type === "DETAIL_COVERAGE" && m.stream === "chats");
+	assert.deepEqual([coverage?.considered, coverage?.covered], [2, 0]);
 });

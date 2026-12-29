@@ -205,6 +205,8 @@ Fork this repository on GitHub, clone your fork, and create a branch for your co
    9. Raise the manifest count by one in the "every shipped manifest declares exactly one typed public lifecycle tier" test in `packages/polyfill-connectors/src/public-listing-manifest-honesty.test.ts`.
    10. If `(cd packages/polyfill-connectors && npm run check:noAwaitInLoops-conformance)` reports a new finding, remove the sequential await or add a reviewed allowlist entry with the reason.
 
+   After the registration and generated metadata steps, run `npm run connector-conformance-index:generate` and commit `connector-conformance-index.json`. It is a static index; it does not replace the full conformance report.
+
    Then run the checks from the correct directories:
 
    ```bash

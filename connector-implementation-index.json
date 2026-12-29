@@ -4456,7 +4456,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.47",
+				"version": "0.2.48",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -5050,8 +5050,10 @@
 				],
 				"reason_display_messages": {
 					"account_no_longer_discovered": "An account we tracked before is no longer listed on your dashboard",
+					"account_unreadable_deferred": "The next sync will recheck the account we could not read",
 					"ambiguous_multi_account_overview": "We couldn't tell which account view to use",
 					"multi_account_activity_saved_earlier": "Chase shows recent activity of all your accounts together, so we don't save it. Activity saved earlier may include your other accounts.",
+					"qfx_balance_unreadable": "We could not read a balance in full this time. Any earlier balance was kept.",
 					"qfx_download_failed": "We couldn't download the transactions file",
 					"qfx_parse_failed": "We couldn't read the transactions file",
 					"qfx_partial_parse": "We couldn't read some transaction rows, so the checkpoint hasn't moved forward",
@@ -9225,7 +9227,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.43",
+				"version": "0.1.44",
 				"display_name": "Discord",
 				"brand": {
 					"icon": "icon.svg",
@@ -9929,7 +9931,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -10731,7 +10733,7 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.27",
+				"version": "0.1.28",
 				"display_name": "Garmin",
 				"brand": {
 					"icon": "icon.svg",
@@ -18286,7 +18288,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -19095,6 +19097,7 @@
 					"instinct_request_rejected": "Instinct refused one of the requests, so collection stopped.",
 					"instinct_source_unreadable": "Instinct answered in a form this connector does not recognise. Instinct may have changed its app; please report this.",
 					"instinct_stream_incomplete": "Instinct did not show the end of this list, so it was not saved as complete.",
+					"instinct_chat_unavailable_deferred": "Some Instinct chats did not load. The next sync will try them again.",
 					"instinct_history_deferred": "Your Instinct chats are longer than one sync can read. The next sync goes on with the older part.",
 					"text_withheld_unsafe": "Some chat text was hidden because it contained unsafe content.",
 					"scope_not_supported": "This part of your Instinct data cannot be collected with the selection you made: account details have no date to limit by, and chat events are collected only together with your chats.",
@@ -22578,7 +22581,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "Perplexity",
 				"brand": {
 					"icon": "icon.svg",
@@ -30696,7 +30699,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.48",
+				"version": "0.2.49",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -31342,6 +31345,7 @@
 					"export_window_incomplete": "The export did not cover all of the requested transaction history",
 					"hydrate_crashed": "Something went wrong while loading the page",
 					"inbox_rows_unresolved": "We found inbox messages but couldn't read them",
+					"inbox_rows_unresolved_deferred": "A later sync will check the USAA inbox again for dates we could not read",
 					"pdf_download_click_failed": "We couldn't click the download option for a statement PDF",
 					"pdf_download_direct_link_failed": "We couldn't download a statement PDF from its direct link",
 					"pdf_download_empty": "A statement PDF download didn't produce any file",
@@ -31349,6 +31353,7 @@
 					"pdf_download_no_options_affordance": "We couldn't find any way to download a statement",
 					"pdf_download_options_click_failed": "We couldn't open the options menu for a statement",
 					"pdf_download_persist_failed": "We downloaded a statement PDF but couldn't save it",
+					"pdf_download_row_unverified": "We skipped a download because we could not confirm which statement it was",
 					"pdf_download_row_missing": "A statement row disappeared before we could download it",
 					"pdf_download_timeout": "A statement PDF download took too long and was skipped",
 					"pdf_parse_failed": "We couldn't read one of the statement PDFs",
@@ -32116,7 +32121,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "1.0.0",
+				"version": "1.0.1",
 				"display_name": "WhatsApp",
 				"brand": {
 					"icon": "icon.svg",
@@ -32136,6 +32141,38 @@
 								"page_condition_wait"
 							]
 						}
+					}
+				},
+				"setup": {
+					"modality": "static_secret",
+					"credential_capture": {
+						"required": false,
+						"kind": "secret_bundle",
+						"label": "WhatsApp backup",
+						"description": "Optional. With the encrypted backup of your phone, all your older messages come at once, and with its Media folder also your photos, videos and files. Give both, or leave both blank: then WhatsApp comes from the linked browser only. They are used only for this connection.",
+						"submit_label": "Save the backup details and start collection",
+						"fields": [
+							{
+								"name": "backup_folder",
+								"label": "Folder with the WhatsApp backup",
+								"type": "text",
+								"required": true,
+								"secret": true,
+								"autocomplete": "off",
+								"help_text": "The full path of the WhatsApp folder copied from your phone, on the computer that runs the sync. It holds msgstore.db.crypt15, directly or in Databases, and the Media folder.",
+								"env": ["WHATSAPP_BACKUP_DIR"]
+							},
+							{
+								"name": "backup_key",
+								"label": "64-digit backup key",
+								"type": "password",
+								"required": true,
+								"secret": true,
+								"autocomplete": "off",
+								"help_text": "The 64 characters WhatsApp shows when you turn on the encrypted backup with a key instead of a password. Spaces do not matter.",
+								"env": ["WHATSAPP_BACKUP_KEY"]
+							}
+						]
 					}
 				},
 				"capabilities": {

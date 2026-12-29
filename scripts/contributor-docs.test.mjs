@@ -135,3 +135,29 @@ test("the extractors skip placeholders and external links", () => {
 	assert.deepEqual(linkTargets(sample), ["AUTHORING.md"]);
 	assert.deepEqual(npmScripts(sample), ["conformance"]);
 });
+
+// A new connector changes both committed indexes before the root test gate.
+// The gate's own error names a regeneration command for each stale index.
+test("new-connector instructions regenerate both indexes before root tests", () => {
+	const authoring = readFileSync(join(root, "AUTHORING.md"), "utf8");
+	const registration = authoring.split("9. Register the connector")[1].split("10. Open the PR")[0];
+	const gate = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).scripts.test;
+	for (const index of ["connector-implementation-index", "connector-conformance-index"]) {
+		assert.ok(gate.includes(`${index}:check`));
+		assert.ok(registration.includes(`npm run ${index}:generate`), `${index} generation is missing from the new-connector checklist`);
+	}
+});
+
+test("the mobile guide names the browser dependency of the local fixture harness", () => {
+	const mobile = readFileSync(join(root, "docs/add-a-connector-to-mobile.md"), "utf8");
+	const workflow = readFileSync(join(root, ".github/workflows/pageshim.yml"), "utf8");
+	assert.match(workflow, /npx playwright install --with-deps chromium/);
+	assert.match(mobile, /npx playwright install chromium/);
+});
+
+test("related-test instructions and missing-argument help agree with the npm entry point", () => {
+	const testing = readFileSync(join(root, "TESTING.md"), "utf8");
+	const runner = readFileSync(join(root, pkg, "scripts/related-tests/run.ts"), "utf8");
+	assert.match(testing, /origin\/main.*else.*main.*else.*HEAD/);
+	assert.match(runner, /usage: npm run test:related -- <base-ref>/);
+});

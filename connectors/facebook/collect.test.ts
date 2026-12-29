@@ -32,6 +32,7 @@ import {
 	parsePostNode,
 } from "./parsers.ts";
 import { validateRecord } from "./schemas.ts";
+import { FakeFacebook, type Trouble } from "./fake-facebook.ts";
 import {
 	ACTIVITY,
 	FRIENDS,
@@ -376,6 +377,119 @@ describe("collectFacebook", () => {
 		const short = await run([again(), again()]);
 		assert.equal(short.calls.length, 2);
 		assert.ok(stateFor(short, "friends"));
+	});
+
+	const fakeFriends = async (
+		count: number,
+		trouble: (request: number) => Trouble | null,
+		maxPages?: number,
+		stream: "friends" | "groups" = "friends",
+	) => {
+		const facebook = new FakeFacebook();
+		facebook.fill(stream, count);
+		facebook.trouble = () => trouble(facebook.requests.length);
+		const h = harness({ streams: [stream], pages: {}, replies: [] });
+		await collectFacebook(
+			h.ctx,
+			facebook.services(),
+			undefined,
+			maxPages === undefined ? undefined : { [stream]: maxPages },
+		);
+		return { h, cursors: facebook.requests.map((request) => request.after) };
+	};
+
+	it("retries an unexpectedly empty end at the same cursor and reads the missing items", async () => {
+		const { h, cursors } = await fakeFriends(18, (n) =>
+			n === 1 ? "empty_end" : null,
+		);
+		assert.deepEqual(h.failures, []);
+		assert.equal(h.records.length, 18);
+		assert.equal(cursors.length, 3);
+		assert.equal(cursors[0], cursors[1]);
+		assert.notEqual(cursors[1], cursors[2]);
+	});
+
+	it("believes an empty end that Facebook gives twice, whatever its end cursor", async () => {
+		const { h, cursors } = await fakeFriends(18, () => "empty_end");
+		assert.equal(h.records.length, 8);
+		assert.equal(cursors.length, 2);
+		assert.equal(cursors[0], cursors[1]);
+		assert.deepEqual(h.failures, []);
+	});
+
+	it("does not believe one empty end after an answer that promised more", async () => {
+		const missing = await fakeFriends(18, (n) =>
+			n === 1 ? "empty_more" : n === 2 ? "empty_end" : null,
+		);
+		assert.deepEqual(missing.h.failures, []);
+		assert.equal(missing.h.records.length, 18);
+		const agreed = await fakeFriends(18, (n) =>
+			n === 1 ? "empty_more" : "empty_end",
+		);
+		assert.deepEqual(agreed.h.failures, []);
+		assert.equal(agreed.h.records.length, 8);
+		assert.equal(agreed.cursors.length, 3);
+		const changed = await fakeFriends(18, (n) =>
+			n === 1 ? "empty_end" : "empty_more",
+		);
+		assert.equal(changed.cursors.length, 2);
+		assert.match(
+			changed.h.failures[0]?.message ?? "",
+			/^facebook_list_not_proven_complete:/,
+		);
+	});
+
+	it("retries a middle page that adds nothing despite promising more", async () => {
+		const { h, cursors } = await fakeFriends(18, (n) =>
+			n === 1 ? "empty_more" : null,
+		);
+		assert.deepEqual(h.failures, []);
+		assert.equal(h.records.length, 18);
+		assert.equal(cursors.length, 3);
+		assert.equal(cursors[0], cursors[1]);
+	});
+
+	it("retries no-progress more just once and keeps the existing incomplete error", async () => {
+		const { h, cursors } = await fakeFriends(18, () => "empty_more");
+		assert.equal(cursors.length, 2);
+		assert.equal(cursors[0], cursors[1]);
+		assert.match(
+			h.failures[0]?.message ?? "",
+			/page said more follows but added nothing new/,
+		);
+	});
+
+	it("uses a separate retry for each doubtful page, subject to the existing request cap", async () => {
+		const two = await fakeFriends(24, (n) =>
+			n % 2 === 1 ? "empty_more" : null,
+		);
+		assert.deepEqual(two.h.failures, []);
+		assert.equal(two.h.records.length, 24);
+		assert.equal(two.cursors.length, 4);
+		assert.equal(two.cursors[0], two.cursors[1]);
+		assert.equal(two.cursors[2], two.cursors[3]);
+		assert.notEqual(two.cursors[0], two.cursors[2]);
+		const capped = await fakeFriends(24, () => "empty_more", 1);
+		assert.equal(capped.cursors.length, 1);
+	});
+
+	it("does not add requests for genuinely empty first pages or normal lists", async () => {
+		const empty = await fakeFriends(0, () => null, undefined, "groups");
+		assert.deepEqual(empty.h.failures, []);
+		assert.equal(empty.h.records.length, 0);
+		assert.equal(empty.cursors.length, 0);
+		const normal = await fakeFriends(18, () => null);
+		assert.deepEqual(normal.h.failures, []);
+		assert.equal(normal.h.records.length, 18);
+		assert.equal(normal.cursors.length, 2);
+	});
+
+	it("still accepts a confirmed empty end with the healthy null cursor shape", async () => {
+		const { h, cursors } = await fakeFriends(18, () => "healthy_empty_end");
+		assert.deepEqual(h.failures, []);
+		assert.equal(h.records.length, 8);
+		assert.equal(cursors.length, 2);
+		assert.equal(cursors[0], cursors[1]);
 	});
 
 	it("does not claim completion when the cursor repeats", async () => {
@@ -1270,7 +1384,7 @@ describe("review round 1", () => {
 				},
 			},
 			captured: [FRIENDS_OP],
-			replies: [
+			replies: Array.from({ length: 2 }, () =>
 				response({
 					data: {
 						node: {
@@ -1287,7 +1401,7 @@ describe("review round 1", () => {
 						},
 					},
 				}),
-			],
+			),
 		});
 		await collectFacebook(h.ctx, h.services);
 		assert.match(
@@ -1484,7 +1598,7 @@ describe("review round 2", () => {
 					asbdId: null,
 				},
 			],
-			replies: [
+			replies: Array.from({ length: 2 }, () =>
 				response({
 					data: {
 						viewer: {
@@ -1497,7 +1611,7 @@ describe("review round 2", () => {
 						},
 					},
 				}),
-			],
+			),
 		});
 		await collectFacebook(h.ctx, h.services);
 		assert.deepEqual(h.failures, []);

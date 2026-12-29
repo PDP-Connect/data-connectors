@@ -28,6 +28,9 @@
 
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import path from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
 import {
@@ -216,6 +219,7 @@ function fakeWorld(options: FakeOptions) {
 async function runCollect(
 	page: unknown,
 	streams: Map<string, StreamScope> = requested,
+	progress?: (message: string) => Promise<void>,
 ): Promise<{ harness: RecordingEmit; error: unknown }> {
 	const harness = makeRecordingEmit(validateRecord);
 	try {
@@ -225,6 +229,7 @@ async function runCollect(
 				page: page as Parameters<typeof collect>[0]["page"],
 				emit: harness.emit,
 				emitRecord: harness.emitRecord,
+				...(progress ? { progress } : {}),
 			},
 			TIMINGS,
 		);
@@ -254,6 +259,78 @@ const gapsOf = (harness: RecordingEmit) =>
 	harness.protocolMessages
 		.filter((m) => asObject(m).type === "DETAIL_GAP")
 		.map(asObject);
+
+test("a backup that cannot be opened leaves the browser's sync as it is", async () => {
+	const folder = await mkdtemp(path.join(tmpdir(), "pdpp-wa-unopened-"));
+	const file = path.join(folder, "msgstore.db.crypt15");
+	const header = Buffer.concat([
+		Buffer.from([0x08, 0x01, 0x1a, 0x12, 0x0a, 0x10]),
+		Buffer.alloc(16, 7),
+		Buffer.from("synthetic header"),
+	]);
+	const locked = Buffer.concat([
+		Buffer.from([header.length, 1]),
+		header,
+		Buffer.alloc(300, 9),
+	]);
+	const key = "0123456789abcdef".repeat(4);
+	const names = ["WHATSAPP_BACKUP_DIR", "WHATSAPP_BACKUP_KEY"] as const;
+	const before = names.map((name) => process.env[name]);
+	const give = (values: readonly (string | undefined)[]) => {
+		for (const [i, name] of names.entries()) {
+			if (values[i] === undefined) delete process.env[name];
+			else process.env[name] = values[i];
+		}
+	};
+	let told: string[] = [];
+	const run = () => {
+		told = [];
+		return diagnosticsDuring(() =>
+			runCollect(
+				fakeWorld({ historyState: STATE_1 }).page,
+				requested,
+				async (message) => {
+					told.push(message);
+				},
+			),
+		);
+	};
+	const outcome = ({ harness }: { harness: RecordingEmit }) => ({
+		records: harness.emitted,
+		messages: harness.protocolMessages.filter(
+			(m) => asObject(m).type !== "PROGRESS",
+		),
+	});
+	try {
+		give([undefined, undefined]);
+		const { result: plain } = await run();
+		assert.equal(plain.error, null);
+		assert.ok(plain.harness.emitted.length > 0);
+		const toldWithout = told.length;
+		for (const [content, typed, problem] of [
+			[null, key, null],
+			[locked, "1234", "key_format"],
+			[locked, key, "wrong_key"],
+			[Buffer.from("not a backup"), key, "not_a_backup"],
+		] as const) {
+			await rm(file, { force: true });
+			if (content !== null) await writeFile(file, content);
+			give([folder, typed]);
+			const { result, lines } = await run();
+			assert.equal(result.error, null);
+			assert.deepEqual(outcome(result), outcome(plain));
+			const said = lines.filter((line) => line.includes("backup_not_opened"));
+			assert.equal(said.length, problem === null ? 0 : 1);
+			if (problem !== null) assert.ok(said.join().includes(problem));
+			assert.equal(told.length, toldWithout + 1, "the person is told once");
+			const shown = [...lines, ...told].join();
+			assert.ok(![typed, folder].some((text) => shown.includes(text)));
+		}
+	} finally {
+		give(before);
+		await rm(folder, { recursive: true, force: true });
+	}
+});
 
 test("isPageReloadError: the reload errors match; a closed page and other errors do not", () => {
 	assert.equal(isPageReloadError(LOADER_GONE()), true);

@@ -173,6 +173,7 @@ jobs:
           MERGE_BASE="$(git merge-base "$BASE_SHA" "$HEAD_SHA")"
           echo "merge-base: $MERGE_BASE"
           BEFORE_SHA="$MERGE_BASE" AFTER_SHA="$HEAD_SHA" node scripts/check-publish-version-bumps.mjs
+          BEFORE_SHA="$MERGE_BASE" AFTER_SHA="$HEAD_SHA" node scripts/check-connector-updates.mjs
 
       - name: Refuse a new connector on the list of held positions
         # Here because this job already has the history back to the merge base.
@@ -215,6 +216,7 @@ jobs:
           # Main can have changed the tools since this run began.
           git diff --quiet "$CHECKED_OUT_SHA" "$MERGED_SHA" -- package-lock.json || npm ci --ignore-scripts
           BEFORE_SHA="$MAIN_SHA" AFTER_SHA="$MERGED_SHA" node scripts/check-publish-version-bumps.mjs
+          BEFORE_SHA="$MAIN_SHA" AFTER_SHA="$MERGED_SHA" node scripts/check-connector-updates.mjs
 
   artifact-contract:
     # Preserve the existing required check as the aggregate for all new shards.
@@ -253,7 +255,7 @@ jobs:
         run: npm ci --ignore-scripts
 
       - name: Publish allowlist and workflow contract tests
-        run: node --test scripts/connector-publish-allowlist.test.mjs scripts/assert-publishable-readiness.test.mjs scripts/select-publish-target.test.mjs scripts/select-publish-connectors.test.mjs scripts/check-publish-version-bumps.test.mjs
+        run: node --test scripts/connector-publish-allowlist.test.mjs scripts/assert-publishable-readiness.test.mjs scripts/select-publish-target.test.mjs scripts/select-publish-connectors.test.mjs scripts/check-publish-version-bumps.test.mjs scripts/check-connector-updates.test.mjs
 
       - name: Shared source declarations and Claude publication compatibility
         run: node --test packages/connector-installer-core/source-declaration.test.mjs scripts/anthropic-claude-source-declaration.test.mjs

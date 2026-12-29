@@ -27,6 +27,7 @@ import {
 	parseIsoInstant,
 } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
+	activityId,
 	type Built,
 	type DayStream,
 	dailySummary,
@@ -120,7 +121,7 @@ export const COVERAGE_STREAMS: ReadonlySet<Stream> = new Set(["heart_rate"]);
 export interface Pacing {
 	maxDaysPerRun: number;
 	/**
-	 * How many requests one window may take while its activities are read in halves; past it the
+	 * How many requests one window may take while its activities are read in halves or one-day pages; past it the
 	 * stream fails as unreadable. A WINDOW_DAYS window halved all the way to single days takes
 	 * 2 × 28 − 1 = 55.
 	 */
@@ -167,14 +168,14 @@ export function summaryRangePath(window: Window): string {
 	return `/gc-api/usersummary-service/v2/dailysummaries?startDate=${window.from}&endDate=${window.to}`;
 }
 
-/** One request per window or piece of one: activities always from the first row, never an offset. */
-export function windowPath(stream: RangeStream, window: Window): string {
+/** First row of each window or piece, except continuation pages of a saturated single day. */
+export function windowPath(stream: RangeStream, window: Window, start = 0): string {
 	const { from, to } = window;
 	if (stream === "sleep") {
 		return `/gc-api/sleep-service/stats/sleep/daily/${from}/${to}`;
 	}
 	if (stream === "hrv") return `/gc-api/hrv-service/hrv/daily/${from}/${to}`;
-	return `/gc-api/activitylist-service/activities/search/activities?startDate=${from}&endDate=${to}&start=0&limit=${PAGE_SIZE}`;
+	return `/gc-api/activitylist-service/activities/search/activities?startDate=${from}&endDate=${to}&start=${start}&limit=${PAGE_SIZE}`;
 }
 
 // ── In-page fetch: self-contained, origin-checked, bounded, never throws ──
@@ -1577,13 +1578,63 @@ const unreadableWindow = (message: string): Failure => ({
 	message,
 });
 
+type WindowPage = { rows: unknown[] } | { failure: Failure };
+
+/**
+ * A saturated day cannot be split further. Buffer the offset walk before
+ * delivering any of this day: a repeated id means rows shifted (or an offset
+ * was ignored), so discard the attempt and restart this same day once.
+ * A short/empty page terminates the observed walk. With no snapshot token,
+ * a shift that leaves no overlapping ids cannot be detected by offset reads.
+ */
+async function readActivityDay(
+	first: unknown[],
+	fetchPage: (start: number) => Promise<WindowPage>,
+): Promise<WindowPage> {
+	let page = first;
+	for (let attempt = 0; attempt < 2; attempt += 1) {
+		const seen = new Set<string>();
+		const rows: unknown[] = [];
+		for (let offset = 0; ; offset += PAGE_SIZE) {
+			let newIds = 0;
+			let repeated = false;
+			for (const row of page) {
+				const id = row !== null && typeof row === "object" && "activityId" in row
+					? activityId(row.activityId)
+					: null;
+				// An invalid id is still a row: the existing parser counts it
+				// unreadable. It cannot prove that a full page made progress.
+				if (id === null) continue;
+				if (seen.has(id)) {
+					repeated = true;
+					break;
+				}
+				seen.add(id);
+				newIds += 1;
+			}
+			if (repeated || page.length > PAGE_SIZE || (page.length === PAGE_SIZE && newIds === 0)) break;
+			rows.push(...page);
+			if (page.length < PAGE_SIZE) return { rows };
+			const next = await fetchPage(offset + PAGE_SIZE);
+			if ("failure" in next) return next;
+			page = next.rows;
+		}
+		if (attempt === 0) {
+			const retry = await fetchPage(0);
+			if ("failure" in retry) return retry;
+			page = retry.rows;
+		}
+	}
+	return { failure: unreadableWindow("One day's activity pages did not settle after a restart.") };
+}
+
 /**
  * One window's rows, delivered piece by piece as each answer arrives. Sleep and HRV answer a window
  * in one request. Activities come newest first, at most PAGE_SIZE to a request: an answer that full
  * may have left some out, so none of it is delivered, and its piece is read again as two halves by
- * day, the older first, each halved again until every piece answers fewer. Each answer delivered is
- * then the whole of its piece in one snapshot; an activity synced into a piece after its read is
- * read by the next run, which re-reads from four weeks before this run's day (RANGE_OVERLAP_DAYS).
+ * day, older first. Full single days are walked by offset with a shared request budget; only a
+ * settled day is delivered. An activity synced into a piece after its read can be read by the next
+ * run, which re-reads from four weeks before this run's day (RANGE_OVERLAP_DAYS).
  */
 async function readWindow(
 	s: StreamRun,
@@ -1593,49 +1644,37 @@ async function readWindow(
 	const { ctx, p, run } = s;
 	let unreadable = 0;
 	let delivered = 0;
+	let requests = 0;
+	const fetchPiece = async (piece: Window, start = 0, pagingDay = false): Promise<WindowPage> => {
+		if (requests >= p.maxRequestsPerWindow) {
+			return { failure: unreadableWindow(pagingDay
+				? "Reading one day of activities reached the request limit for this window."
+				: "Reading a window of activities took more requests than one window is allowed.") };
+		}
+		requests += 1;
+		await p.sleep(p.requestDelayMs);
+		const outcome = await fetchJson(ctx.page, windowPath(stream, piece, start), p, run);
+		if (!outcome.ok) return { failure: outcome };
+		const rows = windowRows(stream, outcome.json);
+		return rows === null
+			? { failure: unreadableWindow("A window's answer was not in the shape expected.") }
+			: { rows };
+	};
 	/** The pieces still to read, the next one first. */
 	const pieces: Window[] = [window];
-	for (let requests = 0; pieces.length > 0; requests += 1) {
-		if (requests === p.maxRequestsPerWindow) {
-			return {
-				failure: unreadableWindow(
-					"Reading a window of activities took more requests than one window is allowed.",
-				),
-				unreadable,
-				rows: delivered,
-			};
-		}
+	while (pieces.length > 0) {
 		const piece = pieces.shift() as Window;
-		await p.sleep(p.requestDelayMs);
-		const outcome = await fetchJson(
-			ctx.page,
-			windowPath(stream, piece),
-			p,
-			run,
-		);
-		if (!outcome.ok) return { failure: outcome, unreadable, rows: delivered };
-		const rows = windowRows(stream, outcome.json);
-		if (rows === null) {
-			return {
-				failure: unreadableWindow(
-					"A window's answer was not in the shape expected.",
-				),
-				unreadable,
-				rows: delivered,
-			};
-		}
+		const result = await fetchPiece(piece);
+		if ("failure" in result) return { failure: result.failure, unreadable, rows: delivered };
+		let { rows } = result;
 		if (stream === "activities" && rows.length >= PAGE_SIZE) {
-			if (piece.from === piece.to) {
-				return {
-					failure: unreadableWindow(
-						"One day held more activities than one request returns.",
-					),
-					unreadable,
-					rows: delivered,
-				};
+			if (piece.from !== piece.to) {
+				pieces.unshift(...halves(piece));
+				continue;
 			}
-			pieces.unshift(...halves(piece));
-			continue;
+			const day = await readActivityDay(rows, start => fetchPiece(piece, start, true));
+			if ("failure" in day) return { failure: day.failure, unreadable, rows: delivered };
+			rows = day.rows;
 		}
 		delivered += rows.length;
 		for (const row of rows) {

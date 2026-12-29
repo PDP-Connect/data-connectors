@@ -605,11 +605,11 @@ async function downloadStatementFromRow({
 	captureLabel?: string | undefined;
 }): Promise<DownloadResult> {
 	const row = page.locator("tbody tr").nth(statement.rowIndex);
-	if (
-		!(await row.count().catch(() => 0)) ||
-		!(await rowStillHolds(row, statement).catch(() => false))
-	) {
+	if (!(await row.count().catch(() => 0))) {
 		return { ok: false, reason: "row_missing" };
+	}
+	if (!(await rowStillHolds(row, statement).catch(() => false))) {
+		return { ok: false, reason: "row_unverified" };
 	}
 
 	const optBtn = await locateRowOptionsButton(row);
@@ -750,7 +750,7 @@ async function hydrateOneStatement(
 		});
 	}
 	const result = isLookalike
-		? ({ ok: false, reason: "row_missing", diag: null } as const)
+		? ({ ok: false, reason: "row_unverified", diag: null } as const)
 		: await downloadStatementFromRow({
 				page,
 				statement,
@@ -930,7 +930,7 @@ function runEraParsers(
 			continue;
 		}
 		const txns = a.fn(text, { closing });
-		if (txns.length > best.length) {
+		if (chosen === null || txns.length > best.length) {
 			best = txns;
 			chosen = a.era;
 		}
@@ -1057,7 +1057,7 @@ export async function parsePdfStatement({
 			},
 			reconciliation,
 			superseded: [],
-			unreadLines: 0,
+			unreadLines: best.rejected ?? 0,
 		};
 	}
 

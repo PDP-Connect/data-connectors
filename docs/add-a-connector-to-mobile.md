@@ -4,6 +4,8 @@ You have a working browser connector and want it in the mobile app build. You wi
 
 ## Steps
 
+On a new checkout, install the repository dependencies as [AUTHORING.md](../AUTHORING.md#before-you-start) describes and install the Playwright Chromium browser (`npx playwright install chromium`). The PageShim harness launches that browser; its system dependencies must also be available on the host.
+
 1. Declare the connector's bindings and features under `runtime_requirements.bindings` in `connectors/<connector>/manifest.json`, as [the next section](#declare-runtime-binding-features) shows. The mobile build takes every connector for which all of these hold, and the PageShim tests then fail until steps 2 to 4 are done. A browser scaffold lists no `network` features, so it stays out until you declare them.
    1. The `browser` binding is required.
    2. The `network` binding is required, or the `browser` features include `page_script_evaluation`.

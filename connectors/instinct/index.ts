@@ -1648,6 +1648,7 @@ type HistoryWindow =
 	| ChatGap;
 
 type HistoryOutcome =
+	| { readonly kind: "limited"; readonly events: ChatEvent[]; readonly gap: ChatGap }
 	| {
 			/** Every event on the windows read, delivered or not. */
 			readonly events: ChatEvent[];
@@ -1798,7 +1799,9 @@ function historyWindowReader(args: CollectInstinctArgs): ReadWindow {
 	const budget = args.budget ?? startRunWallClockBudget();
 	let silent = 0;
 	let ended = false;
+	let limited: ChatGap | undefined;
 	return async (chatId, cursor, limit) => {
+		if (limited) return limited;
 		if (ended) {
 			return {
 				errorClass: INSTINCT_SERVER_ERROR,
@@ -1809,6 +1812,12 @@ function historyWindowReader(args: CollectInstinctArgs): ReadWindow {
 			};
 		}
 		const window = await readHistoryWindow(args, chatId, cursor, limit);
+		// Newest windows and older pages share this reader. A rate limit
+		// ends all requests, even for a chat already started.
+		if (window.kind === "gap" && window.reason === "rate_limited") {
+			limited = window;
+			return window;
+		}
 		const answered =
 			window.kind === "window" ||
 			window.errorClass !== INSTINCT_SERVER_ERROR ||
@@ -1897,7 +1906,9 @@ async function readChatHistory(
 			continue;
 		}
 		if (window.kind === "gap") {
-			return window;
+			return window.reason === "rate_limited" && read.size > 0
+				? { kind: "limited", events: [...read.values()], gap: window }
+				: window;
 		}
 		lastRead = cursor;
 		const readBefore = read.size;
@@ -2159,14 +2170,14 @@ async function hydrateChats(
 		const head = firstWindows.get(chatId);
 		const headIds = new Set(head?.kind === "window" ? head.events.slice(-CHAT_HISTORY_PAGE_SIZE).map((event) => event.id) : []);
 		const oldHead = new Map(Object.entries(headFingerprints?.[chatId] ?? {}));
-		const refreshHead = headFingerprints !== undefined && head?.kind === "window"
+		const refreshHead = outcome.kind !== "limited" && headFingerprints !== undefined && head?.kind === "window"
 			&& deliveredAll(outcome.events, plan);
 		const newHead = new Map([...oldHead].filter(([id]) => headIds.has(id)));
 		const records: RecordData[] = [];
 		for (const event of outcome.events.sort(byCreatedAt)) {
 			// The runtime would withhold it, and with it the place of this run. The
 			// place does not count it as delivered.
-			if (place !== null && isAfterRange(event, plan)) continue;
+			if ((place !== null || outcome.kind === "limited") && isAfterRange(event, plan)) continue;
 			const fresh = shouldEmitEvent(event, mark, plan);
 			const inHead =
 				refreshHead && headIds.has(event.id) && shouldEmitEvent(event, null, plan);
@@ -2212,6 +2223,12 @@ async function hydrateChats(
 			headFingerprints[chatId] = Object.fromEntries(newHead);
 		}
 		withheldFields += withheldInChat;
+		if (outcome.kind === "limited") {
+			await emitChatGap(args, chatId, outcome.gap);
+			gaps.push(chatId);
+			keepMark();
+			return;
+		}
 		if (outcome.kind === "paused") {
 			if (place !== null) {
 				next[chatId] = place;
@@ -2477,17 +2494,25 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 			resourceWanted(args, "chats", chat.id) &&
 			latest.get(chat.id)?.kind === "unknown",
 	);
-	// A chat collected before, whose history did not answer, keeps its own
-	// place: it alone is left out of this sync, and the others are saved.
+	// A failed first read has no date to filter by. Leave that chat out
+	// until its next read, just as we keep a known chat at its old place.
 	const held = new Set(
 		unsure
-			.filter(
-				({ id }) =>
-					windows.get(id)?.kind !== "window" &&
-					(prior[id]?.newest_created_at ?? null) !== null,
-			)
+			.filter(({ id }) => {
+				const answer = windows.get(id);
+				return answer?.kind === "gap" &&
+					(answer.errorClass !== INSTINCT_SOURCE_UNREADABLE ||
+						(prior[id]?.newest_created_at ?? null) !== null);
+			})
 			.map(({ id }) => id),
 	);
+	// A chats-only sync has no event gaps to report the rate limit. Hold
+	// the refused chat and every unasked chat rather than send empty dates.
+	if (!wantEvents && !bounded) {
+		for (const [id, window] of windows) {
+			if (window.kind === "gap" && window.reason === "rate_limited") held.add(id);
+		}
+	}
 	const records = chats
 		.filter((chat) => !held.has(chat.id))
 		.map((chat) => {
@@ -2520,8 +2545,10 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 		ctx: args,
 		considered: records.length + held.size,
 		covered: records.length,
-		message: `Instinct did not answer with the messages of ${String(held.size)} chat(s), so it is unknown whether they fall in the time range. The other chats are saved, and the next sync asks again.`,
-		reason: "instinct_history_deferred",
+		message: bounded
+			? `Instinct did not answer with the messages of ${String(held.size)} chat(s), so it is unknown whether they fall in the time range. The other chats are saved, and the next sync asks again.`
+			: `Instinct asked to slow down, so the next sync will check the activity of ${String(held.size)} chat(s) again.`,
+		reason: "instinct_chat_unavailable_deferred",
 		stream: "chats",
 		notedInState: true,
 	});
