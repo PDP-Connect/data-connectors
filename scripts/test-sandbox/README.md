@@ -14,4 +14,7 @@ and prints one warning line instead of a receipt.
 Source: `dotfiles/ai/skills/local/test-architecture/scripts/test-sandbox`
 Commit: `ce0d9665ab830e2c7a4872325f98974484d45fa1`
 
+On top of that commit: only the lines for `TEST_SANDBOX_CORE` (no crash report from a test that
+crashes a program on purpose), as in the canonical copy.
+
 Do not edit here. Update the canonical copy, re-vendor, then update the `.sha256`.
