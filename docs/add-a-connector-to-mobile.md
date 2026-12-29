@@ -2,6 +2,10 @@
 
 You have a working browser connector and want it in the mobile app build. You will finish with a connector that `npm run mobile:bundle` builds and that passes the PageShim harness. First check the connector against the [browser connector guidelines](../CONNECTOR-GUIDELINES.md); the mobile app gives the connector only part of the desktop `page`.
 
+## Before you start
+
+After installing the repository dependencies, install Playwright’s Chromium browser for the PageShim harness with `npx playwright install chromium` from the repository root. Linux may also need the system browser dependencies; the PageShim CI workflow installs Chromium with those dependencies. The harness uses that local browser against synthetic fixtures.
+
 ## Steps
 
 On a new checkout, install the repository dependencies as [AUTHORING.md](../AUTHORING.md#before-you-start) describes and install the Playwright Chromium browser (`npx playwright install chromium`). The PageShim harness launches that browser; its system dependencies must also be available on the host.

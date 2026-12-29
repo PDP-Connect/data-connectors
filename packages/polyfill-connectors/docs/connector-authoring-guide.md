@@ -46,7 +46,7 @@ The runtime passes these values to `collect()`:
 | `progress` | `(message, extra?) => Promise<void>`; emits PROGRESS |
 | `sendInteraction` | `({ kind, message, schema?, timeout_seconds? }) => Promise<response>`; the runtime fills `type` and `request_id`. `kind` is one of `credentials`, `otp` and `manual_action`, and the manifest declares each one in `capabilities.human_interaction` |
 | `reportStreamFailure` | `(stream, message, options?) => Promise<void>`; reports one stream's failure while independent streams finish. The terminal DONE becomes `failed` |
-| `capture` | `null` unless `PDPP_CAPTURE_FIXTURES=1` or `PDPP_CAPTURE_ON_FAILURE=1`; otherwise exposes `captureDom(page, label)`, `captureHttp(label, body, meta)` and `captureLocatorProbe(page, label, probes)` |
+| `capture` | `null` unless `PDPP_CAPTURE_FIXTURES=1` or `PDPP_CAPTURE_ON_FAILURE=1`, and also when the capture folder cannot be made; otherwise exposes `captureDom(page, label)`, `captureHttp(label, body, meta)` and `captureLocatorProbe(page, label, probes)` |
 | `emittedAt` | one ISO timestamp for the run; put it on every record that needs a collection time |
 | `page`, `context` | present when `browser` is set |
 
