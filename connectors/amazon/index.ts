@@ -4539,15 +4539,13 @@ export async function runYear(
 				? orders.filter((order) => shown.has(order.orderId)).length
 				: 0;
 			const nothingNew = repeated > 0 && repeated === orders.length;
-			const toRead = processedAll
-				? orders.filter(
-						(order) => lastCards.get(order.orderId) !== JSON.stringify(order),
-					)
-				: orders;
-			for (const order of listed.orders) {
-				shown.add(order.orderId);
-				lastCards.set(order.orderId, JSON.stringify(order));
-			}
+			const toRead = orders.filter((order) => {
+				const card = JSON.stringify(order);
+				const unchanged = lastCards.get(order.orderId) === card;
+				lastCards.set(order.orderId, card);
+				return !(processedAll && unchanged);
+			});
+			for (const order of listed.orders) shown.add(order.orderId);
 			const pageUndated =
 				unreadableCards +
 				(await processListedOrders(
