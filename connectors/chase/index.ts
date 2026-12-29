@@ -2846,7 +2846,7 @@ export async function emitTransactionsDetailCoverage(
 					...count,
 					reason: "account_unreadable_deferred",
 					message:
-						"Chase's account list could not be read in full, so some transactions were not read. A later sync asks again.",
+						"The next sync will recheck the account we could not read",
 				})
 			: notedMissing({
 					...count,
