@@ -2388,8 +2388,8 @@ export async function emitOrderAndItems(
 				const evidence = held ? decodeHydrationEvidence(held) : null;
 				if (evidence?.ordersOwed) {
 					// Its items were sent before, so nothing of this order waits now,
-					// unless its card changed since and items are left out here.
-					if (deps.wantsItems || evidence.fingerprint === listFingerprint) {
+					// unless its card changed since.
+					if (evidence.fingerprint === listFingerprint) {
 						deps.waitingOrders?.delete(listOrder.orderId);
 					}
 					deps.hydratedOrders?.set(

@@ -1512,6 +1512,24 @@ test("a changed old order keeps its place for its items when only its record is 
 	assert.deepEqual(p.itemPrices(OLD), [7700]);
 });
 
+test("a changed old order keeps its place when an item could not be saved", async () => {
+	const source = madeUpOrders();
+	const changed = source.find((o) => o.id === OLD) as Order;
+	const p = person(SERVER, true, source);
+	await p.sync(["profile", "order_items"]);
+	changed.cents = 7700;
+	p.broken.add(OLD);
+	await p.sync(ALL, REAL_LIMIT);
+	p.broken.clear();
+	p.refused.add(OLD);
+	for (let n = 0; n < 2; n += 1) await p.sync(ALL, REAL_LIMIT);
+	assert.equal(p.orderRecord(OLD)?.order_total_cents, 7700);
+	assert.deepEqual(p.itemPrices(OLD), [1001], "the item is refused");
+	p.refused.clear();
+	for (let n = 0; n < 2; n += 1) await p.sync(ALL, REAL_LIMIT);
+	assert.deepEqual(p.itemPrices(OLD), [7700]);
+});
+
 test("neither list takes a time range", () => {
 	const fieldOf = consentTimeFieldResolver("amazon");
 	for (const stream of ["orders", "order_items"]) {

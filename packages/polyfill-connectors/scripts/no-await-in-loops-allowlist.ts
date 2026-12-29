@@ -357,6 +357,20 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/amazon/left-out-kinds.test.ts",
+			line: 1529,
+			column: 33,
+			category: "test_assertion_sequencing",
+			note: "Each sync starts from the place that the sync before it saved, so they run one after another.",
+		},
+		{
+			path: "connectors/amazon/left-out-kinds.test.ts",
+			line: 1525,
+			column: 33,
+			category: "test_assertion_sequencing",
+			note: "Each sync starts from the place that the sync before it saved, so they run one after another.",
+		},
+		{
+			path: "connectors/amazon/left-out-kinds.test.ts",
 			line: 1508,
 			column: 3,
 			category: "test_assertion_sequencing",
