@@ -6,8 +6,12 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { playwrightPageFacade } from "../../scripts/pageshim/runtime.ts";
 import { collectLinkedIn } from "./index.ts";
+
+// Loaded by a computed path: the phone runtime is outside this type check.
+const { playwrightPageFacade } = await import(new URL("../../scripts/pageshim/runtime.ts", import.meta.url).href) as {
+	playwrightPageFacade: (shim: unknown) => unknown;
+};
 
 const TOTAL = 60;
 const urn = (index: number) => `urn:li:fsd_profile:synthetic${index}`;
@@ -72,7 +76,7 @@ async function run(t: import("node:test").TestContext, lose: (path: string, batc
 	const ids = new Set<unknown>();
 	const skips: string[] = [];
 	await collectLinkedIn({
-		page: playwrightPageFacade(shim as never),
+		page: playwrightPageFacade(shim),
 		requested: new Set(["connections"]),
 		progress: async () => {},
 		emit: async (message: { type: string; reason?: string }) => {
