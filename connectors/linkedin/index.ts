@@ -159,6 +159,13 @@ type VoyagerReadCause = `http_${number}` | "malformed_json_body" | "transport_fa
 const READ_ATTEMPTS = 3;
 /** LinkedIn may ask for a longer wait; the read then fails for this run. */
 const MAX_RETRY_WAIT_MS = 60_000;
+/** One request may take this long. It ends before the phone's own 30 s limit
+ *  on a page call, which would throw instead of answering. */
+const REQUEST_LIMIT_MS = 25_000;
+/** The phone lost a page call: the page went away, or never answered. */
+const LOST_PAGE_CALL = /^PageShim (?:bridge call evaluate timed out|evaluation (?:returned an invalid transfer marker|transfer failed))/u;
+/** Pages that stayed lost after every try of one read. */
+const lostPages = new WeakSet<Page>();
 
 type PageVoyagerResult =
 	| { _error: VoyagerReadCause; _retryAfter?: string | null }
@@ -204,13 +211,14 @@ async function voyagerFetch<T>(
 	label?: string,
 ): Promise<VoyagerJsonResult<T>> {
 	const result = await page.evaluate(
-		async ({ path }): Promise<PageVoyagerResult> => {
+		async ({ path, limitMs }): Promise<PageVoyagerResult> => {
 			try {
 				const csrfMatch = document.cookie.match(/JSESSIONID="?([^";]+)/);
 				const csrfToken = csrfMatch ? csrfMatch[1] : "";
 				const resp = await fetch(path, {
 					credentials: "include",
 					headers: { "csrf-token": csrfToken ?? "" },
+					signal: AbortSignal.timeout?.(limitMs),
 				});
 				if (!resp.ok) {
 					return {
@@ -227,7 +235,7 @@ async function voyagerFetch<T>(
 				};
 			}
 		},
-		{ path: endpoint },
+		{ path: endpoint, limitMs: REQUEST_LIMIT_MS },
 	);
 	if ("_error" in result) {
 		return { ...voyagerFailure(result._error), _retryAfter: result._retryAfter ?? null };
@@ -276,12 +284,40 @@ function retryWaitMs(failure: VoyagerFailure, attempt: number): number | null {
 async function voyagerRead<T>(
 	...args: Parameters<typeof voyagerFetch>
 ): Promise<VoyagerJsonResult<T>> {
+	const [page] = args;
 	for (let attempt = 1; ; attempt += 1) {
-		const result = await voyagerFetch<T>(...args);
+		const { result, lost } = await fetchOrLostPage<T>(...args);
 		const waitMs = isFetchError(result) ? retryWaitMs(result, attempt) : null;
-		if (waitMs === null) return result;
+		if (waitMs === null) {
+			if (lost) lostPages.add(page);
+			return result;
+		}
 		await politeDelay(waitMs);
+		// The page may be blank or somewhere else now; read on from a fresh one.
+		if (lost) await page.goto(LINKEDIN_FEED_URL, { timeout: 30_000, waitUntil: "domcontentloaded" }).catch(() => undefined);
 	}
+}
+
+/** `voyagerFetch`, with a page call the phone lost as a failed read. Thrown, it
+ *  would end the run and drop everything read so far. */
+async function fetchOrLostPage<T>(
+	...args: Parameters<typeof voyagerFetch>
+): Promise<{ result: VoyagerJsonResult<T>; lost: boolean }> {
+	if (lostPages.has(args[0])) return { result: voyagerFailure("transport_failed"), lost: true };
+	try {
+		return { result: await voyagerFetch<T>(...args), lost: false };
+	} catch (err) {
+		if (!(err instanceof Error && LOST_PAGE_CALL.test(err.message))) throw err;
+		return { result: voyagerFailure("transport_failed"), lost: true };
+	}
+}
+
+/** One try, as each member of a batch gets; a lost page is still reopened. */
+async function voyagerReadSingle<T>(
+	...args: Parameters<typeof voyagerFetch>
+): Promise<VoyagerJsonResult<T>> {
+	const { result, lost } = await fetchOrLostPage<T>(...args);
+	return lost ? voyagerRead<T>(...args) : result;
 }
 
 interface DashProfileResult {
@@ -718,7 +754,7 @@ async function resolveConnectionProfiles(
 	};
 
 	for (let i = 0; i < memberUrns.length; i += RESOLVE_BATCH_SIZE) {
-		if (consecutiveFailures >= 5) {
+		if (consecutiveFailures >= 5 || lostPages.has(page)) {
 			break;
 		}
 		const batch = memberUrns.slice(i, i + RESOLVE_BATCH_SIZE);
@@ -737,13 +773,15 @@ async function resolveConnectionProfiles(
 			!(isRecord(result.results) || Array.isArray(result.elements) || isRecord(result.errors))
 		) {
 			consecutiveFailures += 1;
-			if (consecutiveFailures <= 2) {
+			// One by one helps when a member breaks the batch, not when nothing answers.
+			const unanswered = isFetchError(result) && result._error === "transport_failed";
+			if (consecutiveFailures <= 2 && !unanswered) {
 				let ordinaryPartialBatch = isFetchError(result) && result._error === "http_400";
 				let readableSingleton = false;
 				for (const urn of batch) {
 					const label = `resolve-single-${String(singletonIndex).padStart(3, "0")}`;
 					singletonIndex += 1;
-					const singleton = await voyagerFetch<VoyagerProfilesByIdResponse>(
+					const singleton = await voyagerReadSingle<VoyagerProfilesByIdResponse>(
 						page,
 						`/voyager/api/identity/dash/profiles?ids=List(${encodeURIComponent(urn)})`,
 						capture,
@@ -770,7 +808,7 @@ async function resolveConnectionProfiles(
 		acceptBatch(result, requested);
 		for (const urn of batch) {
 			if (resolved.get(urn)?.complete || permanentlyMissingUrns.has(urn)) continue;
-			const singleton = await voyagerFetch<VoyagerProfilesByIdResponse>(
+			const singleton = await voyagerReadSingle<VoyagerProfilesByIdResponse>(
 				page,
 				`/voyager/api/identity/dash/profiles?ids=List(${encodeURIComponent(urn)})`,
 				capture,
