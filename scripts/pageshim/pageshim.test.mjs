@@ -4894,6 +4894,23 @@ test("meta: missing profile fields remain a partial owner profile and legacy hos
  }
 });
 
+test("meta: the phone sign-in opens Instagram's login form from its app landing page", {timeout: 180_000}, async () => {
+ const {createMetaFixtures, signInPages} = await import("./fixtures/meta.mjs");
+ const built = await buildPageshim({connector: "meta", outfile: join(out, "meta-app-landing.js")});
+ // late: the button is drawn before Instagram's script answers it. passwordReset:
+ // a form with a button beside a sign-up link is the person's to press.
+ for (const [name, opensForm] of [["landing", true], ["late", true], ["passwordReset", false]]) {
+  const fixtures = createMetaFixtures({signInPage: signInPages[name]});
+  const r = await runHarness({bundle: built.outfile, fixtures, scopes: ["instagram.profile"],
+   loginAfterMs: opensForm ? Number.POSITIVE_INFINITY : 6_000, loginWaitMs: 15_000});
+  assert.equal(r.data.error, undefined, name + ": " + r.log.slice(-10).join("\n"));
+  assertCleanRun(r);
+  assert.equal(r.calls.promptUser, 1, name);
+  assert.equal(fixtures.requests.filter(path => path === "/fixture/pressed").length, opensForm ? 1 : 0, name);
+  assert.equal(r.result["instagram.profile"].records.length, 1, name);
+ }
+});
+
 test("meta: rejected streamed completion never commits following STATE", {timeout: 60_000}, async () => {
  const {createMetaFixtures} = await import("./fixtures/meta.mjs");
  const built = await buildPageshim({connector: "meta", outfile: join(out, "meta-rejected-state.js")});
