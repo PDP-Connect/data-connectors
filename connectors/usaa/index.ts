@@ -4343,37 +4343,28 @@ export async function runInboxStream(
 		// unparseable date must lower `covered` below `considered`, reading an
 		// honest `partial`, not a false `complete`. `considered: 0` when the
 		// inbox genuinely holds nothing is verified-empty, not unmeasured.
-		const inboxCoverage = computeInboxCoverage(resolvedRows);
-		await emitDetailCoverage(deps, {
-			stream: "inbox_messages",
-			stateStream: "inbox_messages",
-			requiredKeys: [],
-			hydratedKeys: [],
-			considered: inboxCoverage.considered,
-			covered: inboxCoverage.covered,
-		});
-		// Every listed row failing to resolve (covered === 0 with a nonzero
-		// considered) is a structural-drift signal, not ordinary per-row noise:
-		// `buildInboxMessageRecord` only drops a row for a missing/unparseable
-		// `date_short`, and it is very unlikely every row on a real inbox page
-		// shares that defect at once — far more likely the table's column
-		// layout shifted (an inserted leading cell, or status/date/preview
-		// reordered) and `date_short` is silently reading the wrong cell for
-		// every row. Statements (pdf_download_timeout) and transactions
-		// (export_affordance_missing) already surface this class of failure as
-		// a diagnostic SKIP_RESULT; inbox previously reported only a bare
-		// partial DETAIL_COVERAGE with no signal telling anyone why. This is
-		// purely diagnostic — retryable, reference-only, no PII (row count only,
-		// no dates/preview text) — never a hard error, and a partial (some but
-		// not all rows unresolved) intentionally stays silent to avoid noise on
-		// the ordinary case.
-		if (inboxCoverage.considered > 0 && inboxCoverage.covered === 0) {
-			await deps.emit({
-				type: "SKIP_RESULT",
+		const { considered, covered } = computeInboxCoverage(resolvedRows);
+		if (covered < considered) {
+			for (const message of notedMissing({
+				ctx: deps.host ?? {},
 				stream: "inbox_messages",
-				reason: "inbox_rows_unresolved",
-				message: `Inbox scrape found ${inboxCoverage.considered} row(s) but read no date from any of them (likely a table structure change); retry by runtime`,
-				diagnostics: { considered: inboxCoverage.considered },
+				considered,
+				covered,
+				reason: "inbox_rows_unresolved_deferred",
+				message:
+					"Some USAA inbox dates could not be read. A later sync checks the inbox again.",
+				notedInState: true,
+			})) {
+				await deps.emit(message);
+			}
+		} else {
+			await emitDetailCoverage(deps, {
+				stream: "inbox_messages",
+				stateStream: "inbox_messages",
+				requiredKeys: [],
+				hydratedKeys: [],
+				considered,
+				covered,
 			});
 		}
 		return true;

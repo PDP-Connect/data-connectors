@@ -7091,6 +7091,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/usaa/index.ts",
+			line: 4358,
+			column: 5,
+			category: "ordered_protocol_emission",
+			note: "Inbox notices go out in order with their coverage evidence.",
+		},
+		{
+			path: "connectors/usaa/index.ts",
 			line: 449,
 			column: 5,
 			category: "ordered_protocol_emission",
@@ -7210,14 +7217,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 4689,
+			line: 4680,
 			column: 20,
 			category: "ordered_browser_interaction",
 			note: "navigateToCardOrGap(): sequential Playwright action against the shared page/context",
 		},
 		{
 			path: "connectors/usaa/index.ts",
-			line: 4727,
+			line: 4718,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "emitCreditCardGaps(): Collection Profile protocol emission requiring in-order delivery",

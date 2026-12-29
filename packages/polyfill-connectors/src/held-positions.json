@@ -95,9 +95,6 @@
 		"strava": {
 			"activities stream_collection_failed": "index.test.ts"
 		},
-		"usaa": {
-			"inbox_messages inbox_rows_unresolved": "singleton-checkpoint-coverage-wiring.test.ts"
-		},
 		"venmo": {
 			"friends stream_collection_failed": "integration.test.ts",
 			"transactions stream_collection_failed": "integration.test.ts",
