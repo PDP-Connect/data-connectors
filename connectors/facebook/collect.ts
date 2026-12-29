@@ -747,7 +747,9 @@ async function walkQueryPages(
 		return "stopped";
 	};
 	let provedPlace = false;
-	let doubtedEnd = false;
+	let doubt: { cursor: string; healthyEmpty: boolean } | null = null;
+	let previousMore = first?.pageInfo?.hasNextPage === true;
+	let acceptedPages = 0;
 	for (let page = 0; page < plan.maxPages; page += 1) {
 		await pause(services, REQUEST_DELAY_MS);
 		const variables = buildVariables({
@@ -794,18 +796,36 @@ async function walkQueryPages(
 		}
 		provedPlace = state.continued;
 		const { connection, payload } = answer;
-		// A last page that only repeats items already read, after a page that said
-		// more follows, is believed when the same request says so a second time.
+		// Confirm a doubtful continuation once at exactly the same cursor. An
+		// empty terminal reply with a null end cursor is also a shape a healthy
+		// list can use: accept only when both answers agree on that shape.
+		const emptyEnd =
+			connection.edges.length === 0 &&
+			connection.pageInfo?.hasNextPage === false;
+		const repeated = state.cursor !== null && doubt?.cursor === state.cursor;
+		const knownEnd =
+			connection.edges.length > 0 && connection.pageInfo?.hasNextPage === false;
+		const noProgressMore =
+			previousMore &&
+			!restartedFromTop &&
+			connection.pageInfo?.hasNextPage === true;
 		if (
 			added === 0 &&
-			connection.edges.length > 0 &&
 			state.cursor !== null &&
-			connection.pageInfo?.hasNextPage === false &&
-			!doubtedEnd
+			(knownEnd || (previousMore && emptyEnd) || noProgressMore) &&
+			!repeated
 		) {
-			doubtedEnd = true;
+			doubt = {
+				cursor: state.cursor,
+				healthyEmpty: emptyEnd && connection.pageInfo?.endCursor === null,
+			};
 			continue;
 		}
+		const unprovenEmptyEnd =
+			repeated &&
+			previousMore &&
+			emptyEnd &&
+			(!doubt?.healthyEmpty || connection.pageInfo?.endCursor !== null);
 		await takePage(
 			plan,
 			state,
@@ -815,14 +835,22 @@ async function walkQueryPages(
 		if (plan.stopAfterPage?.()) return "end";
 		let next: string;
 		try {
+			if (unprovenEmptyEnd)
+				throw facebookError(
+					ERROR_CLASSES.incomplete,
+					`${plan.stream}: an empty page was repeated after the list said more follows; the end is not proven`,
+				);
 			next = nextCursor(plan, state, connection, added, restartedFromTop);
 		} catch (error) {
 			// Past the first page, stop before this one: the place reached stands.
-			if (page > 0 && canStop(error)) return stopped(error);
+			if (acceptedPages > 0 && canStop(error)) return stopped(error);
 			throw error;
 		}
 		if (next === "end") return "end";
 		moveTo(plan, state, next);
+		doubt = null;
+		previousMore = true;
+		acceptedPages += 1;
 	}
 	return "limit";
 }

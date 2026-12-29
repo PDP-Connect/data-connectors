@@ -80,6 +80,8 @@ const NO_DATES: Dates = { after: null, before: null };
 export type Trouble =
 	| "bad_request"
 	| "empty_end"
+	| "empty_more"
+	| "healthy_empty_end"
 	| "refused"
 	| "server_error"
 	| "temporary"
@@ -214,6 +216,7 @@ export class FakeFacebook {
 		stream: PlacedStream,
 		after: number | null,
 		dates = NO_DATES,
+		pageInfo?: { end_cursor: string | null; has_next_page: boolean },
 	): JsonRecord {
 		const below = this.items[stream].filter(
 			(item) =>
@@ -248,7 +251,7 @@ export class FakeFacebook {
 			edges: shown.map((item) => ({
 				node: nodeFor(stream, item, this.account),
 			})),
-			page_info: {
+			page_info: pageInfo ?? {
 				end_cursor: String(shown.at(-1)?.rank ?? "end") + cursorTag(dates),
 				has_next_page: below.length > shown.length,
 			},
@@ -315,6 +318,20 @@ export class FakeFacebook {
 				});
 			case "empty_end":
 				return response(this.page(stream, Number.NEGATIVE_INFINITY));
+			case "empty_more":
+				return response(
+					this.page(stream, Number.NEGATIVE_INFINITY, dates, {
+						end_cursor: "unexpected-more",
+						has_next_page: true,
+					}),
+				);
+			case "healthy_empty_end":
+				return response(
+					this.page(stream, Number.NEGATIVE_INFINITY, dates, {
+						end_cursor: null,
+						has_next_page: false,
+					}),
+				);
 			case "top_again":
 				return response(this.page(stream, null, dates));
 			default:
@@ -322,7 +339,7 @@ export class FakeFacebook {
 		}
 	}
 
-	private services(): FacebookServices {
+	services(): FacebookServices {
 		const script = (result: unknown): string =>
 			JSON.stringify([
 				"RelayPrefetchedStreamCache",
