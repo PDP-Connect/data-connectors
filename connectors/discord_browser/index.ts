@@ -1819,6 +1819,17 @@ export async function collectMessageInventory(
 		listed += 1;
 	}
 	part.page(listed);
+	// The shared place counts both kinds of entry together. Give its
+	// notice the breakdown, including messages rejected during delivery.
+	let breakdown = "";
+	if (unreadServers > 0) {
+		const { ids, more } = part.owed();
+		const unreadMessages = ids.length + more - unreadServers;
+		if (unreadMessages > 0) {
+			breakdown = `${plural(unreadServers, "server", "servers")} and ${plural(unreadMessages, "message", "messages")}`;
+			names.many = `Discord entries (${breakdown})`;
+		}
+	}
 	if (unreadServers > 0) {
 		const message = `${plural(unreadServers, "server", "servers")} in your Discord list could not be read, so their messages were not searched.`;
 		await ctx.emit(
@@ -1872,7 +1883,10 @@ export async function collectMessageInventory(
 		connectorDiagnostic("discord_browser", "run_stopped", { stop });
 		const reached = stop;
 		endEarly(stopMessage(reached, saved), () =>
-			emitStop(ctx, MESSAGES, reached),
+			emitStop(breakdown ? {
+				emit: (m) => ctx.emit(m.type === "SKIP_RESULT"
+					? { ...m, message: `${m.message} We could not read ${breakdown}.` } : m),
+			} : ctx, MESSAGES, reached),
 		);
 	} else if (limitCutWork || unfinished > 0) {
 		const indexingNote =
@@ -1930,15 +1944,6 @@ export async function collectMessageInventory(
 				? `Finished this Discord run: ${plural(saved, "message", "messages")} saved, ${plural(waiting, "server", "servers")} still to search`
 				: `Finished reading Discord: ${plural(saved, "message", "messages")} saved`,
 	});
-	// The shared place counts both kinds of entry together. Give its
-	// notice the breakdown, including messages rejected during delivery.
-	if (unreadServers > 0) {
-		const { ids, more } = part.owed();
-		const unreadMessages = ids.length + more - unreadServers;
-		if (unreadMessages > 0) {
-			names.many = `Discord entries (${plural(unreadServers, "server", "servers")} and ${plural(unreadMessages, "message", "messages")})`;
-		}
-	}
 	await place.close();
 }
 

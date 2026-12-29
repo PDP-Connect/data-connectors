@@ -3295,3 +3295,25 @@ test("an unreadable server and an unreadable message have separate counts", asyn
 	assert.ok(h.skips().some((skip) =>
 		String(skip.message).includes("1 server and 1 message")));
 });
+
+test("a stop notice includes unreadable servers and messages still owed", async () => {
+	const all = messagesBy(OWNER, 4);
+	const run = async (state: Record<string, unknown>, stopped: boolean) => {
+		const fake = fakeDiscord({
+			respond: discordApi({ [SERVER_A]: all }, (path) => {
+				if (path === "/users/@me/guilds") return ok([{ id: SERVER_A }, {}]);
+				if (!path.includes("/messages/search")) return undefined;
+				if (stopped) return { status: 429, body: { retry_after: 60, global: true } };
+				return ok({ total_results: all.length,
+					messages: all.map((row, i) => i === 1 ? [{ hit: true }] : [row]) });
+			}),
+		});
+		const h = harness(fake, ["messages"], state);
+		await collectDiscordBrowser(h.ctx, fast());
+		return h;
+	};
+	const first = await run({}, false);
+	const next = await run({ messages: first.cursor("messages") }, true);
+	assert.ok(next.skips().some((skip) => skip.reason === "discord_rate_limited" &&
+		String(skip.message).includes("1 server and 1 message")), JSON.stringify(next.skips()));
+});
