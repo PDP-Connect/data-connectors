@@ -1020,3 +1020,27 @@ test("production balance no-hook rejection remains unaccounted, not hydrated or 
 	assert.deepEqual(coverage.gap_keys ?? [], []);
 	assert.equal(emitted.filter((m) => m.stream === "balances").length, 0);
 });
+
+test("a rejected balance leaves balance coverage partial while valid transactions are saved", async () => {
+	const body = `<OFX><BANKMSGSRSV1><STMTTRNRS><STMTRS><CURDEF>USD</CURDEF><BANKTRANLIST>${VALID_QFX_ROW}</BANKTRANLIST><LEDGERBAL><BALAMT>125.50</BALAMT><DTASOF>20260422120000</DTASOF></LEDGERBAL></STMTRS></STMTTRNRS></BANKMSGSRSV1></OFX>`;
+	const { messages, emitted } = await runQfxFixture(VALID_QFX_ROW, {
+		body,
+		wantsBalances: true,
+		rejectBalance: true,
+	});
+
+	assert.deepEqual(
+		emitted.map((record) => [record.stream, record.data.fitid]),
+		[["transactions", "valid-1"]],
+	);
+	assert.deepEqual(coverageOf(messages)?.hydrated_keys, [
+		QFX_ACCOUNT.internal_id,
+	]);
+	const coverage = messages.find(
+		(m) => m.type === "DETAIL_COVERAGE" && m.stream === "balances",
+	);
+	assert.ok(coverage && coverage.type === "DETAIL_COVERAGE");
+	assert.deepEqual(coverage.required_keys, [QFX_ACCOUNT.internal_id]);
+	assert.deepEqual(coverage.hydrated_keys, []);
+	assert.equal(coverage.gap_keys, undefined);
+});

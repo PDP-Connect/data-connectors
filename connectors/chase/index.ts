@@ -2327,18 +2327,11 @@ export async function emitTransactionsStateIfAny(
 
 /**
  * Emit the per-run DETAIL_COVERAGE for the account -> balances detail
- * fan-out, using the same `AccountDetailOutcome[]` as
- * `emitTransactionsDetailCoverage` — both ride the same per-account QFX pass,
- * so a `hydrated` account (balance emitted, or QFX parsed with no balance
- * block per `extractBalance`'s null path — rare but possible) or a
- * `no_activity` account (Chase's no-activity confirmation page never serves a
- * QFX response, so there is no LEDGERBAL/AVAILBAL block to read this run,
- * regardless of prior runs) are both real coverage of this run's balance pass,
- * never a gap. A `gap` outcome with `balanceEmitted: true` (usable balance
- * emitted despite transaction debt) counts as `hydrated`, a `gap` with
- * `balanceEmitted: false` (parsed balance rejected at emit) stays
- * `unaccounted` without claiming a transport gap, and a transient QFX failure
- * (`balanceEmitted: undefined`) lands in `gap_keys`.
+ * fan-out, using the same QFX pass as transactions. A readable file with
+ * no balance block and a verified no-activity response both cover the account.
+ * A rejected balance leaves it uncovered, even if all transactions were read.
+ * An unavailable file also leaves it uncovered. Only transactions track
+ * account-level retries with pending detail gaps.
  *
  * Only emitted when balances and accounts are both in scope. Unlike
  * `emitTransactionsDetailCoverage`, this does NOT require `wantsTransactions`:
@@ -2359,19 +2352,16 @@ export async function emitBalancesDetailCoverage(
 	if (!(deps.wantsBalances && deps.wantsAccounts)) {
 		return;
 	}
-	// The transaction pass can return a usable balance despite transaction
-	// debt. A parsed but unaccepted balance owes coverage without a gap.
 	await deps.emit(
 		buildKnownDetailCoverage({
 			stream: "balances",
 			stateStream: "accounts",
 			outcomes: outcomes.map((outcome) => {
-				if (outcome.kind !== "gap") return outcome;
-				if (outcome.balanceEmitted) {
-					return { kind: "hydrated", accountId: outcome.accountId } as const;
-				}
-				if (outcome.balanceEmitted === false) {
-					return { kind: "unaccounted", accountId: outcome.accountId } as const;
+				if (outcome.balanceEmitted === false || outcome.kind === "gap") {
+					return {
+						kind: outcome.balanceEmitted ? "hydrated" : "unaccounted",
+						accountId: outcome.accountId,
+					} as const;
 				}
 				return outcome;
 			}),
@@ -2512,17 +2502,19 @@ function accountProgressDiagnostic(accountProgress?: {
  *     key lands in `gap_keys` — partial, not complete, and not silently
  *     dropped.
  */
-export type AccountDetailOutcome =
-	| { kind: "hydrated"; accountId: string; balanceEmitted?: boolean }
-	| { kind: "no_activity"; accountId: string; balanceEmitted?: boolean }
-	| {
-			kind: "gap";
-			accountId: string;
-			reason: DetailGapMessage["reason"];
-			errorClass: string;
-			/** Independent evidence from a parsed QFX despite transaction debt. */
-			balanceEmitted?: boolean;
-	  };
+export type AccountDetailOutcome = {
+	accountId: string;
+	/** True if accepted, false if refused, undefined if no balance was offered. */
+	balanceEmitted?: boolean | undefined;
+} & (
+		| { kind: "hydrated" }
+		| { kind: "no_activity" }
+		| {
+				kind: "gap";
+				reason: DetailGapMessage["reason"];
+				errorClass: string;
+		  }
+	);
 
 /** Chase answered "no activity" instead of a file. */
 export async function processNoActivity(
@@ -2702,8 +2694,9 @@ export async function processParsedAccountQfx(
 		deps.maxSeenByAccount[account.internal_id] = advancedCursor;
 	}
 
-	let balanceEmitted = false;
+	let balanceEmitted: boolean | undefined;
 	if (deps.wantsBalances && balance) {
+		balanceEmitted = false;
 		await deps.emitRecord(
 			"balances",
 			{
