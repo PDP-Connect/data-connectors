@@ -2477,15 +2477,16 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 			resourceWanted(args, "chats", chat.id) &&
 			latest.get(chat.id)?.kind === "unknown",
 	);
-	// A chat collected before, whose history did not answer, keeps its own
-	// place: it alone is left out of this sync, and the others are saved.
+	// A failed first read has no date to filter by. Leave that chat out
+	// until its next read, just as we keep a known chat at its old place.
 	const held = new Set(
 		unsure
-			.filter(
-				({ id }) =>
-					windows.get(id)?.kind !== "window" &&
-					(prior[id]?.newest_created_at ?? null) !== null,
-			)
+			.filter(({ id }) => {
+				const answer = windows.get(id);
+				return answer?.kind === "gap" &&
+					(answer.errorClass !== INSTINCT_SOURCE_UNREADABLE ||
+						(prior[id]?.newest_created_at ?? null) !== null);
+			})
 			.map(({ id }) => id),
 	);
 	const records = chats

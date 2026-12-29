@@ -1988,21 +1988,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/instinct/index.ts",
-			line: 2517,
+			line: 2518,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "collectChatStreams(): every chat record must land before the chats coverage, the chat events, and the chats STATE",
 		},
 		{
 			path: "connectors/instinct/index.ts",
-			line: 2564,
+			line: 2565,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "A run stopped at its time limit: one more-to-come notice per stream, in a fixed order, after the STATE.",
 		},
 		{
 			path: "connectors/instinct/index.ts",
-			line: 2531,
+			line: 2532,
 			column: 3,
 			category: "ordered_protocol_emission",
 			note: "emit(): send what is said about the chat list one message after the other.",
@@ -13937,7 +13937,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/instinct/scope.test.ts",
-			line: 1108,
+			line: 1106,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",

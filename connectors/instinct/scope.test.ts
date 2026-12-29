@@ -820,16 +820,14 @@ test("chats carry their newest event time, and a time range selects chats by it"
 	assert.deepEqual(ids(bounded, "chats"), [CHAT_B]);
 });
 
-test("under a time range, a chat whose latest activity is unknown fails chats instead of vanishing", async () => {
+test("under a time range, a failed chat is left out with a notice", async () => {
 	const bounded = await run({
 		failHistoryFor: CHAT_B,
 		scopes: { chats: { time_range: { since: iso(T0) } } },
 	});
-	assert.deepEqual(
-		bounded.failures.map((failure) => [failure.stream, failure.retryable]),
-		[["chats", true]],
-	);
-	assert.deepEqual(ids(bounded, "chats"), []);
+	assert.deepEqual(bounded.failures, []);
+	assert.deepEqual(ids(bounded, "chats"), [CHAT_A]);
+	assert.ok(bounded.messages.some((m) => m.type === "SKIP_RESULT" && m.stream === "chats"));
 	const unbounded = await run({
 		failHistoryFor: CHAT_B,
 		scopes: { chats: {} },
@@ -1138,4 +1136,19 @@ test("a chat that stays unreadable keeps only its own place, the others are save
 				message.reason === "instinct_history_deferred",
 		),
 	);
+});
+
+test("since: a chat that never loaded does not block other chats or their messages", async () => {
+	const since = { time_range: { since: iso(T0) } };
+	const scopes = CHATS_AND_EVENTS(since, since);
+	const first = await run({ collectionMode: "incremental", failHistoryFor: CHAT_B, scopes });
+	assert.deepEqual(first.failures, []);
+	assert.deepEqual(ids(first, "chats"), [CHAT_A]);
+	assert.ok(ids(first, "chat_events").includes("a-29"));
+	assert.ok(first.messages.some((m) => m.type === "DETAIL_GAP" && m.record_key === CHAT_B));
+	assert.ok(chatMarks(first.nextState)[CHAT_A]);
+	assert.equal(chatMarks(first.nextState)[CHAT_B], undefined);
+	const retry = await run({ scopes, state: first.nextState });
+	assert.ok(ids(retry, "chats").includes(CHAT_B));
+	assert.ok(ids(retry, "chat_events").includes("b-1"));
 });
