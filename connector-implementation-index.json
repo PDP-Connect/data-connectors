@@ -4456,7 +4456,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.47",
+				"version": "0.2.48",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -9227,7 +9227,7 @@
 				},
 				"connector_key": "discord-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/discord-browser",
-				"version": "0.1.43",
+				"version": "0.1.44",
 				"display_name": "Discord",
 				"brand": {
 					"icon": "icon.svg",
@@ -9931,7 +9931,7 @@
 				},
 				"connector_key": "facebook",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/facebook",
-				"version": "0.1.33",
+				"version": "0.1.34",
 				"display_name": "Facebook",
 				"brand": {
 					"icon": "icon.svg",
@@ -10733,7 +10733,7 @@
 				},
 				"connector_key": "garmin-browser",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/garmin-browser",
-				"version": "0.1.27",
+				"version": "0.1.28",
 				"display_name": "Garmin",
 				"brand": {
 					"icon": "icon.svg",
@@ -18288,7 +18288,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -22581,7 +22581,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "Perplexity",
 				"brand": {
 					"icon": "icon.svg",
@@ -30699,7 +30699,7 @@
 				},
 				"connector_key": "usaa",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/usaa",
-				"version": "0.2.48",
+				"version": "0.2.49",
 				"display_name": "USAA",
 				"brand": {
 					"icon": "icon.svg",
@@ -32121,7 +32121,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "1.0.0",
+				"version": "1.0.1",
 				"display_name": "WhatsApp",
 				"brand": {
 					"icon": "icon.svg",
