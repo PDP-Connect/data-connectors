@@ -39,6 +39,7 @@ interface ArchiveJobCursor {
 }
 
 interface DataPortabilityState {
+	readonly cycle?: { scope: string; completed: string[] };
 	readonly archive_jobs?: Record<string, ArchiveJobCursor>;
 	readonly fetched_at?: string;
 }
@@ -278,6 +279,18 @@ function archiveCursorFromRecord(record: ArchiveJobRecord): ArchiveJobCursor {
 	};
 }
 
+function previousExport(prior: ArchiveJobCursor, resourceGroup: string): ArchiveJobRecord {
+	return archiveRecord({
+		access_type: prior.access_type ?? null,
+		archive_job_id: prior.archive_job_id,
+		download_url_count: prior.url_count ?? 0,
+		export_time: prior.export_time ?? null,
+		resource_group: resourceGroup,
+		start_time: prior.start_time ?? null,
+		state: prior.state ?? null,
+	});
+}
+
 async function collectResourceGroup({
 	accessType,
 	client,
@@ -340,15 +353,7 @@ async function collectResourceGroup({
 		if (!(prior && !pollExisting && isTooSoonToRepeat(error))) {
 			throw error;
 		}
-		return archiveRecord({
-			access_type: prior.access_type ?? null,
-			archive_job_id: prior.archive_job_id,
-			download_url_count: prior.url_count ?? 0,
-			export_time: prior.export_time ?? null,
-			resource_group: resourceGroup,
-			start_time: prior.start_time ?? null,
-			state: prior.state ?? null,
-		});
+		return previousExport(prior, resourceGroup);
 	}
 }
 
@@ -396,6 +401,15 @@ export async function collectGoogleMapsDataPortability(
 	};
 	const hydrated: string[] = [];
 	const timeRange = archiveStreamTimeRange(ctx);
+	// A completed export belongs to this set of groups and dates only.
+	// Keep its record until the last outstanding export finishes.
+	const scope = JSON.stringify([[...resourceGroups].sort(), timeRange]);
+	const completed = new Set(
+		state.cycle?.scope === scope && Array.isArray(state.cycle.completed)
+			? resourceGroups.filter((group) => state.cycle?.completed.includes(group) &&
+				cursorForResource(state, group)?.state === "COMPLETE")
+			: [],
+	);
 
 	// A host drops the positions of a run that fails, and with them the number
 	// of an export asked for in this run, which Google will not give again.
@@ -405,20 +419,25 @@ export async function collectGoogleMapsDataPortability(
 	for (const resourceGroup of resourceGroups) {
 		let record: ArchiveJobRecord;
 		try {
-			record = await collectResourceGroup({
-				accessType: checkedAccessType,
-				client,
-				ctx,
-				resourceGroup,
-				state,
-				timeRange,
-			});
+			const prior = cursorForResource(state, resourceGroup);
+			record = prior && completed.has(resourceGroup)
+				? previousExport(prior, resourceGroup)
+				: await collectResourceGroup({
+						accessType: checkedAccessType,
+						client,
+						ctx,
+						resourceGroup,
+						state,
+						timeRange,
+					});
 		} catch (error) {
 			if (failure == null) failureGroup = resourceGroup;
 			failure ??= error;
 			continue;
 		}
 		nextJobs[resourceGroup] = archiveCursorFromRecord(record);
+		if (record.state === "COMPLETE") completed.add(resourceGroup);
+		const pending = resourceGroups.some((group) => shouldPollExisting(nextJobs[group] ?? null));
 		const checkpoint = () =>
 			ctx.emit({
 				type: "STATE",
@@ -426,6 +445,7 @@ export async function collectGoogleMapsDataPortability(
 				cursor: {
 					google_maps_data_portability: {
 						archive_jobs: { ...nextJobs },
+						...(pending && completed.size > 0 ? { cycle: { scope, completed: [...completed] } } : {}),
 						fetched_at: nowIso(),
 					},
 				},

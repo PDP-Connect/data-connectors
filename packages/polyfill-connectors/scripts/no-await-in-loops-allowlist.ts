@@ -10080,8 +10080,8 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_maps_data_portability/index.ts",
-			line: 408,
-			column: 13,
+			line: 425,
+			column: 7,
 			category: "dependent_pagination",
 			note: "collectResourceGroup(): next request depends on the prior page's cursor/offset/response",
 		},
