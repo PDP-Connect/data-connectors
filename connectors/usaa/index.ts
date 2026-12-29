@@ -4356,7 +4356,7 @@ export async function runInboxStream(
 				covered,
 				reason: "inbox_rows_unresolved_deferred",
 				message:
-					"Some USAA inbox dates could not be read. A later sync checks the inbox again.",
+					"A later sync will check the USAA inbox again for dates we could not read",
 				notedInState: true,
 			})) {
 				await deps.emit(message);

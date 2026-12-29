@@ -326,6 +326,10 @@ test("wiring: runInboxStream reports the missing dates when no listed row resolv
 			skipsFor(run.messages, "inbox_messages").map((skip) => skip.reason),
 			["inbox_rows_unresolved_deferred"],
 		);
+		assert.equal(
+			skipsFor(run.messages, "inbox_messages")[0]?.message,
+			"A later sync will check the USAA inbox again for dates we could not read",
+		);
 	});
 });
 

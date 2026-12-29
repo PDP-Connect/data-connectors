@@ -655,7 +655,7 @@
 		"export_window_incomplete": "The export did not cover all of the requested transaction history",
 		"hydrate_crashed": "Something went wrong while loading the page",
 		"inbox_rows_unresolved": "We found inbox messages but couldn't read them",
-		"inbox_rows_unresolved_deferred": "Some USAA inbox dates could not be read. A later sync checks the inbox again.",
+		"inbox_rows_unresolved_deferred": "A later sync will check the USAA inbox again for dates we could not read",
 		"pdf_download_click_failed": "We couldn't click the download option for a statement PDF",
 		"pdf_download_direct_link_failed": "We couldn't download a statement PDF from its direct link",
 		"pdf_download_empty": "A statement PDF download didn't produce any file",
