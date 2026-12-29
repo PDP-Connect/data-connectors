@@ -1547,7 +1547,7 @@ export interface EmitDeps {
 	 *  Optional so legacy callers/tests emit unconditionally. */
 	transactionsFingerprintCursor?: FingerprintCursor | undefined;
 	txState: TransactionsStateShape;
-	/** Account tiles not read, while a saved account was not listed. */
+	/** Account tiles that could not be read, including new accounts. */
 	unreadAccounts?: number | undefined;
 	wantsAccounts: boolean;
 	wantsBalances: boolean;
@@ -3453,17 +3453,17 @@ export async function forgetUnlistedAccounts(
 	deps: Pick<EmitDeps, "emit" | "maxSeenByAccount" | "unreadAccounts">,
 	accounts: readonly ChaseAccount[] & { readonly unreadable: number },
 ): Promise<void> {
+	// A tile could be new or belong to any saved account. Report it even
+	// on the first sync, and keep all saved places until the list is clear.
+	if (accounts.unreadable > 0) {
+		deps.unreadAccounts = accounts.unreadable;
+		return;
+	}
 	const { dropped } = prunePerAccountCursors(
 		deps.maxSeenByAccount,
 		new Set(accounts.map((a) => a.internal_id)),
 	);
 	if (dropped.length === 0) {
-		return;
-	}
-	// A tile Chase drew but we could not read may be any of them, so their
-	// places stay. The transactions report says so, with the other days missing.
-	if (accounts.unreadable > 0) {
-		deps.unreadAccounts = accounts.unreadable;
 		return;
 	}
 	// Surfaced, not swallowed: this may be a closed account (benign) or a
