@@ -1095,7 +1095,7 @@ async function balanceSync(
 		wantsBalances: true,
 		wantsTransactions,
 		...(previous ? { txState: previous } : {}),
-		maxSeenByAccount: { ...previous?.per_account },
+		maxSeenByAccount: { ...previous?.per_account } as Record<string, TransactionCursor>,
 	});
 	if (!wantsTransactions) deps.requested.delete("transactions");
 	deps.transactionsFingerprintCursor = openFingerprintCursor(previous, {
@@ -1201,7 +1201,7 @@ for (const amount of ["unreadable", "", undefined]) {
 			undefined,
 			complete.saved,
 		);
-		// DataConnect replaces the full payload when a record key repeats.
+		// The server replaces the full payload when a record key repeats.
 		const stored = new Map<string, [unknown, unknown]>();
 		for (const message of [...complete.messages, ...partial.messages]) {
 			if (message.type === "RECORD" && message.stream === "balances") {
@@ -1220,9 +1220,27 @@ for (const amount of ["unreadable", "", undefined]) {
 		);
 		assert.ok(notice?.type === "SKIP_RESULT");
 		assert.equal(notice.reason, "qfx_balance_unreadable");
-		assert.match(notice.message ?? "", /not saved.*earlier balance/i);
+		assert.match(notice.message ?? "", /in full.*earlier balance/i);
 	});
 }
+
+test("a readable ledger balance is saved when only the available amount is unreadable", async () => {
+	const sync = await balanceSync(balanceQfxWithBlocks(
+		{ DTASOF: TEST_BALANCE_DATE, BALAMT: "125.50" },
+		{ DTASOF: TEST_BALANCE_DATE, BALAMT: "" },
+	));
+	const saved = sync.messages.find(
+		(message) => message.type === "RECORD" && message.stream === "balances",
+	);
+	assert.ok(saved?.type === "RECORD");
+	assert.equal(saved.data.ledger_balance_cents, 12_550);
+	assert.equal(saved.data.available_balance_cents, null);
+	assert.equal(sync.covered, 0);
+	assert.ok(sync.messages.some(
+		(message) => message.type === "SKIP_RESULT" && message.stream === "balances"
+			&& message.reason === "qfx_balance_unreadable",
+	));
+});
 
 test("a balance-only sync reports a missing statement without changing the transaction place", async () => {
 	const per_account = { [QFX_ACCOUNT.internal_id]: PRIOR_QFX_CURSOR };

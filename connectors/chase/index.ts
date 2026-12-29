@@ -2357,7 +2357,7 @@ export async function emitBalancesDetailCoverage(
 			stream: "balances",
 			reason: "qfx_balance_unreadable",
 			message:
-				"An unreadable balance was not saved this time. Any earlier balance was kept.",
+				"We could not read a balance in full this time. Any earlier balance was kept.",
 			recovery_hint: { action: "retry_by_runtime", retryable: true },
 		});
 	}
@@ -2722,13 +2722,15 @@ export async function processParsedAccountQfx(
 			currency: balance.currency,
 		};
 		// Skip excluded balances before the runtime can hold the transaction position.
-		// The same balance key replaces its saved payload, so withhold unread balances.
+		// The same balance key replaces its saved payload, so a balance without its
+		// ledger amount is withheld. One that lacks only the available amount is new
+		// information: it is saved, and the notice says what could not be read.
 		if (
 			(balanceRange && isOutsideTimeRange(balanceRange, balance.as_of, "date-time")) ||
 			deps.isRecordSelected?.("balances", record) === false
 		) {
 			selectedBalanceUnreadable = undefined;
-		} else if (!balanceUnreadable) {
+		} else if (!balanceUnreadable || balance.ledger_cents !== null) {
 			balanceEmitted = false;
 			await deps.emitRecord("balances", record, {
 				beforeEmit: async () => {
