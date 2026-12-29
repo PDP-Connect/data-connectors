@@ -1819,17 +1819,7 @@ export async function collectMessageInventory(
 		listed += 1;
 	}
 	part.page(listed);
-	// The shared place counts both kinds of entry together. Give its
-	// notice the breakdown, including messages rejected during delivery.
 	let breakdown = "";
-	if (unreadServers > 0) {
-		const { ids, more } = part.owed();
-		const unreadMessages = ids.length + more - unreadServers;
-		if (unreadMessages > 0) {
-			breakdown = `${plural(unreadServers, "server", "servers")} and ${plural(unreadMessages, "message", "messages")}`;
-			names.many = `Discord entries (${breakdown})`;
-		}
-	}
 	if (unreadServers > 0) {
 		const message = `${plural(unreadServers, "server", "servers")} in your Discord list could not be read, so their messages were not searched.`;
 		await ctx.emit(
@@ -1914,6 +1904,17 @@ export async function collectMessageInventory(
 			}),
 		);
 	} else part.done({ ...result, end: "whole" });
+
+	// done() drops entries no longer owed. Only now can the shared total
+	// be split into unreadable servers and messages.
+	if (unreadServers > 0) {
+		const { ids, more } = part.owed();
+		const unreadMessages = ids.length + more - unreadServers;
+		if (unreadMessages > 0) {
+			breakdown = `${plural(unreadServers, "server", "servers")} and ${plural(unreadMessages, "message", "messages")}`;
+			names.many = `Discord entries (${breakdown})`;
+		}
+	}
 
 	connectorDiagnostic("discord_browser", "coverage", {
 		s: MESSAGES,
