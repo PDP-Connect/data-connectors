@@ -146,6 +146,62 @@ jobs:
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
         run: npm ci --include=dev --ignore-scripts
 
+      # An update that would ask people to sign in again, take away a kind
+      # of data, ask for more access or give stored records other names
+      # must carry a new main version number (scripts/check-connector-
+      # updates.mjs). The base is what is really published: the previous
+      # catalog, fetched and verified against its signature the same way
+      # the catalog job below verifies it, so a connector merged but never
+      # published is still compared with its last published manifest. This
+      # runs in prepare, before anything is published, with the permissions
+      # and token this job already has.
+      - name: Install ORAS for the published-catalog check
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with:
+          version: "1.3.3"
+
+      - name: Install Cosign for the published-catalog check
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v3.1.3"
+
+      - name: Refuse an update that needs a new main version number
+        if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+          AFTER_SHA: ${{ github.sha }}
+          GITHUB_ACTOR: ${{ github.actor }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source scripts/registry-command.sh
+          CATALOG_DIR="${RUNNER_TEMP}/connector-catalog-check"
+          mkdir -p "$CATALOG_DIR"
+          LOOKUP_USERNAME="${GITHUB_ACTOR:-github-actions}" \
+            LOOKUP_PASSWORD="$GH_TOKEN" \
+            node scripts/lookup-manifest.mjs \
+              --reference ghcr.io/pdp-connect/connector-catalog:latest > "$CATALOG_DIR/lookup.json"
+          OUTCOME="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).outcome)' "$CATALOG_DIR/lookup.json")"
+          case "$OUTCOME" in
+            present)
+              PREVIOUS_DIGEST="$(node -e 'const d = JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).digest; if (!/^sha256:[0-9a-f]{64}$/.test(d)) process.exit(1); console.log(d)' "$CATALOG_DIR/lookup.json")"
+              cosign verify "ghcr.io/pdp-connect/connector-catalog@${PREVIOUS_DIGEST}" \
+                --certificate-identity "https://github.com/${GITHUB_REPOSITORY}/.github/workflows/publish-polyfill-connectors.yml@refs/heads/main" \
+                --certificate-oidc-issuer https://token.actions.githubusercontent.com
+              oras pull "ghcr.io/pdp-connect/connector-catalog@${PREVIOUS_DIGEST}" --output "$CATALOG_DIR/previous"
+              PREVIOUS_CATALOG="$CATALOG_DIR/previous/catalog.json" \
+                node scripts/check-connector-updates.mjs
+              ;;
+            absent)
+              # Nothing has been published yet, so there is no published
+              # manifest to compare with; compare the two commits.
+              node scripts/check-connector-updates.mjs
+              ;;
+            *) echo "::error::previous catalog lookup is unknown; refusing to publish"; exit 1 ;;
+          esac
+
       - name: Select connector versions missing from GHCR
         id: main-selection
         if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
