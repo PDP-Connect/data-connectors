@@ -61,16 +61,20 @@ an accounted row.
 Browser pagination continues only through an enabled Next control. Numbered page
 links may sit beside it: several next controls must name the same page, and the
 walk may not end before the highest page any page linked to. Forward numbered
-links without an enabled Next withhold the snapshot. GitHub paginates stars lists
-longer than one page with `after=` cursors, which are not followed yet, so those
-lists are withheld; a single page of stars publishes.
+links without an enabled Next withhold the snapshot. Starred lists can also use
+cursor-based Next links. The browser follows a cursor only when the inspector
+binds it to the current list and finds no conflicting continuation. Unknown
+continuations and repeated cursors withhold the snapshot. A disabled Next button
+in the starred cursor pager alone does not prove the end. Even a single page
+needs end proof, such as an exact matching count or matching REST enumeration.
 The walk checks the linked-page floor for every successful decision, including
 retained exact totals and REST reconciliation. First-page fallback observations
 enter the owner before it selects a payload: every observed identity remains a
 lower bound on that inventory. A smaller alternate payload cannot publish unless
 later pages account for the missing identities. Payloads from partial routes are
-not unioned. The same invariant check rejects cursor-bearing successors, including
-a Next URL that also has a numeric page, before the walk issues another request.
+not unioned. A bound starred cursor may omit the page number or carry the current
+page number unchanged. A conflicting page number or unbound cursor remains unknown
+and is not followed.
 An unavailable list permits a readable alternate. Contradictions in a recognized
 list and unbound responses remain failures even when another payload is selected.
 Each route's Next proves another page exists; each explicit end binds the last

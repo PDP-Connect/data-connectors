@@ -75,7 +75,13 @@ import type {
 	OrderDetail,
 } from "./types.ts";
 
+/** The two lists a walk of the order years can send. */
+export type OrderKind = "orders" | "order_items";
+
 export interface YearState {
+	/** Lists a sync left out while it walked this year. A sync that asks for
+	 *  one of them walks the year again, also a frozen one. */
+	without?: OrderKind[];
 	frozen: boolean;
 	/** Empty for a year that is still to be read (again) to the end. */
 	last_scraped: string;
@@ -99,6 +105,13 @@ export interface YearState {
 	 *  with this said, never recorded as if everything had been seen; a
 	 *  full refresh looks again. */
 	short_given_up?: number;
+	/** Orders of this year on the waiting list at the last save. A version that
+	 *  does not keep the list drops it and keeps this: the year is then listed
+	 *  again (see `reopenYearsWithLostOrders`). */
+	listed_owed?: number;
+	/** Listed once more, while both lists are asked for, to find orders saved
+	 *  without their items (see `seekOrdersWithoutItems`). */
+	seek_items?: true;
 }
 
 export interface YearsCursor {
@@ -170,6 +183,14 @@ export interface OrdersStateShape {
 	 *  record it in `hydratedOrders`, so the next walk does not put the order
 	 *  back on the waiting list. An entry leaves when its detail is read. */
 	waitingOrders?: Record<string, ListPageOrder>;
+	/** Waiting orders whose detail page was opened and did not give their
+	 *  records: when first, when last, and in how many syncs. */
+	waitingFailed?: Record<string, WaitingFailure>;
+	/** Waiting orders whose page was a sign-in or check page, and when. They
+	 *  are asked after all others. */
+	waitingSignIn?: Record<string, string>;
+	/** Orders saved without their items were looked for once. */
+	itemsSought?: true;
 	/** How many times an order's detail page was read and showed fewer items
 	 *  than its list card proves, keyed by order id. Absent in a cursor from
 	 *  before this was counted: no short read is remembered. At
@@ -206,15 +227,30 @@ export interface OrdersStateShape {
  */
 export const ITEM_PRICE_EPOCH = 1;
 const ITEM_PRICE_EVIDENCE_PREFIX = `p${ITEM_PRICE_EPOCH}:`;
+/** Marks evidence of items read while `orders` was left out: the `orders`
+ *  record of that reading is still to be sent. A version that does not know
+ *  the mark reads it as a changed order, and reads the order again. */
+const ORDERS_OWED_PREFIX = "orders-owed:";
 
-export function encodeHydrationEvidence(listFingerprint: string): string {
-	return `${ITEM_PRICE_EVIDENCE_PREFIX}${listFingerprint}`;
+export function encodeHydrationEvidence(
+	listFingerprint: string,
+	ordersOwed = false,
+): string {
+	const evidence = `${ITEM_PRICE_EVIDENCE_PREFIX}${listFingerprint}`;
+	return ordersOwed ? `${ORDERS_OWED_PREFIX}${evidence}` : evidence;
 }
 
 export function decodeHydrationEvidence(raw: string): {
 	currentEpoch: boolean;
 	fingerprint: string;
+	ordersOwed?: true;
 } {
+	if (raw.startsWith(ORDERS_OWED_PREFIX)) {
+		return {
+			...decodeHydrationEvidence(raw.slice(ORDERS_OWED_PREFIX.length)),
+			ordersOwed: true,
+		};
+	}
 	return raw.startsWith(ITEM_PRICE_EVIDENCE_PREFIX)
 		? {
 				currentEpoch: true,
@@ -326,6 +362,232 @@ export function readPriorWaitingOrders(
 	return out;
 }
 
+/** The prior cursor's `waitingFailed`; a mark of another shape is dropped. */
+export function readPriorWaitingFailed(
+	state: Record<string, unknown>,
+): Map<string, WaitingFailure> {
+	const raw = ((state.orders ?? {}) as Record<string, unknown>).waitingFailed;
+	const out = new Map<string, WaitingFailure>();
+	if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+		return out;
+	}
+	for (const [id, value] of Object.entries(raw)) {
+		const mark = (value ?? {}) as Partial<WaitingFailure>;
+		if (
+			typeof mark.first === "string" &&
+			typeof mark.last === "string" &&
+			typeof mark.tries === "number" &&
+			mark.tries > 0
+		) {
+			out.set(id, {
+				first: mark.first,
+				last: mark.last,
+				tries: mark.tries,
+				...(mark.loaded === true ? { loaded: true as const } : {}),
+			});
+		}
+	}
+	return out;
+}
+
+/** The prior cursor's `waitingSignIn`. */
+export function readPriorWaitingSignIn(
+	state: Record<string, unknown>,
+): Map<string, string> {
+	const raw = ((state.orders ?? {}) as Record<string, unknown>).waitingSignIn;
+	return new Map(
+		Object.entries(raw && typeof raw === "object" ? raw : {}).filter(
+			(entry): entry is [string, string] => typeof entry[1] === "string",
+		),
+	);
+}
+
+/** The list card as it is saved: every field a record or the detail page check
+ *  uses, without the ones that say nothing. */
+function waitingCard({
+	shipments,
+	store,
+	subscriptionCharge,
+	...card
+}: ListPageOrder): ListPageOrder {
+	return {
+		...card,
+		...(shipments?.length ? { shipments } : {}),
+		...(store ? { store } : {}),
+		...(subscriptionCharge ? { subscriptionCharge } : {}),
+	};
+}
+
+/** A page counts as one Amazon does not load after this many syncs that failed
+ *  on it, over at least this long. It is still tried, after all others. */
+const STUCK_PAGE_TRIES = 3;
+const STUCK_PAGE_MS = 30 * 24 * 60 * 60 * 1000;
+
+function isStuck(mark: WaitingFailure | undefined): boolean {
+	return (
+		mark !== undefined &&
+		mark.tries >= STUCK_PAGE_TRIES &&
+		Date.parse(mark.last) - Date.parse(mark.first) >= STUCK_PAGE_MS
+	);
+}
+
+function noteWaitingSignIn(deps: EmitDeps, orderId: string): void {
+	deps.waitingSignIn ??= new Map();
+	deps.waitingSignIn.set(orderId, deps.emittedAt);
+}
+
+function noteWaitingFailure(
+	deps: EmitDeps,
+	orderId: string,
+	loaded: boolean,
+): void {
+	deps.waitingFailed ??= new Map();
+	const mark = deps.waitingFailed.get(orderId);
+	deps.waitingFailed.set(orderId, {
+		first: mark?.first ?? deps.emittedAt,
+		last: deps.emittedAt,
+		tries: (mark?.tries ?? 0) + 1,
+		...(loaded ? { loaded } : {}),
+	});
+}
+
+/** A card of another store's order: its page is not one of this store's. */
+function ofThisStore(deps: EmitDeps, order: ListPageOrder): boolean {
+	return !(order.store && deps.store && order.store !== deps.store.name);
+}
+
+/**
+ * The order in which waiting orders are read: never failed first, newest
+ * order first, then the one whose failure is oldest, and last the pages that
+ * Amazon does not load. Behind all of these: orders whose page was a sign-in or
+ * check page, the one asked longest ago first. It never follows the order of
+ * the saved object, which a host may change.
+ */
+export function waitingOrderQueue(
+	waiting: ReadonlyMap<string, ListPageOrder>,
+	failed: ReadonlyMap<string, WaitingFailure> = new Map(),
+	signIn: ReadonlyMap<string, string> = new Map(),
+): ListPageOrder[] {
+	const key = (order: ListPageOrder) => {
+		const mark = failed.get(order.orderId);
+		return {
+			signIn: signIn.get(order.orderId) ?? "",
+			group: mark ? (isStuck(mark) ? 2 : 1) : 0,
+			failedAt: mark?.last ?? "",
+			date: parseOrderDate(order.orderDateRaw) ?? "",
+		};
+	};
+	return [...waiting.values()].sort((a, b) => {
+		const [x, y] = [key(a), key(b)];
+		return (
+			x.signIn.localeCompare(y.signIn) ||
+			x.group - y.group ||
+			x.failedAt.localeCompare(y.failedAt) ||
+			y.date.localeCompare(x.date) ||
+			b.orderId.localeCompare(a.orderId)
+		);
+	});
+}
+
+function waitingPerYear(
+	waiting: ReadonlyMap<string, ListPageOrder>,
+): Map<string, number> {
+	const counts = new Map<string, number>();
+	for (const order of waiting.values()) {
+		const year = parseOrderDate(order.orderDateRaw)?.slice(0, 4);
+		if (year) counts.set(year, (counts.get(year) ?? 0) + 1);
+	}
+	return counts;
+}
+
+/** `entries` (year marks or saved places) with `listed_owed` as `waiting` is now. */
+function withListedOwed<T extends { listed_owed?: number } | undefined>(
+	entries: Record<string, T>,
+	waiting: ReadonlyMap<string, ListPageOrder>,
+): Record<string, T> {
+	const counts = waitingPerYear(waiting);
+	return Object.fromEntries(
+		Object.entries(entries).map(([year, entry]) => {
+			if (!entry) return [year, entry];
+			const { listed_owed: _before, ...rest } = entry;
+			const count = counts.get(year);
+			return [year, (count ? { ...rest, listed_owed: count } : rest) as T];
+		}),
+	);
+}
+
+/**
+ * A year that had orders on the waiting list, and now has none on it, was
+ * saved since by a version that does not keep the list: the year is listed
+ * again, so those orders are not lost.
+ */
+export function reopenYearsWithLostOrders(
+	position: { years: YearsCursor; resume?: OrdersStateShape["resume"] },
+	waiting: ReadonlyMap<string, ListPageOrder>,
+): { years: YearsCursor; resume?: OrdersStateShape["resume"] } {
+	const counts = waitingPerYear(waiting);
+	const years: YearsCursor = { ...position.years };
+	const resume = { ...position.resume };
+	for (const [year, saved] of Object.entries(years)) {
+		if (!saved?.listed_owed || counts.has(year)) continue;
+		const { listed_owed: _lost, ...rest } = saved;
+		years[year] = {
+			...rest,
+			without: kindsUnion(saved.without, ["order_items", "orders"]),
+		};
+	}
+	for (const [year, saved] of Object.entries(resume)) {
+		if (saved.listed_owed && !counts.has(year)) delete resume[year];
+	}
+	return { years, ...(position.resume ? { resume } : {}) };
+}
+
+/** The orders looked for that have neither their items nor a place in line. */
+function unfoundOrders(deps: EmitDeps): string[] {
+	return [...(deps.soughtOrders ?? [])].filter(
+		(id) => !(deps.hydratedOrders?.has(id) || deps.waitingOrders?.has(id)),
+	);
+}
+
+/**
+ * An earlier version kept no place in line for some orders it saved without
+ * their items: those read while `order_items` was left out, and others past the
+ * pages of their sync. The first time both lists are asked for, and such an
+ * order exists, the closed years are marked to be listed again. The saved place
+ * does not say which year an order is of, so `walkOrderYears` looks through
+ * them, newest first, until every one is found. An order Amazon no longer lists
+ * is looked for that once.
+ */
+export function seekOrdersWithoutItems(
+	saved: OrdersStateShape,
+	years: YearsCursor,
+	deps: EmitDeps,
+): { years: YearsCursor; itemsSought: boolean } {
+	const itemsSought = saved.itemsSought === true;
+	if (!deps.wantsItems || deps.skipDetail || deps.itemResourcesRestricted) {
+		return { years, itemsSought };
+	}
+	deps.soughtOrders = new Set([
+		...Object.keys(saved.fingerprints ?? {}),
+		...Object.keys(saved.enrichedOrders ?? {}),
+	]);
+	// The years are marked only for a sync that reads the line.
+	if (!deps.wantsOrders) return { years, itemsSought };
+	if (itemsSought || unfoundOrders(deps).length === 0) {
+		return { years, itemsSought: true };
+	}
+	const marked = Object.entries(years).map(([year, entry]) => [
+		year,
+		entry &&
+		entry.order_count > 0 &&
+		isYearClosed(Number(year), deps.emittedAt) &&
+		!entry.without?.includes("order_items")
+			? { ...entry, seek_items: true as const }
+			: entry,
+	]);
+	return { years: Object.fromEntries(marked), itemsSought: true };
+}
+
 /** The prior cursor's `shortDetailReads`; a count that is not a positive
  *  whole number is dropped. */
 export function readPriorShortDetailReads(
@@ -414,6 +676,22 @@ export interface YearResume {
 	start_index: number;
 	/** Rows on those pages whose order date did not parse. */
 	undated_rows: number;
+	/** Rows of those pages that showed an order an earlier page had shown. */
+	repeated_rows?: number;
+	/** One of those pages showed nothing else. */
+	page_repeated?: true;
+	/** Lists those pages were walked without (see `YearState.without`). */
+	without?: OrderKind[];
+	/** See `YearState.listed_owed`. */
+	listed_owed?: number;
+}
+
+export interface WaitingFailure {
+	first: string;
+	last: string;
+	tries: number;
+	/** The last time, the page loaded and its records were not all saved. */
+	loaded?: true;
 }
 
 /** A place as it was saved. Up to version 0.2.45 one has no order numbers. */
@@ -564,6 +842,10 @@ const AMAZON_CHANGED_ORDER_DETAIL_PAGES_PER_RUN = 5;
  * pages, not seconds, so a replay reads the same orders.
  */
 export const AMAZON_RECOVERY_DETAIL_PAGES_PER_RUN = 20;
+/** Order pages a sync may open for waiting orders on top of its one page (see
+ *  `drainWaitingOrders`): as many as for changed orders, so no sync opens more
+ *  order pages than one could before. */
+export const AMAZON_WAITING_ORDER_PAGES_PER_RUN = 5;
 export function detailPagesPerRun(recoveryOnly: boolean): number {
 	return recoveryOnly
 		? AMAZON_RECOVERY_DETAIL_PAGES_PER_RUN
@@ -887,6 +1169,24 @@ export async function discoverYears(
 	};
 }
 
+/**
+ * A sign-in or check page where an order page was asked for. Asked only when
+ * no order page came up, so a product name cannot look like a check.
+ */
+async function showsSignInOrCheckPage(page: Page): Promise<boolean> {
+	try {
+		if (SIGNIN_URL_RE.test(page.url())) return true;
+		for (const selector of ['form[name="signIn"]', AMAZON_CHALLENGE_SELECTOR]) {
+			if (await page.locator(selector).first().isVisible()) return true;
+		}
+		return new RegExp(AMAZON_CHALLENGE_TEXT_PATTERN, "i").test(
+			await readPageContentWithin(page),
+		);
+	} catch {
+		return false;
+	}
+}
+
 // ─── Per-order detail fetch ──────────────────────────────────────────────
 // Scrapes /gp/your-account/order-details?orderID=<ID> using Amazon's own
 // `data-component` attributes (English-in-code on every locale) rather
@@ -918,6 +1218,7 @@ async function fetchOrderDetail(
 	store: AmazonStore = DEFAULT_AMAZON_STORE,
 ): Promise<DetailFetchResult> {
 	const url = orderDetailUrl(store, orderId);
+	let signInOrCheck = false;
 
 	// Retry transient navigation failures (network, timeout, 5xx) with
 	// exponential backoff. AbortError bypasses retries — we use it for the
@@ -932,21 +1233,27 @@ async function fetchOrderDetail(
 				});
 				// Wait for the known detail page signatures. waitForSelector replaces
 				// `await sleep(800)` — real sync primitive instead of a pacing guess.
-				await page.waitForSelector(
-					[
-						"#orderDetails",
-						'[data-component="cancelled"]',
-						"#f3_food_ItemList",
-						"#f3_food_WfmInStoreOrderSummary",
-						".ufpo-item-list-table",
-						"#ufpo-order-status-container",
-						".js-order-card",
-					].join(", "),
-					{
-						timeout: DETAIL_WAIT_MS,
-						state: "attached",
-					},
-				);
+				try {
+					await page.waitForSelector(
+						[
+							"#orderDetails",
+							'[data-component="cancelled"]',
+							"#f3_food_ItemList",
+							"#f3_food_WfmInStoreOrderSummary",
+							".ufpo-item-list-table",
+							"#ufpo-order-status-container",
+							".js-order-card",
+						].join(", "),
+						{
+							timeout: DETAIL_WAIT_MS,
+							state: "attached",
+						},
+					);
+				} catch (error) {
+					signInOrCheck = await showsSignInOrCheckPage(page);
+					if (signInOrCheck) throw new AbortError("amazon_detail_check_page");
+					throw error;
+				}
 			},
 			{
 				retries: RETRY_COUNT,
@@ -958,9 +1265,12 @@ async function fetchOrderDetail(
 			},
 		);
 	} catch {
+		const failureKind: DetailFailureKind = signInOrCheck
+			? "session_repair_required"
+			: "navigation_retry_exhausted";
 		return {
-			failureKind: "navigation_retry_exhausted",
-			reason: reasonForDetailFailure("navigation_retry_exhausted"),
+			failureKind,
+			reason: reasonForDetailFailure(failureKind),
 			status: "failed",
 		};
 	}
@@ -1027,6 +1337,8 @@ export interface RunFlags {
 	maxDetailAttempts?: number;
 	/** Orders read before that brought a detail page of their own this run. */
 	changedOrderDetailPages?: number;
+	/** Orders whose detail page this run opened; none is opened twice. */
+	openedOrders?: Set<string>;
 	detailCaptured: boolean;
 	failedDetailCaptured: boolean;
 	/** One-shot budget: at most one mid-run automated session-repair attempt
@@ -1508,6 +1820,14 @@ async function emitRecoveredOrder(
 	return complete;
 }
 
+/** Its items were sent from its page, and nothing of it waits or is owed. */
+function isReadInFull(deps: EmitDeps | undefined, orderId: string): boolean {
+	const held = deps?.hydratedOrders?.get(orderId);
+	if (!held || deps?.waitingOrders?.has(orderId)) return false;
+	const { currentEpoch, ordersOwed } = decodeHydrationEvidence(held);
+	return currentEpoch && !ordersOwed;
+}
+
 async function recoverPendingOrderItemDetailGapPage(
 	page: Page,
 	deps: AmazonDetailRecoveryDeps,
@@ -1526,6 +1846,20 @@ async function recoverPendingOrderItemDetailGapPage(
 			if (gap.stream === "order_items" && gap.status === "pending") {
 				skipped += 1;
 			}
+			continue;
+		}
+		// Read since the gap was made, by a later list walk or from the waiting
+		// list. Reading it again without its card would blank what the card
+		// alone says, as a refunded shipment does.
+		if (isReadInFull(deps.orderDeps, locator.orderId)) {
+			await deps.emit({
+				type: "DETAIL_GAP_RECOVERED",
+				reference_only: true,
+				gap_id: locator.gapId,
+				stream: "order_items",
+				record_key: locator.recordKey,
+			});
+			recovered += 1;
 			continue;
 		}
 		const attemptsBefore = flags.detailAttempts;
@@ -1696,6 +2030,7 @@ export async function emitOrdersCoverage(
 	deps: EmitDeps,
 	coverage: OrdersCoverage,
 ): Promise<void> {
+	considerOwedOrders(deps, coverage);
 	await emitDetailCoverage(deps, {
 		stream: "orders",
 		stateStream: "orders",
@@ -1824,6 +2159,13 @@ export interface EmitDeps {
 	 *  `OrdersStateShape.waitingOrders`); mutated in place like
 	 *  `hydratedOrders`. */
 	waitingOrders?: Map<string, ListPageOrder> | undefined;
+	/** Failed pages of waiting orders (see `OrdersStateShape.waitingFailed`);
+	 *  mutated in place like `waitingOrders`. */
+	waitingFailed?: Map<string, WaitingFailure> | undefined;
+	/** See `OrdersStateShape.waitingSignIn`; kept like `waitingFailed`. */
+	waitingSignIn?: Map<string, string> | undefined;
+	/** The orders saved before this sync, while items are looked for. */
+	soughtOrders?: Set<string> | undefined;
 	/** Short detail reads per order (see `OrdersStateShape.shortDetailReads`);
 	 *  mutated in place like `waitingOrders`. */
 	shortDetailReads?: Map<string, number> | undefined;
@@ -2019,7 +2361,7 @@ export async function emitOrderAndItems(
 			if (cutShort && shortReads < SHORT_DETAIL_READ_LIMIT) {
 				deps.shortDetailReads ??= new Map();
 				deps.shortDetailReads.set(listOrder.orderId, shortReads);
-				deps.waitingOrders?.set(listOrder.orderId, listOrder);
+				deps.waitingOrders?.set(listOrder.orderId, waitingCard(listOrder));
 				itemsAccepted = false;
 				allEmitted = false;
 				connectorDiagnostic("amazon", "detail_page_cut_short", {
@@ -2028,14 +2370,33 @@ export async function emitOrderAndItems(
 			} else if (allEmitted && deps.wantsItems) {
 				deps.shortDetailReads?.delete(listOrder.orderId);
 				deps.waitingOrders?.delete(listOrder.orderId);
+				// Items read while `orders` is left out: that record is owed,
+				// unless an earlier sync sent it for this same list card.
+				const ordersOwed =
+					!deps.wantsOrders &&
+					deps.enrichedOrders?.get(listOrder.orderId) !== listFingerprint;
 				deps.hydratedOrders?.set(
 					listOrder.orderId,
-					encodeHydrationEvidence(listFingerprint),
+					encodeHydrationEvidence(listFingerprint, ordersOwed),
 				);
 				deps.enrichedOrders?.delete(listOrder.orderId);
 			} else if (orderEmitted) {
 				if (cutShort) deps.shortDetailReads?.delete(listOrder.orderId);
 				deps.enrichedOrders?.set(listOrder.orderId, listFingerprint);
+				// The record is sent now, so the items' evidence owes it no more.
+				const held = deps.hydratedOrders?.get(listOrder.orderId);
+				const evidence = held ? decodeHydrationEvidence(held) : null;
+				if (evidence?.ordersOwed) {
+					// Its items were sent before, so nothing of this order waits now,
+					// unless its card changed since.
+					if (evidence.fingerprint === listFingerprint) {
+						deps.waitingOrders?.delete(listOrder.orderId);
+					}
+					deps.hydratedOrders?.set(
+						listOrder.orderId,
+						encodeHydrationEvidence(evidence.fingerprint),
+					);
+				}
 			}
 		}
 		return { accepted: allEmitted, refused };
@@ -2801,6 +3162,251 @@ async function resolveDetailForListOrder(
 	return resolution;
 }
 
+/** The answer for a page this sync leaves for the queue. */
+const QUEUED_DETAIL: ListOrderDetailResolution = {
+	detail: null,
+	detailFailureKind: "deferred_budget",
+	detailGapReason: "retry_exhausted",
+};
+
+/** A sync that asks for `orders` saves the waiting list, and reads from it. */
+function drainsWaitingOrders(deps: EmitDeps): boolean {
+	return (
+		deps.wantsOrders && !deps.skipDetail && deps.waitingOrders !== undefined
+	);
+}
+
+/**
+ * Read waiting orders with the order pages this sync has left: up to
+ * AMAZON_WAITING_ORDER_PAGES_PER_RUN more than the one page of every sync. It
+ * stops at once at a sign-in or check page. True when a page was opened.
+ */
+export async function drainWaitingOrders(
+	page: Page,
+	deps: EmitDeps,
+	flags: RunFlags,
+	pace: (ms: number) => Promise<void> = politeDelay,
+): Promise<boolean> {
+	const waiting = deps.waitingOrders;
+	if (!(waiting && drainsWaitingOrders(deps))) return false;
+	// With items left out, or only some of them chosen, only the orders whose
+	// own record is owed are read.
+	const wantsItems = deps.wantsItems && !deps.itemResourcesRestricted;
+	const queue = waitingOrderQueue(
+		waiting,
+		deps.waitingFailed,
+		deps.waitingSignIn,
+	).filter(
+		(order) =>
+			!flags.openedOrders?.has(order.orderId) &&
+			ofThisStore(deps, order) &&
+			(wantsItems || isRecordOwed(deps, order.orderId)),
+	);
+	flags.maxDetailAttempts =
+		AMAZON_DETAIL_PAGES_PER_RUN + AMAZON_WAITING_ORDER_PAGES_PER_RUN;
+	const coverage = wantsItems ? deps.orderItemsCoverage : undefined;
+	let opened = false;
+	for (const listOrder of queue) {
+		const orderDate = parseOrderDate(listOrder.orderDateRaw);
+		if (!orderDate) continue;
+		const attemptsBefore = flags.detailAttempts;
+		const { detail, detailGapReason, detailFailureKind } =
+			await resolveDetailForListOrder(page, deps, flags, listOrder);
+		// No page was opened: the sync's pages or time are spent, the session
+		// is gone, or too many pages failed.
+		if (flags.detailAttempts === attemptsBefore) break;
+		opened = true;
+		await pace(detailPaceMs());
+		if (detail) {
+			const own = newOrdersCoverage();
+			await emitOrderAndItems(
+				{
+					...deps,
+					wantsItems,
+					orderItemsCoverage: coverage,
+					ordersCoverage: own,
+				},
+				listOrder,
+				detail,
+				orderDate,
+			);
+			addOrdersCoverage(deps.ordersCoverage, own);
+		} else if (coverage && !coverage.gap.includes(listOrder.orderId)) {
+			await deps.emit(
+				buildOrderDetailGap(
+					listOrder.orderId,
+					detailGapReason,
+					detailFailureKind ?? undefined,
+					orderDate,
+				),
+			);
+			recordDetailOutcome(coverage, listOrder.orderId, "gap");
+		}
+		// A sign-in or check page is no failure of this order. It is asked after
+		// all others from now on, so it cannot hold them back.
+		if (flags.sessionRepairRequired) {
+			noteWaitingSignIn(deps, listOrder.orderId);
+			break;
+		}
+		if (detail) deps.waitingSignIn?.delete(listOrder.orderId);
+		// A page cut short did load: it is read again first, a limited number
+		// of times (SHORT_DETAIL_READ_LIMIT).
+		if (
+			waiting.has(listOrder.orderId) &&
+			!(detail && deps.shortDetailReads?.has(listOrder.orderId))
+		) {
+			noteWaitingFailure(deps, listOrder.orderId, detail !== null);
+		}
+	}
+	return opened;
+}
+
+/** Its items were sent while `orders` was left out; its own record was not. */
+function isRecordOwed(deps: EmitDeps, orderId: string): boolean {
+	const held = deps.hydratedOrders?.get(orderId);
+	return (
+		held !== undefined && decodeHydrationEvidence(held).ordersOwed === true
+	);
+}
+
+/**
+ * Count the waiting orders whose own record is owed as considered, not covered.
+ * Their year can be finished and left alone, so no list shows them again; the
+ * count must not say that every order is there while one still waits.
+ */
+function considerOwedOrders(deps: EmitDeps, coverage: OrdersCoverage): void {
+	const considered = new Set(coverage.considered);
+	for (const [orderId, order] of deps.waitingOrders ?? []) {
+		if (considered.has(orderId) || !isRecordOwed(deps, orderId)) continue;
+		const orderDate = parseOrderDate(order.orderDateRaw);
+		if (!(orderDate && ofThisStore(deps, order))) continue;
+		const record = buildOrderRecord(order, null, orderDate, deps.emittedAt);
+		if (isLegitimatelyExcluded(deps, "orders", record)) continue;
+		coverage.considered.push(orderId);
+	}
+}
+
+/** Add to the sync's `orders` count what the queue sent, each order once. */
+function addOrdersCoverage(
+	into: OrdersCoverage | undefined,
+	from: OrdersCoverage,
+): void {
+	if (!into) return;
+	for (const id of from.considered) {
+		if (!into.considered.includes(id)) into.considered.push(id);
+	}
+	for (const id of from.covered) {
+		if (!into.covered.includes(id)) into.covered.push(id);
+	}
+}
+
+/**
+ * Say how many orders still lack items, with counts that do not say all is
+ * there: orders on the waiting list, and orders of years not yet listed with
+ * items. While a year is not read to its end only the list itself is certain,
+ * and the count is "or more". False when none is missing, and then the walk's
+ * own count stands.
+ */
+async function sayItemsStillMissing(
+	deps: EmitDeps,
+	years: YearsCursor,
+	{
+		listsOpen,
+		stoppedByAmazon,
+	}: { listsOpen: boolean; stoppedByAmazon: boolean },
+): Promise<boolean> {
+	const waiting = deps.waitingOrders;
+	// With only some items chosen, the list also holds orders nobody asked for.
+	if (
+		!(waiting && deps.wantsItems) ||
+		deps.skipDetail ||
+		deps.itemResourcesRestricted
+	) {
+		return false;
+	}
+	const here = [...waiting.values()]
+		.filter((order) => ofThisStore(deps, order))
+		.map((order) => order.orderId);
+	const marks = here.map((id) => deps.waitingFailed?.get(id)).filter(isStuck);
+	const unsaved = marks.filter((mark) => mark?.loaded).length;
+	const stuck = marks.length - unsaved;
+	const listed = waitingPerYear(waiting);
+	const unlisted = Object.entries(years)
+		.filter(([, saved]) => saved?.without?.includes("order_items"))
+		.reduce(
+			(sum, [year, saved]) =>
+				sum + Math.max(0, (saved?.order_count ?? 0) - (listed.get(year) ?? 0)),
+			0,
+		);
+	const inLine = here.length - marks.length;
+	const later = inLine + (listsOpen ? 0 : unlisted);
+	const unfound = unfoundOrders(deps);
+	const more = listsOpen && (unlisted > 0 || unfound.length > 0);
+	// Every list is read and these are still without items: no later sync looks
+	// for them, and the count never says all is there.
+	const gone = listsOpen || unlisted > 0 ? [] : unfound;
+	if (later + marks.length + gone.length === 0 && !more) return false;
+	// Promise only what a later sync does.
+	const promise = !deps.wantsOrders
+		? "; they are read while orders are also on"
+		: stoppedByAmazon
+			? ""
+			: !listsOpen &&
+					unlisted === 0 &&
+					inLine > 0 &&
+					here.every((id) => deps.waitingSignIn?.has(id))
+				? "; Amazon asked to sign in for their page, and later syncs ask again"
+				: "; later syncs read them";
+	const lack = (count: number): string =>
+		listsOpen
+			? `${count} ${count === 1 ? "order" : "orders"} or more still ${count === 1 ? "lacks" : "lack"} items`
+			: `up to ${count} ${count === 1 ? "order still lacks" : "orders still lack"} items`;
+	const has = (count: number): string =>
+		count === 1 ? "order has" : "orders have";
+	const tried = deps.wantsOrders
+		? "later syncs keep trying"
+		: "they are tried while orders are also on";
+	const message = [
+		later > 0
+			? `Amazon: ${lack(later)}${promise}.`
+			: more
+				? `Amazon: more orders may still lack items${promise}.`
+				: "",
+		stuck > 0
+			? `Amazon: ${stuck} ${has(stuck)} a page that Amazon does not load; ${tried}.`
+			: "",
+		unsaved > 0
+			? `Amazon: ${unsaved} ${has(unsaved)} items that could not be saved; ${tried}.`
+			: "",
+		gone.length > 0
+			? `Amazon: ${gone.length} ${gone.length === 1 ? "order saved earlier has" : "orders saved earlier have"} no items.`
+			: "",
+	]
+		.filter(Boolean)
+		.join(" ");
+	const coverage = deps.orderItemsCoverage ?? newOrderItemsCoverage();
+	const covered = coverage.hydrated.filter((id) => !waiting.has(id)).length;
+	const considered =
+		new Set([...coverage.required, ...here, ...gone]).size + unlisted;
+	for (const notice of notedMissing({
+		ctx: deps,
+		considered,
+		covered,
+		message,
+		notedInState: true,
+		reason: "amazon_order_items_deferred",
+		stream: "order_items",
+	})) {
+		// `order_items` has no position of its own: `orders` holds the list.
+		await deps.emit(
+			notice.type === "DETAIL_COVERAGE"
+				? { ...notice, state_stream: "orders" }
+				: notice,
+		);
+	}
+	return true;
+}
+
 export async function processListOrder(
 	page: Page,
 	deps: EmitDeps,
@@ -2858,15 +3464,21 @@ export async function processListOrder(
 	// Whole Foods or grocery order's prices; the order is read once more.
 	const needsPriceReplay =
 		prior !== null && !prior.currentEpoch && isGroceryOrderCard(listOrder);
+	// Its items were read while `orders` was left out, and now `orders` is
+	// asked for: the order is read again for that record.
+	const ordersOwed = prior?.ordersOwed === true && !parentExcluded;
 	const alreadyHydrated =
 		!deps.skipDetail &&
 		!deps.itemResourcesRestricted &&
 		!needsPriceReplay &&
-		(prior?.fingerprint === currentListFingerprint ||
+		((prior?.fingerprint === currentListFingerprint && !ordersOwed) ||
 			// Without items the `orders` record alone is the whole order.
 			(!deps.wantsItems && priorEnriched === currentListFingerprint));
 	if (alreadyHydrated) {
-		deps.waitingOrders?.delete(listOrder.orderId);
+		// Saved for its record alone, it can still wait for its items.
+		if (prior?.fingerprint === currentListFingerprint) {
+			deps.waitingOrders?.delete(listOrder.orderId);
+		}
 		// Already-hydrated AND unchanged: nothing new to prove or emit on
 		// either stream. Emitting a list-page-only `orders` record here would
 		// silently downgrade the durable enriched record (recipient, payment,
@@ -2888,8 +3500,18 @@ export async function processListOrder(
 		return true;
 	}
 	const readBefore = prior !== null || priorEnriched !== undefined;
+	// A waiting order whose page has failed, or was a sign-in, keeps its turn in
+	// the queue (waitingOrderQueue): it takes none of the list's pages. With
+	// items left out that queue reads only the orders whose record is owed.
+	const leftInQueue =
+		drainsWaitingOrders(deps) &&
+		((deps.wantsItems && !deps.itemResourcesRestricted) || ordersOwed) &&
+		deps.waitingOrders?.has(listOrder.orderId) === true &&
+		(deps.waitingFailed?.has(listOrder.orderId) === true ||
+			deps.waitingSignIn?.has(listOrder.orderId) === true);
 	if (
 		readBefore &&
+		!leftInQueue &&
 		flags.maxDetailAttempts !== undefined &&
 		(flags.changedOrderDetailPages ?? 0) <
 			AMAZON_CHANGED_ORDER_DETAIL_PAGES_PER_RUN
@@ -2897,10 +3519,23 @@ export async function processListOrder(
 		flags.changedOrderDetailPages = (flags.changedOrderDetailPages ?? 0) + 1;
 		flags.maxDetailAttempts += 1;
 	}
-	const { detail, detailGapReason, detailFailureKind } =
-		await resolveDetailForListOrder(page, deps, flags, listOrder);
-	if (!detail && deps.wantsItems && !deps.skipDetail) {
-		deps.waitingOrders?.set(listOrder.orderId, listOrder);
+	const attemptsBefore = flags.detailAttempts;
+	const { detail, detailGapReason, detailFailureKind } = leftInQueue
+		? QUEUED_DETAIL
+		: await resolveDetailForListOrder(page, deps, flags, listOrder);
+	if (!detail && (deps.wantsItems || ordersOwed) && !deps.skipDetail) {
+		deps.waitingOrders?.set(listOrder.orderId, waitingCard(listOrder));
+	}
+	if (flags.detailAttempts > attemptsBefore) {
+		flags.openedOrders ??= new Set();
+		flags.openedOrders.add(listOrder.orderId);
+		if (deps.waitingOrders?.has(listOrder.orderId)) {
+			if (flags.sessionRepairRequired) {
+				noteWaitingSignIn(deps, listOrder.orderId);
+			} else if (!detail) {
+				noteWaitingFailure(deps, listOrder.orderId, false);
+			}
+		}
 	}
 	if (deps.capture && !(flags.detailCaptured || deps.skipDetail) && detail) {
 		await deps.capture.captureDom(page, `order-detail-${listOrder.orderId}`);
@@ -2909,6 +3544,7 @@ export async function processListOrder(
 	const resolution = { detail, detailGapReason, detailFailureKind };
 	if (readBefore && !detail) {
 		return postponeOrderReadBefore(deps, listOrder, orderDate, resolution, {
+			ordersOwed,
 			parentExcluded,
 		});
 	}
@@ -2926,7 +3562,10 @@ async function postponeOrderReadBefore(
 	listOrder: ListPageOrder,
 	orderDate: string,
 	resolution: ListOrderDetailResolution,
-	{ parentExcluded }: { parentExcluded: boolean },
+	{
+		ordersOwed,
+		parentExcluded,
+	}: { ordersOwed: boolean; parentExcluded: boolean },
 ): Promise<true> {
 	if (deps.orderItemsCoverage) {
 		const outcome = classifyDetailOutcome(deps.skipDetail, null);
@@ -2942,10 +3581,11 @@ async function postponeOrderReadBefore(
 		}
 		recordDetailOutcome(deps.orderItemsCoverage, listOrder.orderId, outcome);
 	}
-	// Covered: the order is stored, and what waits is its change.
+	// Covered: the order is stored, and what waits is its change. An order
+	// whose record is still owed is not.
 	if (!parentExcluded && deps.ordersCoverage) {
 		deps.ordersCoverage.considered.push(listOrder.orderId);
-		deps.ordersCoverage.covered.push(listOrder.orderId);
+		if (!ordersOwed) deps.ordersCoverage.covered.push(listOrder.orderId);
 	}
 	await deps.progress(
 		"The update of one order already saved waits for a later sync",
@@ -3001,6 +3641,10 @@ interface YearRunResult {
 	 *  arriving, rather than because the year ran out of pages. */
 	truncated: boolean;
 	unparseableDateCount: number;
+	/** A page showed only orders that earlier pages had shown, so the pages
+	 *  behind it may never have been shown. Not set when the walk read as
+	 *  many different orders as Amazon states for the year. */
+	pageRepeated?: boolean;
 }
 
 interface YearCompletionArgs {
@@ -3026,8 +3670,12 @@ interface YearCompletionArgs {
 	emit?: EmitFn;
 	collectionMode?: BrowserCollectContext["collectionMode"] | undefined;
 	replacesLists?: boolean | undefined;
+	/** See `YearRunResult.pageRepeated`. */
+	pageRepeated?: boolean | undefined;
 	/** Where the counts of a short year go, for the walk's one report. */
 	shortYears?: ShortYears;
+	/** Lists the pages of this year were walked without. Absent: none. */
+	without?: OrderKind[];
 }
 
 /**
@@ -3110,6 +3758,7 @@ export async function applyYearCompletionState({
 	emit,
 	emittedAt,
 	newYearsState,
+	pageRepeated = false,
 	prior,
 	progress,
 	replacesLists,
@@ -3118,6 +3767,7 @@ export async function applyYearCompletionState({
 	shortYears,
 	truncated,
 	unparseableDateCount,
+	without = [],
 	year,
 	yearOrderCount,
 }: YearCompletionArgs): Promise<void> {
@@ -3214,16 +3864,29 @@ export async function applyYearCompletionState({
 	// Changed counts restart the retry budget. Recent years still get their
 	// ordinary re-reads, and pending short pages still hold any year open.
 	const closed = isYearClosed(year, emittedAt);
+	const sameCount = prior?.order_count === yearOrderCount;
+	// A year given up on that was walked again for a list it lacked, with the
+	// same rows still unreadable, is given up on at once.
 	const undatedSyncs =
 		closed && unparseableDateCount > 0
-			? prior !== undefined &&
-				prior.order_count === yearOrderCount &&
-				prior.undated_rows === unparseableDateCount
-				? Math.min(UNDATED_ROW_SYNC_LIMIT, (prior.undated_syncs ?? 0) + 1)
-				: 1
+			? sameCount && prior?.undated_given_up === unparseableDateCount
+				? UNDATED_ROW_SYNC_LIMIT
+				: sameCount && prior?.undated_rows === unparseableDateCount
+					? Math.min(UNDATED_ROW_SYNC_LIMIT, (prior.undated_syncs ?? 0) + 1)
+					: 1
 			: 0;
 	const undatedGivenUp = undatedSyncs >= UNDATED_ROW_SYNC_LIMIT;
-	if ((unparseableDateCount === 0 || undatedGivenUp) && pendingMissing === 0) {
+	// A year whose pages repeated is not finished: it counts as one with orders
+	// not shown, and is read again from the top, its kept pages with it.
+	const unshown = pageRepeated
+		? Math.max(1, pendingMissing, (stated ?? 0) - yearOrderCount)
+		: pendingMissing;
+	if (pageRepeated) {
+		for (const [key, page] of shortListPages ?? []) {
+			if (page.year === year) shortListPages?.delete(key);
+		}
+	}
+	if ((unparseableDateCount === 0 || undatedGivenUp) && unshown === 0) {
 		const stableCount =
 			prior !== undefined && prior.order_count === yearOrderCount;
 		if (undatedGivenUp) {
@@ -3241,6 +3904,7 @@ export async function applyYearCompletionState({
 			last_scraped: emittedAt,
 			...(undatedGivenUp ? { undated_given_up: unparseableDateCount } : {}),
 			...(givenUpTotal > 0 ? { short_given_up: givenUpTotal } : {}),
+			...(without.length > 0 ? { without } : {}),
 		};
 		if (closed && givenUpTotal > 0) {
 			// The year state now carries the missing count; the kept
@@ -3255,7 +3919,11 @@ export async function applyYearCompletionState({
 	} else {
 		connectorDiagnostic("amazon", "year_cursor_not_advanced", {
 			year,
-			reason: pendingMissing > 0 ? "short_list_page" : "unparseable_order_rows",
+			reason: pageRepeated
+				? "repeated_list_page"
+				: pendingMissing > 0
+					? "short_list_page"
+					: "unparseable_order_rows",
 			short_missing: pendingMissing,
 			unparseable_rows: unparseableDateCount,
 		});
@@ -3272,8 +3940,9 @@ export async function applyYearCompletionState({
 				? { undated_rows: unparseableDateCount }
 				: {}),
 			...(undatedSyncs > 0 ? { undated_syncs: undatedSyncs } : {}),
-			...(pendingMissing > 0 ? { short_pages: pendingMissing } : {}),
+			...(unshown > 0 ? { short_pages: unshown } : {}),
 			...(givenUpTotal > 0 ? { short_given_up: givenUpTotal } : {}),
+			...(without.length > 0 ? { without } : {}),
 		};
 		if (unparseableDateCount > 0) {
 			await sayMissing(
@@ -3282,7 +3951,13 @@ export async function applyYearCompletionState({
 				"amazon_order_unread_deferred",
 			);
 		}
-		if (pendingMissing > 0) {
+		if (pageRepeated) {
+			await sayMissing(
+				`Amazon showed the same orders on more than one page of ${year}, so a later sync reads that year again.`,
+				unshown + givenUpTotal,
+				"amazon_short_page_deferred",
+			);
+		} else if (pendingMissing > 0) {
 			await sayMissing(
 				`Amazon showed fewer of your ${year} orders than it says there are, so a later sync reads ${
 					(short?.pendingPages ?? 1) > 1 ? "those pages" : "that page"
@@ -3300,7 +3975,7 @@ export async function applyYearCompletionState({
  * site in `collect()` so the carry-forward fields are assembled identically
  * regardless of which site triggers the emit.
  */
-function buildAmazonOrdersStateCursor(
+export function buildAmazonOrdersStateCursor(
 	walked: YearWalkProgress,
 	ordersFingerprintCursor: FingerprintCursor | undefined,
 	hydratedOrders: ReadonlyMap<string, string>,
@@ -3308,14 +3983,22 @@ function buildAmazonOrdersStateCursor(
 	waitingOrders: ReadonlyMap<string, ListPageOrder>,
 	shortDetailReads?: ReadonlyMap<string, number>,
 	store?: AmazonStore,
+	waitingFailed?: ReadonlyMap<string, WaitingFailure>,
+	{
+		itemsSought,
+		waitingSignIn,
+	}: {
+		itemsSought?: boolean;
+		waitingSignIn?: ReadonlyMap<string, string> | undefined;
+	} = {},
 ): OrdersStateShape {
 	const cursor: OrdersStateShape = {
 		item_price_epoch: ITEM_PRICE_EPOCH,
 		...(store ? { store: store.id } : {}),
-		years: walked.years ?? {},
+		years: withListedOwed(walked.years ?? {}, waitingOrders),
 	};
 	if (walked.resume && Object.keys(walked.resume).length > 0) {
-		cursor.resume = walked.resume;
+		cursor.resume = withListedOwed(walked.resume, waitingOrders);
 	}
 	if (walked.shortListPages && Object.keys(walked.shortListPages).length > 0) {
 		cursor.shortListPages = walked.shortListPages;
@@ -3332,10 +4015,24 @@ function buildAmazonOrdersStateCursor(
 	if (waitingOrders.size > 0) {
 		cursor.waitingOrders = Object.fromEntries(waitingOrders);
 	}
+	const failed = stillWaiting(waitingFailed, waitingOrders);
+	if (failed) cursor.waitingFailed = failed;
+	const signIn = stillWaiting(waitingSignIn, waitingOrders);
+	if (signIn) cursor.waitingSignIn = signIn;
+	if (itemsSought) cursor.itemsSought = true;
 	if (shortDetailReads && shortDetailReads.size > 0) {
 		cursor.shortDetailReads = Object.fromEntries(shortDetailReads);
 	}
 	return cursor;
+}
+
+/** The marks of orders that still wait. */
+function stillWaiting<T>(
+	failed: ReadonlyMap<string, T> | undefined,
+	waiting: ReadonlyMap<string, ListPageOrder> | undefined,
+): Record<string, T> | undefined {
+	const kept = [...(failed ?? [])].filter(([id]) => waiting?.has(id));
+	return kept.length > 0 ? Object.fromEntries(kept) : undefined;
 }
 
 /**
@@ -3351,7 +4048,9 @@ export function buildRecoveryOrdersStateCursor(
 		| "hydratedOrders"
 		| "ordersFingerprintCursor"
 		| "shortDetailReads"
+		| "waitingFailed"
 		| "waitingOrders"
+		| "waitingSignIn"
 	>,
 	store?: AmazonStore,
 ): OrdersStateShape {
@@ -3359,6 +4058,8 @@ export function buildRecoveryOrdersStateCursor(
 		enrichedOrders: _priorEnriched,
 		shortDetailReads: _priorShortDetailReads,
 		waitingOrders: _priorWaiting,
+		waitingFailed: priorFailed,
+		waitingSignIn: priorSignIn,
 		...rest
 	} = prior;
 	// A recovery-only run on another store must not carry the old
@@ -3377,8 +4078,21 @@ export function buildRecoveryOrdersStateCursor(
 		shortDetailReads,
 		waitingOrders,
 	} = orderDeps;
+	const listed = waitingOrders ?? new Map<string, ListPageOrder>();
+	const failed = stillWaiting(
+		orderDeps.waitingFailed ?? new Map(Object.entries(priorFailed ?? {})),
+		listed,
+	);
+	const signIn = stillWaiting(
+		orderDeps.waitingSignIn ?? new Map(Object.entries(priorSignIn ?? {})),
+		listed,
+	);
+	if (rest.years) rest.years = withListedOwed(rest.years, listed);
+	if (rest.resume) rest.resume = withListedOwed(rest.resume, listed);
 	return {
 		...rest,
+		...(failed ? { waitingFailed: failed } : {}),
+		...(signIn ? { waitingSignIn: signIn } : {}),
 		...(ordersFingerprintCursor && ordersFingerprintCursor.size() > 0
 			? { fingerprints: ordersFingerprintCursor.toState() }
 			: {}),
@@ -3701,9 +4415,18 @@ export async function runYear(
 		position.start_index > 0 && position.last_order_ids.length > 0;
 	let pageBefore: OrdersListEnd | undefined;
 	let statedOrders: number | null = null;
+	// The orders this year has shown, to tell a page that shows them again.
+	const shown = new Set(position.last_order_ids);
+	// The last card this walk read of each, to tell one that comes again changed.
+	const lastCards = new Map<string, string>();
 	// A page is counted short at most once in one sync, however often the
 	// walk opens it while finding its place or starting the year again.
 	const countedThisSync = options.countedShortPages ?? new Set<string>();
+	// This walk itself read as many different orders as Amazon states. Only a
+	// walk from the first page, whose pages all state one number, can say so.
+	let readAllStated = false;
+	let fromTop = position.start_index === 0;
+	let oneStatedNumber = true;
 	const walk = await walkPagesWithCeiling({
 		maxPages: PAGE_LIMIT,
 		fetchPage: async () => {
@@ -3721,6 +4444,8 @@ export async function runYear(
 			});
 			pageBefore = listed;
 			if (listed.statedOrders !== null) {
+				oneStatedNumber &&=
+					statedOrders === null || statedOrders === listed.statedOrders;
 				statedOrders = listed.statedOrders;
 			}
 			const pageNumber = startIndex / START_INDEX_STEP + 1;
@@ -3764,6 +4489,9 @@ export async function runYear(
 					// The last order read moved by more than a page, was archived, or
 					// stands further on because an order came back on a page already
 					// read. No later run opens this year, so read it from the top.
+					shown.clear();
+					lastCards.clear();
+					fromTop = true;
 					position = {
 						last_order_ids: [],
 						orders_seen: 0,
@@ -3809,6 +4537,20 @@ export async function runYear(
 				return false;
 			}
 			for (let i = 0; i < unreadableCards; i += 1) recordUnreadOrder(deps, "");
+			// An order shown before is counted once, and read again only when its
+			// card changed: the first one can lack a readable date or a status.
+			// The page opened to find the place holds such orders by design.
+			const repeated = processedAll
+				? orders.filter((order) => shown.has(order.orderId)).length
+				: 0;
+			const nothingNew = repeated > 0 && repeated === orders.length;
+			const toRead = orders.filter((order) => {
+				const card = JSON.stringify(order);
+				const unchanged = lastCards.get(order.orderId) === card;
+				lastCards.set(order.orderId, card);
+				return !(processedAll && unchanged);
+			});
+			for (const order of listed.orders) shown.add(order.orderId);
 			const pageUndated =
 				unreadableCards +
 				(await processListedOrders(
@@ -3816,7 +4558,7 @@ export async function runYear(
 					deps,
 					flags,
 					year,
-					orders,
+					toRead,
 					pageNumber,
 					pace,
 				));
@@ -3844,7 +4586,27 @@ export async function runYear(
 				orders_seen: ordersSeen,
 				start_index: startIndex + START_INDEX_STEP,
 				undated_rows: position.undated_rows + pageUndated,
+				...(repeated > 0 || position.repeated_rows
+					? { repeated_rows: (position.repeated_rows ?? 0) + repeated }
+					: {}),
+				...(nothingNew || position.page_repeated
+					? { page_repeated: true as const }
+					: {}),
 			};
+			// Amazon can show the last page again past the end of a year. That
+			// hides nothing when every order it states was read. A page in the
+			// middle can also come again, with a smaller number on it: then the
+			// numbers differ, or an earlier sync read the page that says so.
+			if (
+				nothingNew &&
+				fromTop &&
+				oneStatedNumber &&
+				position.undated_rows === 0 &&
+				shown.size === statedOrders
+			) {
+				readAllStated = true;
+				return false;
+			}
 			await pace(POLITE_DELAY_MS);
 			return true;
 		},
@@ -3885,7 +4647,7 @@ export async function runYear(
 	}
 	const short = shortPageTotals(deps.shortListPages, year);
 	return {
-		orderCount: position.orders_seen,
+		orderCount: position.orders_seen - (position.repeated_rows ?? 0),
 		short: {
 			...short,
 			statedOrders: statedOrders ?? short.statedOrders,
@@ -3893,6 +4655,7 @@ export async function runYear(
 		statedOrders,
 		truncated: walk.truncated,
 		unparseableDateCount: position.undated_rows,
+		...(position.page_repeated && !readAllStated ? { pageRepeated: true } : {}),
 	};
 }
 
@@ -3934,6 +4697,9 @@ export interface YearWalkResult {
 	ordersSeen: number;
 	ordersStateEmitted: boolean;
 	yearSweepFinished: boolean;
+	/** The walk said how many orders still lack items: no other count of
+	 *  `order_items` may follow. */
+	itemsMissingSaid?: boolean;
 }
 
 /**
@@ -3955,6 +4721,16 @@ export async function walkOrderYears(
 	pace: (ms: number) => Promise<void> = politeDelay,
 ): Promise<YearWalkResult> {
 	const { emit, emittedAt, progress } = deps;
+	const leftOut = leftOutKinds(deps);
+	// A walk that sends neither list would mark years as read while nothing of
+	// them was saved.
+	if (leftOut.length === 2) {
+		return {
+			ordersSeen: 0,
+			ordersStateEmitted: false,
+			yearSweepFinished: false,
+		};
+	}
 	// A full refresh looks again at every year, also one given up on: no
 	// year mark, saved place or kept count carries into it.
 	const yearsState = deps.fullRefresh ? {} : (priorState.years ?? {});
@@ -4002,15 +4778,21 @@ export async function walkOrderYears(
 	// loop emitted nothing — including "every planned year is frozen",
 	// which `years.length === 0` does not cover.
 	let ordersSeen = 0;
+	// Amazon stopped the walk: no order page is asked for after that. Such a
+	// sync's position is not kept, so a later sync would open the same pages.
+	let stoppedByAmazon = false;
 
 	// An earlier version also froze last year: such a mark counts for nothing,
 	// also later, when it was set before the year's returns were in.
+	const lacksList = (year: number): boolean =>
+		lacksAskedList(yearsState[String(year)], deps);
 	const isFrozen = (year: number): boolean => {
 		const saved = yearsState[String(year)];
 		return (
 			isYearClosed(year, emittedAt) &&
 			saved?.frozen === true &&
-			readAfterReturns(year, saved)
+			readAfterReturns(year, saved) &&
+			!lacksList(year)
 		);
 	};
 	for (const year of years) {
@@ -4040,7 +4822,10 @@ export async function walkOrderYears(
 	//     again, and the one tried longest ago is next, so every one is
 	//     read in time, however many there are.
 	const walkable = years.filter((year) => !isFrozen(year));
+	// An old year that lacks a list now asked for counts as not read: it is
+	// walked to its end, from a saved place when a sync stops part way.
 	const readToTheEnd = (year: number): boolean =>
+		!lacksList(year) &&
 		Boolean(
 			hasScrapeTime(yearsState[String(year)]) ||
 				yearsState[String(year)]?.undated_rows ||
@@ -4050,6 +4835,16 @@ export async function walkOrderYears(
 		(year) => readToTheEnd(year) && !isYearClosed(year, emittedAt),
 	);
 	const unread = walkable.filter((year) => !readToTheEnd(year));
+	// A year listed only to find orders without items: after the other unread
+	// years, and not at all once every one is found.
+	const onlySought = (year: number): boolean => {
+		const saved = yearsState[String(year)];
+		return Boolean(
+			saved?.seek_items &&
+				!saved.without?.some((kind) => !leftOut.includes(kind)) &&
+				(hasScrapeTime(saved) || saved.undated_rows || saved.short_pages),
+		);
+	};
 	const triedAt = (year: number): string =>
 		newResume.has(String(year))
 			? ""
@@ -4072,7 +4867,16 @@ export async function walkOrderYears(
 	let yearSweepFinished = true;
 	const shortYears: ShortYears = new Map();
 	let unreadYearFinished = false;
-	for (const year of [...reReads, ...unread, ...retries]) {
+	for (const year of [
+		...reReads,
+		...unread.filter((other) => !onlySought(other)),
+		...unread.filter(onlySought),
+		...retries,
+	]) {
+		if (onlySought(year) && unfoundOrders(deps).length === 0) {
+			newResume.delete(String(year));
+			continue;
+		}
 		const prior = yearsState[String(year)];
 		const reRead = reReads.includes(year);
 		const resumeFrom = reRead ? undefined : newResume.get(String(year));
@@ -4115,6 +4919,18 @@ export async function walkOrderYears(
 			resumeFrom === undefined &&
 			[...shortListPages.values()].some((keptPage) => keptPage.year === year);
 		if (retryShortPages) yearSweepFinished = false;
+		// A walk that stops before the year's end keeps what the year was
+		// walked without.
+		if (prior && leftOut.length > 0) {
+			newYearsState[String(year)] = {
+				...prior,
+				without: kindsUnion(prior.without, leftOut),
+			};
+		}
+		// Lists missing from pages this walk does not open again.
+		const earlierWithout = retryShortPages
+			? prior?.without
+			: resumeFrom?.without;
 		let yearResult: Awaited<ReturnType<typeof runYear>>;
 		try {
 			yearResult = await runYear(
@@ -4167,7 +4983,13 @@ export async function walkOrderYears(
 			// Not frozen and not marked read to the end. Only a re-read starts
 			// at the top again; any other year continues next run from the
 			// page this one stopped before.
-			if (!reRead && stoppedAt) newResume.set(String(year), stoppedAt);
+			if (!reRead && stoppedAt) {
+				const without = kindsUnion(resumeFrom?.without, leftOut);
+				newResume.set(String(year), {
+					...stoppedAt,
+					...(without.length > 0 ? { without } : {}),
+				});
+			}
 			connectorDiagnostic("amazon", "stopped_early_kept_orders", {
 				code,
 				year,
@@ -4177,6 +4999,7 @@ export async function walkOrderYears(
 			// Only our own limit, and only when the next run starts further on. A
 			// run that spent its limit on re-reads would stop here again.
 			const stoppedAtOwnLimit = AMAZON_OWN_LIMIT_RE.test(code);
+			stoppedByAmazon = !stoppedAtOwnLimit;
 			// Every order is stored and this run only looked again: nothing to
 			// report as missing, and a skip would make DataConnect drop what the
 			// STATE below saves.
@@ -4226,6 +5049,7 @@ export async function walkOrderYears(
 			short,
 			truncated,
 			unparseableDateCount,
+			pageRepeated,
 		} = yearResult;
 
 		ordersSeen += yearOrderCount;
@@ -4237,7 +5061,8 @@ export async function walkOrderYears(
 		if (
 			short.pendingMissing > 0 ||
 			short.givenUpTotal > 0 ||
-			unparseableDateCount > 0
+			unparseableDateCount > 0 ||
+			pageRepeated
 		) {
 			yearSweepFinished = false;
 		}
@@ -4252,12 +5077,14 @@ export async function walkOrderYears(
 			newYearsState,
 			prior,
 			progress,
+			pageRepeated,
 			replacesLists: deps.replacesLists,
 			short,
 			shortListPages,
 			shortYears,
 			truncated,
 			unparseableDateCount,
+			without: kindsUnion(earlierWithout, leftOut),
 			year,
 			yearOrderCount,
 		});
@@ -4274,12 +5101,50 @@ export async function walkOrderYears(
 		});
 		ordersStateEmitted = true;
 	}
+	// Every order looked for is found: no year is listed for them any more.
+	let marksDropped = false;
+	if (deps.soughtOrders && unfoundOrders(deps).length === 0) {
+		for (const [year, saved] of Object.entries(newYearsState)) {
+			if (!saved?.seek_items) continue;
+			const { seek_items: _found, ...rest } = saved;
+			newYearsState[year] = rest;
+			marksDropped = true;
+		}
+	}
+	const drained =
+		!stoppedByAmazon && (await drainWaitingOrders(page, deps, flags, pace));
+	if (drained || marksDropped) {
+		await emit({
+			type: "STATE",
+			stream: "orders",
+			cursor: buildOrdersStateCursor(),
+		});
+		ordersStateEmitted = true;
+	}
+	const itemsMissingSaid = await sayItemsStillMissing(deps, newYearsState, {
+		// A year not read to its end may hold more than is counted.
+		listsOpen: years.some((year) => {
+			const saved = newYearsState[String(year)];
+			return (
+				!saved ||
+				newResume.has(String(year)) ||
+				saved.seek_items === true ||
+				!hasScrapeTime(saved)
+			);
+		}),
+		stoppedByAmazon,
+	});
 	if (shortYears.size > 0) await reportShortYears(emit, shortYears);
 	// Nor is a run that skipped a year with missing orders.
 	if (Object.values(newYearsState).some(hasMissingOrders)) {
 		yearSweepFinished = false;
 	}
-	return { ordersSeen, ordersStateEmitted, yearSweepFinished };
+	return {
+		ordersSeen,
+		ordersStateEmitted,
+		yearSweepFinished,
+		...(itemsMissingSaid ? { itemsMissingSaid } : {}),
+	};
 }
 
 // ─── Incremental year planning ───────────────────────────────────────────
@@ -4299,6 +5164,35 @@ const mayHaveEndedEarly = (year: YearState): boolean =>
 	year.order_count > 0 &&
 	year.order_count % LIST_PAGE_ORDERS === 0;
 
+/** The lists this sync leaves out. */
+export function leftOutKinds(deps: {
+	wantsItems: boolean;
+	wantsOrders: boolean;
+}): OrderKind[] {
+	return [
+		...(deps.wantsOrders ? [] : (["orders"] as const)),
+		...(deps.wantsItems ? [] : (["order_items"] as const)),
+	];
+}
+
+function kindsUnion(
+	...lists: ReadonlyArray<readonly OrderKind[] | undefined>
+): OrderKind[] {
+	return [...new Set(lists.flatMap((list) => list ?? []))].sort();
+}
+
+/** Whether a year was walked without a list that this sync asks for. */
+function lacksAskedList(
+	saved: YearState | undefined,
+	asked: { wantsItems: boolean; wantsOrders: boolean },
+): boolean {
+	const leftOut = leftOutKinds(asked);
+	return Boolean(
+		saved?.without?.some((kind) => !leftOut.includes(kind)) ||
+			(saved?.seek_items && leftOut.length === 0),
+	);
+}
+
 /**
  * Given the full set of discovered years and prior year state, return the
  * subset that should be scraped on this run.
@@ -4315,6 +5209,8 @@ const mayHaveEndedEarly = (year: YearState): boolean =>
  *     the old `last_scraped`) is planned once more; a full reading
  *     moves `last_scraped`, and a reading cut again leaves it where it
  *     was, so the year is planned again.
+ *   - A year walked without a list this sync asks for (`without`, against
+ *     `asked`) is planned again.
  *   - Any year ≥2 years ago with NO prior `last_scraped` (newly discovered)
  *     is included so first-time discovery still works.
  *   - If there is no prior scraped state at all (first run), all years are
@@ -4327,6 +5223,10 @@ export function planIncrementalYears(
 	years: number[],
 	yearsState: YearsCursor,
 	currentYear: number,
+	asked: { wantsItems: boolean; wantsOrders: boolean } = {
+		wantsItems: false,
+		wantsOrders: false,
+	},
 ): { planned: number[]; skipped: Array<{ year: number; reason: string }> } {
 	// If there is no prior scraped state at all, treat this as a first run —
 	// return all discovered years so the initial backfill completes normally.
@@ -4349,7 +5249,8 @@ export function planIncrementalYears(
 		if (
 			prior?.last_scraped &&
 			readAfterReturns(year, prior) &&
-			!mayHaveEndedEarly(prior)
+			!mayHaveEndedEarly(prior) &&
+			!lacksAskedList(prior, asked)
 		) {
 			// Historical year with prior state: skip to prevent unbounded re-scrape.
 			skipped.push({
@@ -4566,6 +5467,8 @@ if (isMainModule(import.meta.url)) {
 			const hydratedOrders = readPriorHydratedOrders(state);
 			const enrichedOrders = readPriorHydratedOrders(state, "enrichedOrders");
 			const waitingOrders = readPriorWaitingOrders(state);
+			const waitingFailed = readPriorWaitingFailed(state);
+			const waitingSignIn = readPriorWaitingSignIn(state);
 			const shortDetailReads = readPriorShortDetailReads(state);
 			// Short pages kept on another store are not this store's pages.
 			// A saved position with no store counts as this store's.
@@ -4621,6 +5524,8 @@ if (isMainModule(import.meta.url)) {
 				shortListPages,
 				store,
 				waitingOrders,
+				waitingFailed,
+				waitingSignIn,
 				wantsItems,
 				wantsOrders,
 			};
@@ -4701,10 +5606,16 @@ if (isMainModule(import.meta.url)) {
 			);
 			// A full refresh looks again at every year, also one given up
 			// on: no year mark carries into its planning or its walk.
+			const saved = reopenYearsWithLostOrders(
+				{
+					years: lookAgainAtUnreadRows(priceReplay.years, emittedAt),
+					...(priorPosition.resume ? { resume: priorPosition.resume } : {}),
+				},
+				waitingOrders,
+			);
+			const sought = seekOrdersWithoutItems(ordersState, saved.years, deps);
 			const yearsState: YearsCursor =
-				ctx.collectionMode === "full_refresh"
-					? {}
-					: lookAgainAtUnreadRows(priceReplay.years, emittedAt);
+				ctx.collectionMode === "full_refresh" ? {} : sought.years;
 			if (priceReplay.reopened.length > 0) {
 				connectorDiagnostic("amazon", "item_price_replay_years_reopened", {
 					years: priceReplay.reopened.length,
@@ -4730,6 +5641,7 @@ if (isMainModule(import.meta.url)) {
 					discoveredYears,
 					yearsState,
 					currentYear,
+					deps,
 				);
 				for (const { year, reason } of skipped) {
 					connectorDiagnostic("amazon", "year_skipped_incremental", {
@@ -4754,7 +5666,7 @@ if (isMainModule(import.meta.url)) {
 
 			const priorWalk: YearWalkProgress = {
 				years: yearsState,
-				...(priorPosition.resume ? { resume: priorPosition.resume } : {}),
+				...(saved.resume ? { resume: saved.resume } : {}),
 				...(shortListPages.size > 0
 					? { shortListPages: Object.fromEntries(shortListPages) }
 					: {}),
@@ -4770,8 +5682,11 @@ if (isMainModule(import.meta.url)) {
 					waitingOrders,
 					shortDetailReads,
 					store,
+					waitingFailed,
+					{ itemsSought: sought.itemsSought, waitingSignIn },
 				);
 			const {
+				itemsMissingSaid,
 				ordersSeen,
 				ordersStateEmitted,
 				yearSweepFinished: walkFinished,
@@ -4840,7 +5755,7 @@ if (isMainModule(import.meta.url)) {
 			// the console can tell a fully-hydrated run from one that degraded some
 			// order-detail fetches without inferring it from gaps alone. No-ops when
 			// order_items is out of scope or no order was considered.
-			if (yearSweepFinished && orderItemsCoverage) {
+			if (yearSweepFinished && orderItemsCoverage && !itemsMissingSaid) {
 				await emitOrderItemsCoverage(deps, orderItemsCoverage);
 			}
 			// Same honesty posture as order_items: emit once the year sweep

@@ -14,7 +14,7 @@ A connector directory exists and the runtime can start it, even if it only emits
 |---|---|
 | Manifest exists and declares at least one stream | The `manifest` step of `conformance <connector>` |
 | Connector directory and at least one `*.test.ts` file exist | The `tests` step of `conformance <connector>` |
-| If the connector emits no owner-data records yet, it is listed in `KNOWN_SCAFFOLD_CONNECTORS` (`src/connector-conformance-roster.ts`) and has `public_listing.tier: "development"` | Manual roster edit. `connector-conformance.test.ts` checks that the two agree |
+| If the connector emits no owner-data records yet, it is listed in `KNOWN_SCAFFOLD_CONNECTORS` (`src/connector-conformance-roster.ts`) and has `public_listing.tier: "development"` | Manual roster edit, plus the exact scaffold list pinned in `connector-conformance.test.ts`, which checks that the two agree |
 
 ## Development, real collector not run against a live account
 
@@ -44,7 +44,7 @@ Each new promotion to `preview` needs all three rules below. A connector that wa
 2. The pilot fixture rule applies to every new promotion to `preview`, whether or not the connector has a schema. The rows are synthetic with real field formats, and `connector-init` writes a starter set. Never commit real account rows there.
 3. The mock-mutation rule applies to any connector with a mock that asserts request paths.
 
-A connector that makes no HTTP requests, such as a file import like WhatsApp or Google Takeout, is exempt from the mock-mutation rule. Its `mock mutation` step reports `UNKNOWN` because it has no request-path matchers. Write that reason in the connector's leading header comment as `* @conformance-no-http <reason>` and in the PR. The exemption applies to that result. A failed baseline, timeout or import error requires a rerun after repair. An optional network binding does not establish this exemption.
+A connector that makes no HTTP requests, such as a file import like WhatsApp or Google Takeout, is exempt from the mock-mutation rule. Its `mock mutation` step reports `UNKNOWN` because it has no request-path matchers. Write that reason in the leading header comment of `connectors/<connector>/index.ts` as `* @conformance-no-http <reason>` and in the PR. The exemption applies to that result. A failed baseline, timeout or import error requires a rerun after repair. An optional network binding does not establish this exemption.
 
 ## Supported, a maintainer ran it against a real account
 

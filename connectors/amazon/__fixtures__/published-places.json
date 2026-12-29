@@ -1,0 +1,1128 @@
+{
+	"made_by": "The Amazon connector as published (version 0.2.54) run sync after sync over 38 made-up orders: 12 of 2026, 4 of 2025, 14 of 2023, 8 of 2022. Each entry is the orders place it saved, unchanged. orders_only_then_items: 4 syncs without order_items, then 12 with. items_then_orders_only: 3 with, then 3 without. never_switched: 17 with.",
+	"orders_only_then_items": {
+		"item_price_epoch": 1,
+		"years": {
+			"2022": {
+				"order_count": 8,
+				"frozen": false,
+				"last_scraped": "2026-12-29T00:56:02.297Z"
+			},
+			"2023": {
+				"order_count": 14,
+				"frozen": false,
+				"last_scraped": "2026-12-29T00:56:02.297Z"
+			},
+			"2025": {
+				"order_count": 4,
+				"frozen": false,
+				"last_scraped": "2026-12-29T00:59:00.415Z"
+			},
+			"2026": {
+				"order_count": 12,
+				"frozen": false,
+				"last_scraped": "2026-12-29T00:59:00.415Z"
+			}
+		},
+		"fingerprints": {
+			"126-0002026-0000012": "1f46176488edc67aba88feefd9b9aaa075411d57",
+			"126-0002026-0000011": "3fe130b54d8d81539b888b88255e6cb3abe75bfb",
+			"126-0002026-0000010": "2d267bc31a01a174c99205769caf4798d2f6d585",
+			"126-0002026-0000009": "a91427ccdd44987fefb86a2d4b25c6751300f34c",
+			"126-0002026-0000008": "5c4f5aebbcc6e61d70a50a997eacc94fc67b6717",
+			"126-0002026-0000007": "e09e6678698c2fde790989b21fa306441cf39f9e",
+			"126-0002026-0000006": "f66ef1494a3f7036fcb7980f9ab797851b6044a1",
+			"126-0002026-0000005": "550854ce02b41b70ba9e71400cb6c5a4b3ca320f",
+			"126-0002026-0000004": "529939d304c208be5ec7cedf038c6e7738f126a2",
+			"126-0002026-0000003": "cfec5e8eb591571e35bc54471dff3390328c8d79",
+			"126-0002026-0000002": "92c5c106d5909320f8ff35a7c142d5a14f812d4b",
+			"126-0002026-0000001": "1fd53c913b82a04047966e579344fd952bf4bd80",
+			"126-0002025-0000004": "b90e893c098511fd7f4ac9ab181f623489c9ba6d",
+			"126-0002025-0000003": "38c1a66add4f40c97161e758a973445b5bffdd9d",
+			"126-0002025-0000002": "94e500ace8cb0703b791bc887e28741542133eb5",
+			"126-0002025-0000001": "fe587dbad9cb12f4e9417bd4d6de2e9b99dc102b",
+			"126-0002023-0000014": "b3e4099431de03328f3c4009bc04a95d357defb7",
+			"126-0002023-0000013": "6880d2911552881f117b2a7fede1454f0cabfe10",
+			"126-0002023-0000012": "34d00801a1bab6cd41d7a75f34af0eda881c4e20",
+			"126-0002023-0000011": "12e78e3a1f648fecf40e8227ee22f5be32a506e3",
+			"126-0002023-0000010": "08e0e2c4112bd49304fb620002b5bb862246f3f0",
+			"126-0002023-0000009": "e83036a1223cc5f5440f4b595b23196e5172b99b",
+			"126-0002023-0000008": "14a473bd22faba0190996b2b403f27b3882440b8",
+			"126-0002023-0000007": "b4f8fc2ef7bfcc57829e771f54c6cd046b5d1f7d",
+			"126-0002023-0000006": "13a9a906498387392b96aab924495bed119ab892",
+			"126-0002023-0000005": "9bdad19965f1a263af96f804b5e794aa8de7e958",
+			"126-0002023-0000004": "4d084e50ce67cfe9bde89566857244dfbdac68ec",
+			"126-0002023-0000003": "4356d099d45e3c631c166afb9d51dea79823d5e1",
+			"126-0002023-0000002": "834eb1706f72dbecaf31bba0be40558f8d9baf14",
+			"126-0002023-0000001": "575588dbcc3d821d423f9a2a98d74751984b4265",
+			"126-0002022-0000008": "59bb3d39a6734b3ed310b769269b54cbf8d2165d",
+			"126-0002022-0000007": "7a86d23522865743f6db3ed8114382519f2bc2da",
+			"126-0002022-0000006": "81a51b7b21feb480f3cf2c47f22316cfc707f999",
+			"126-0002022-0000005": "fbfb457615094d90e9e2e95c4f7d4fcb09a3e439",
+			"126-0002022-0000004": "d8b32bd4984f868059e55ec0f6bc6595f2478a2b",
+			"126-0002022-0000003": "c274625f7b0e577f6e46dcab0035831ecff44e47",
+			"126-0002022-0000002": "52bdaf4608b55e47933e03ae70d0bc477b91bfb1",
+			"126-0002022-0000001": "4a64400c72a345fbdcae1e0c6cb6e6ca6ad9823f"
+		},
+		"hydratedOrders": {
+			"126-0002026-0000012": "p1:94270d992fe9c546487cde41913891427f07b05d",
+			"126-0002026-0000011": "p1:645f5fc1f4634aa1ccaa8c3ad991b09165c657ed",
+			"126-0002026-0000010": "p1:bd4ba2239feb3da6711ea16df9aad222977ca9bc",
+			"126-0002026-0000009": "p1:17e444d227fa7ba5878d8265c3b8e41b3bc8e0b8",
+			"126-0002026-0000008": "p1:a611ee9587850195c2a4942a192538b38b5a6ba5",
+			"126-0002026-0000007": "p1:0a7c15721f8cbf53a0a75bf56f43ed62c3ce94e5",
+			"126-0002026-0000006": "p1:cdd240896af4be059456e26286b9f73dd8cb41e9",
+			"126-0002026-0000005": "p1:e8b7a256fae3481ec9570f5edcba9fb5657e3e9c",
+			"126-0002026-0000004": "p1:7c5c443ac1804da33b4fee9493cd2229ffb7f35f",
+			"126-0002026-0000003": "p1:924d7486e72e6a1f48fb3a2b313c8dc2ebf97aaf",
+			"126-0002026-0000002": "p1:3d4552bc95de8a4bc84fb58f77a793de504f976c",
+			"126-0002026-0000001": "p1:a45943c13bdd25438fe64b4d7110fb0eb5d6255d",
+			"126-0002025-0000004": "p1:b141a4476487c486bed8f4a375dbadd9e010d12e",
+			"126-0002025-0000003": "p1:87b9d0f756043af538fca2b3eccacdd5e33046a9",
+			"126-0002025-0000002": "p1:0e49a3eb9c78e720ee536931b1c99003c1581322",
+			"126-0002025-0000001": "p1:ab07d44d829f65b3b049e03cb5b264d1898090c1"
+		}
+	},
+	"items_then_orders_only": {
+		"item_price_epoch": 1,
+		"years": {
+			"2022": {
+				"order_count": 8,
+				"frozen": false,
+				"last_scraped": "2026-12-29T00:59:11.544Z"
+			},
+			"2023": {
+				"order_count": 14,
+				"frozen": false,
+				"last_scraped": "2026-12-29T00:59:11.544Z"
+			},
+			"2025": {
+				"order_count": 4,
+				"frozen": false,
+				"last_scraped": "2026-12-29T00:59:52.150Z"
+			},
+			"2026": {
+				"order_count": 12,
+				"frozen": false,
+				"last_scraped": "2026-12-29T00:59:52.150Z"
+			}
+		},
+		"fingerprints": {
+			"126-0002026-0000012": "1f46176488edc67aba88feefd9b9aaa075411d57",
+			"126-0002026-0000011": "3fe130b54d8d81539b888b88255e6cb3abe75bfb",
+			"126-0002026-0000010": "2d267bc31a01a174c99205769caf4798d2f6d585",
+			"126-0002026-0000009": "a91427ccdd44987fefb86a2d4b25c6751300f34c",
+			"126-0002026-0000008": "5c4f5aebbcc6e61d70a50a997eacc94fc67b6717",
+			"126-0002026-0000007": "e09e6678698c2fde790989b21fa306441cf39f9e",
+			"126-0002026-0000006": "cdd240896af4be059456e26286b9f73dd8cb41e9",
+			"126-0002026-0000005": "e8b7a256fae3481ec9570f5edcba9fb5657e3e9c",
+			"126-0002026-0000004": "7c5c443ac1804da33b4fee9493cd2229ffb7f35f",
+			"126-0002026-0000003": "924d7486e72e6a1f48fb3a2b313c8dc2ebf97aaf",
+			"126-0002026-0000002": "3d4552bc95de8a4bc84fb58f77a793de504f976c",
+			"126-0002026-0000001": "a45943c13bdd25438fe64b4d7110fb0eb5d6255d",
+			"126-0002025-0000004": "b141a4476487c486bed8f4a375dbadd9e010d12e",
+			"126-0002025-0000003": "87b9d0f756043af538fca2b3eccacdd5e33046a9",
+			"126-0002025-0000002": "0e49a3eb9c78e720ee536931b1c99003c1581322",
+			"126-0002025-0000001": "ab07d44d829f65b3b049e03cb5b264d1898090c1",
+			"126-0002023-0000014": "b3e4099431de03328f3c4009bc04a95d357defb7",
+			"126-0002023-0000013": "6880d2911552881f117b2a7fede1454f0cabfe10",
+			"126-0002023-0000012": "34d00801a1bab6cd41d7a75f34af0eda881c4e20",
+			"126-0002023-0000011": "12e78e3a1f648fecf40e8227ee22f5be32a506e3",
+			"126-0002023-0000010": "08e0e2c4112bd49304fb620002b5bb862246f3f0",
+			"126-0002023-0000009": "e83036a1223cc5f5440f4b595b23196e5172b99b",
+			"126-0002023-0000008": "14a473bd22faba0190996b2b403f27b3882440b8",
+			"126-0002023-0000007": "b4f8fc2ef7bfcc57829e771f54c6cd046b5d1f7d",
+			"126-0002023-0000006": "13a9a906498387392b96aab924495bed119ab892",
+			"126-0002023-0000005": "9bdad19965f1a263af96f804b5e794aa8de7e958",
+			"126-0002023-0000004": "4d084e50ce67cfe9bde89566857244dfbdac68ec",
+			"126-0002023-0000003": "4356d099d45e3c631c166afb9d51dea79823d5e1",
+			"126-0002023-0000002": "834eb1706f72dbecaf31bba0be40558f8d9baf14",
+			"126-0002023-0000001": "575588dbcc3d821d423f9a2a98d74751984b4265",
+			"126-0002022-0000008": "59bb3d39a6734b3ed310b769269b54cbf8d2165d",
+			"126-0002022-0000007": "7a86d23522865743f6db3ed8114382519f2bc2da",
+			"126-0002022-0000006": "81a51b7b21feb480f3cf2c47f22316cfc707f999",
+			"126-0002022-0000005": "fbfb457615094d90e9e2e95c4f7d4fcb09a3e439",
+			"126-0002022-0000004": "d8b32bd4984f868059e55ec0f6bc6595f2478a2b",
+			"126-0002022-0000003": "c274625f7b0e577f6e46dcab0035831ecff44e47",
+			"126-0002022-0000002": "52bdaf4608b55e47933e03ae70d0bc477b91bfb1",
+			"126-0002022-0000001": "4a64400c72a345fbdcae1e0c6cb6e6ca6ad9823f"
+		},
+		"hydratedOrders": {
+			"126-0002026-0000012": "p1:94270d992fe9c546487cde41913891427f07b05d",
+			"126-0002026-0000011": "p1:645f5fc1f4634aa1ccaa8c3ad991b09165c657ed",
+			"126-0002026-0000010": "p1:bd4ba2239feb3da6711ea16df9aad222977ca9bc"
+		},
+		"enrichedOrders": {
+			"126-0002026-0000009": "17e444d227fa7ba5878d8265c3b8e41b3bc8e0b8",
+			"126-0002026-0000008": "a611ee9587850195c2a4942a192538b38b5a6ba5",
+			"126-0002026-0000007": "0a7c15721f8cbf53a0a75bf56f43ed62c3ce94e5"
+		},
+		"waitingOrders": {
+			"126-0002026-0000007": {
+				"orderId": "126-0002026-0000007",
+				"orderDateRaw": "March 7, 2026",
+				"orderTotal": "$10.07",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002026-0000006": {
+				"orderId": "126-0002026-0000006",
+				"orderDateRaw": "March 6, 2026",
+				"orderTotal": "$10.06",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002026-0000005": {
+				"orderId": "126-0002026-0000005",
+				"orderDateRaw": "March 5, 2026",
+				"orderTotal": "$10.05",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002026-0000004": {
+				"orderId": "126-0002026-0000004",
+				"orderDateRaw": "March 4, 2026",
+				"orderTotal": "$10.04",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002026-0000003": {
+				"orderId": "126-0002026-0000003",
+				"orderDateRaw": "March 3, 2026",
+				"orderTotal": "$10.03",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002026-0000002": {
+				"orderId": "126-0002026-0000002",
+				"orderDateRaw": "March 2, 2026",
+				"orderTotal": "$10.02",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002026-0000001": {
+				"orderId": "126-0002026-0000001",
+				"orderDateRaw": "March 1, 2026",
+				"orderTotal": "$10.01",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002025-0000004": {
+				"orderId": "126-0002025-0000004",
+				"orderDateRaw": "March 4, 2025",
+				"orderTotal": "$10.04",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002025-0000003": {
+				"orderId": "126-0002025-0000003",
+				"orderDateRaw": "March 3, 2025",
+				"orderTotal": "$10.03",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002025-0000002": {
+				"orderId": "126-0002025-0000002",
+				"orderDateRaw": "March 2, 2025",
+				"orderTotal": "$10.02",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002025-0000001": {
+				"orderId": "126-0002025-0000001",
+				"orderDateRaw": "March 1, 2025",
+				"orderTotal": "$10.01",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000014": {
+				"orderId": "126-0002023-0000014",
+				"orderDateRaw": "March 14, 2023",
+				"orderTotal": "$10.14",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000013": {
+				"orderId": "126-0002023-0000013",
+				"orderDateRaw": "March 13, 2023",
+				"orderTotal": "$10.13",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000012": {
+				"orderId": "126-0002023-0000012",
+				"orderDateRaw": "March 12, 2023",
+				"orderTotal": "$10.12",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000011": {
+				"orderId": "126-0002023-0000011",
+				"orderDateRaw": "March 11, 2023",
+				"orderTotal": "$10.11",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000010": {
+				"orderId": "126-0002023-0000010",
+				"orderDateRaw": "March 10, 2023",
+				"orderTotal": "$10.10",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000009": {
+				"orderId": "126-0002023-0000009",
+				"orderDateRaw": "March 9, 2023",
+				"orderTotal": "$10.09",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000008": {
+				"orderId": "126-0002023-0000008",
+				"orderDateRaw": "March 8, 2023",
+				"orderTotal": "$10.08",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000007": {
+				"orderId": "126-0002023-0000007",
+				"orderDateRaw": "March 7, 2023",
+				"orderTotal": "$10.07",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000006": {
+				"orderId": "126-0002023-0000006",
+				"orderDateRaw": "March 6, 2023",
+				"orderTotal": "$10.06",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000005": {
+				"orderId": "126-0002023-0000005",
+				"orderDateRaw": "March 5, 2023",
+				"orderTotal": "$10.05",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000004": {
+				"orderId": "126-0002023-0000004",
+				"orderDateRaw": "March 4, 2023",
+				"orderTotal": "$10.04",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000003": {
+				"orderId": "126-0002023-0000003",
+				"orderDateRaw": "March 3, 2023",
+				"orderTotal": "$10.03",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000002": {
+				"orderId": "126-0002023-0000002",
+				"orderDateRaw": "March 2, 2023",
+				"orderTotal": "$10.02",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000001": {
+				"orderId": "126-0002023-0000001",
+				"orderDateRaw": "March 1, 2023",
+				"orderTotal": "$10.01",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000008": {
+				"orderId": "126-0002022-0000008",
+				"orderDateRaw": "March 8, 2022",
+				"orderTotal": "$10.08",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000007": {
+				"orderId": "126-0002022-0000007",
+				"orderDateRaw": "March 7, 2022",
+				"orderTotal": "$10.07",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000006": {
+				"orderId": "126-0002022-0000006",
+				"orderDateRaw": "March 6, 2022",
+				"orderTotal": "$10.06",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000005": {
+				"orderId": "126-0002022-0000005",
+				"orderDateRaw": "March 5, 2022",
+				"orderTotal": "$10.05",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000004": {
+				"orderId": "126-0002022-0000004",
+				"orderDateRaw": "March 4, 2022",
+				"orderTotal": "$10.04",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000003": {
+				"orderId": "126-0002022-0000003",
+				"orderDateRaw": "March 3, 2022",
+				"orderTotal": "$10.03",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000002": {
+				"orderId": "126-0002022-0000002",
+				"orderDateRaw": "March 2, 2022",
+				"orderTotal": "$10.02",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000001": {
+				"orderId": "126-0002022-0000001",
+				"orderDateRaw": "March 1, 2022",
+				"orderTotal": "$10.01",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			}
+		}
+	},
+	"never_switched": {
+		"item_price_epoch": 1,
+		"years": {
+			"2022": {
+				"order_count": 8,
+				"frozen": false,
+				"last_scraped": "2026-12-29T03:26:16.471Z"
+			},
+			"2023": {
+				"order_count": 14,
+				"frozen": false,
+				"last_scraped": "2026-12-29T03:26:16.471Z"
+			},
+			"2025": {
+				"order_count": 4,
+				"frozen": false,
+				"last_scraped": "2026-12-29T03:28:02.514Z"
+			},
+			"2026": {
+				"order_count": 12,
+				"frozen": false,
+				"last_scraped": "2026-12-29T03:28:02.514Z"
+			}
+		},
+		"fingerprints": {
+			"126-0002026-0000012": "1f46176488edc67aba88feefd9b9aaa075411d57",
+			"126-0002026-0000011": "3fe130b54d8d81539b888b88255e6cb3abe75bfb",
+			"126-0002026-0000010": "2d267bc31a01a174c99205769caf4798d2f6d585",
+			"126-0002026-0000009": "a91427ccdd44987fefb86a2d4b25c6751300f34c",
+			"126-0002026-0000008": "5c4f5aebbcc6e61d70a50a997eacc94fc67b6717",
+			"126-0002026-0000007": "e09e6678698c2fde790989b21fa306441cf39f9e",
+			"126-0002026-0000006": "f66ef1494a3f7036fcb7980f9ab797851b6044a1",
+			"126-0002026-0000005": "550854ce02b41b70ba9e71400cb6c5a4b3ca320f",
+			"126-0002026-0000004": "529939d304c208be5ec7cedf038c6e7738f126a2",
+			"126-0002026-0000003": "cfec5e8eb591571e35bc54471dff3390328c8d79",
+			"126-0002026-0000002": "92c5c106d5909320f8ff35a7c142d5a14f812d4b",
+			"126-0002026-0000001": "1fd53c913b82a04047966e579344fd952bf4bd80",
+			"126-0002025-0000004": "b90e893c098511fd7f4ac9ab181f623489c9ba6d",
+			"126-0002025-0000003": "38c1a66add4f40c97161e758a973445b5bffdd9d",
+			"126-0002025-0000002": "94e500ace8cb0703b791bc887e28741542133eb5",
+			"126-0002025-0000001": "fe587dbad9cb12f4e9417bd4d6de2e9b99dc102b",
+			"126-0002023-0000014": "b3e4099431de03328f3c4009bc04a95d357defb7",
+			"126-0002023-0000013": "6880d2911552881f117b2a7fede1454f0cabfe10",
+			"126-0002023-0000012": "34d00801a1bab6cd41d7a75f34af0eda881c4e20",
+			"126-0002023-0000011": "12e78e3a1f648fecf40e8227ee22f5be32a506e3",
+			"126-0002023-0000010": "08e0e2c4112bd49304fb620002b5bb862246f3f0",
+			"126-0002023-0000009": "e83036a1223cc5f5440f4b595b23196e5172b99b",
+			"126-0002023-0000008": "14a473bd22faba0190996b2b403f27b3882440b8",
+			"126-0002023-0000007": "b4f8fc2ef7bfcc57829e771f54c6cd046b5d1f7d",
+			"126-0002023-0000006": "13a9a906498387392b96aab924495bed119ab892",
+			"126-0002023-0000005": "9bdad19965f1a263af96f804b5e794aa8de7e958",
+			"126-0002023-0000004": "4d084e50ce67cfe9bde89566857244dfbdac68ec",
+			"126-0002023-0000003": "4356d099d45e3c631c166afb9d51dea79823d5e1",
+			"126-0002023-0000002": "834eb1706f72dbecaf31bba0be40558f8d9baf14",
+			"126-0002023-0000001": "575588dbcc3d821d423f9a2a98d74751984b4265",
+			"126-0002022-0000008": "59bb3d39a6734b3ed310b769269b54cbf8d2165d",
+			"126-0002022-0000007": "7a86d23522865743f6db3ed8114382519f2bc2da",
+			"126-0002022-0000006": "81a51b7b21feb480f3cf2c47f22316cfc707f999",
+			"126-0002022-0000005": "fbfb457615094d90e9e2e95c4f7d4fcb09a3e439",
+			"126-0002022-0000004": "d8b32bd4984f868059e55ec0f6bc6595f2478a2b",
+			"126-0002022-0000003": "c274625f7b0e577f6e46dcab0035831ecff44e47",
+			"126-0002022-0000002": "52bdaf4608b55e47933e03ae70d0bc477b91bfb1",
+			"126-0002022-0000001": "4a64400c72a345fbdcae1e0c6cb6e6ca6ad9823f"
+		},
+		"hydratedOrders": {
+			"126-0002026-0000012": "p1:94270d992fe9c546487cde41913891427f07b05d",
+			"126-0002026-0000011": "p1:645f5fc1f4634aa1ccaa8c3ad991b09165c657ed",
+			"126-0002026-0000010": "p1:bd4ba2239feb3da6711ea16df9aad222977ca9bc",
+			"126-0002026-0000009": "p1:17e444d227fa7ba5878d8265c3b8e41b3bc8e0b8",
+			"126-0002026-0000008": "p1:a611ee9587850195c2a4942a192538b38b5a6ba5",
+			"126-0002026-0000007": "p1:0a7c15721f8cbf53a0a75bf56f43ed62c3ce94e5",
+			"126-0002026-0000006": "p1:cdd240896af4be059456e26286b9f73dd8cb41e9",
+			"126-0002026-0000005": "p1:e8b7a256fae3481ec9570f5edcba9fb5657e3e9c",
+			"126-0002026-0000004": "p1:7c5c443ac1804da33b4fee9493cd2229ffb7f35f",
+			"126-0002026-0000003": "p1:924d7486e72e6a1f48fb3a2b313c8dc2ebf97aaf",
+			"126-0002026-0000002": "p1:3d4552bc95de8a4bc84fb58f77a793de504f976c",
+			"126-0002026-0000001": "p1:a45943c13bdd25438fe64b4d7110fb0eb5d6255d",
+			"126-0002025-0000004": "p1:b141a4476487c486bed8f4a375dbadd9e010d12e",
+			"126-0002025-0000003": "p1:87b9d0f756043af538fca2b3eccacdd5e33046a9",
+			"126-0002025-0000002": "p1:0e49a3eb9c78e720ee536931b1c99003c1581322",
+			"126-0002025-0000001": "p1:ab07d44d829f65b3b049e03cb5b264d1898090c1"
+		},
+		"waitingOrders": {
+			"126-0002023-0000014": {
+				"orderId": "126-0002023-0000014",
+				"orderDateRaw": "March 14, 2023",
+				"orderTotal": "$10.14",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000013": {
+				"orderId": "126-0002023-0000013",
+				"orderDateRaw": "March 13, 2023",
+				"orderTotal": "$10.13",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000012": {
+				"orderId": "126-0002023-0000012",
+				"orderDateRaw": "March 12, 2023",
+				"orderTotal": "$10.12",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000011": {
+				"orderId": "126-0002023-0000011",
+				"orderDateRaw": "March 11, 2023",
+				"orderTotal": "$10.11",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000010": {
+				"orderId": "126-0002023-0000010",
+				"orderDateRaw": "March 10, 2023",
+				"orderTotal": "$10.10",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000009": {
+				"orderId": "126-0002023-0000009",
+				"orderDateRaw": "March 9, 2023",
+				"orderTotal": "$10.09",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000008": {
+				"orderId": "126-0002023-0000008",
+				"orderDateRaw": "March 8, 2023",
+				"orderTotal": "$10.08",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000007": {
+				"orderId": "126-0002023-0000007",
+				"orderDateRaw": "March 7, 2023",
+				"orderTotal": "$10.07",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000006": {
+				"orderId": "126-0002023-0000006",
+				"orderDateRaw": "March 6, 2023",
+				"orderTotal": "$10.06",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000005": {
+				"orderId": "126-0002023-0000005",
+				"orderDateRaw": "March 5, 2023",
+				"orderTotal": "$10.05",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000004": {
+				"orderId": "126-0002023-0000004",
+				"orderDateRaw": "March 4, 2023",
+				"orderTotal": "$10.04",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000003": {
+				"orderId": "126-0002023-0000003",
+				"orderDateRaw": "March 3, 2023",
+				"orderTotal": "$10.03",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000002": {
+				"orderId": "126-0002023-0000002",
+				"orderDateRaw": "March 2, 2023",
+				"orderTotal": "$10.02",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002023-0000001": {
+				"orderId": "126-0002023-0000001",
+				"orderDateRaw": "March 1, 2023",
+				"orderTotal": "$10.01",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000008": {
+				"orderId": "126-0002022-0000008",
+				"orderDateRaw": "March 8, 2022",
+				"orderTotal": "$10.08",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000007": {
+				"orderId": "126-0002022-0000007",
+				"orderDateRaw": "March 7, 2022",
+				"orderTotal": "$10.07",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000006": {
+				"orderId": "126-0002022-0000006",
+				"orderDateRaw": "March 6, 2022",
+				"orderTotal": "$10.06",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000005": {
+				"orderId": "126-0002022-0000005",
+				"orderDateRaw": "March 5, 2022",
+				"orderTotal": "$10.05",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000004": {
+				"orderId": "126-0002022-0000004",
+				"orderDateRaw": "March 4, 2022",
+				"orderTotal": "$10.04",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000003": {
+				"orderId": "126-0002022-0000003",
+				"orderDateRaw": "March 3, 2022",
+				"orderTotal": "$10.03",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000002": {
+				"orderId": "126-0002022-0000002",
+				"orderDateRaw": "March 2, 2022",
+				"orderTotal": "$10.02",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			},
+			"126-0002022-0000001": {
+				"orderId": "126-0002022-0000001",
+				"orderDateRaw": "March 1, 2022",
+				"orderTotal": "$10.01",
+				"deliveryStatus": "Delivered",
+				"items": [],
+				"shipments": [
+					{
+						"status": "Delivered",
+						"refunded": false,
+						"asins": []
+					}
+				],
+				"store": "amazon.com",
+				"subscriptionCharge": false
+			}
+		}
+	}
+}

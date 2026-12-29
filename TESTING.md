@@ -16,7 +16,7 @@ The selector for `test:fast` follows the static import graph and adds every test
 
 After the final checks and commit, rerun the full connector conformance report on that clean commit; the earlier development report does not establish the final revision.
 
-A PR into `main` runs these workflows in `.github/workflows/`. A PR into any other branch runs no CI. Each CI job is its own VM.
+A PR into `main` runs the applicable workflows in `.github/workflows/`. A PR into any other branch runs only `connector-conformance.yml` from the list below, and only when it changes a file matching that workflow’s paths. Each CI job is its own VM.
 
 1. `polyfill-connectors.yml` runs the `verify` job, six `Test shard` jobs, macOS browser safety, GroupMe mutation and the connector evidence summary. Each `Test shard` job runs `npm test` in `packages/polyfill-connectors` with `TEST_SHARD=<n>/6`.
 2. `pageshim.yml` runs four shards, three connector-gate shards and a regressions shard.
@@ -24,14 +24,16 @@ A PR into `main` runs these workflows in `.github/workflows/`. A PR into any oth
 4. `contract-guardrails.yml` runs the root npm scripts and plain `node --test` steps.
 5. `cross-repo-integrity.yml` runs the cross-repo checks.
 6. `host-rules.yml` runs when the host model in `connectors/_conformance/host-model` changes, and daily.
+7. `connector-conformance.yml` checks the source declarations of published connectors and the iCal connector with the PDPP conformance suite.
 
 The `Test shard` jobs run their lanes in the sandbox, and so do the root npm scripts of Contract Guardrails. The `verify` job, the PageShim shards and cross-repo integrity run without it.
 
-The root `npm test` runs these lanes. The index check and `legacy-shapes:check` call `node` directly; the others run in the sandbox.
+The root `npm test` runs these lanes. The index generators’ checks and `legacy-shapes:check` call `node` directly; both indexes’ additional unit tests and the other lanes run in the sandbox.
 
 | Lane | Network | Files | Measured |
 |---|---|---|---|
 | `connector-implementation-index:check`, `legacy-shapes:check`, `legacy-shapes:test`, `manifest-schema:test`, `cross-repo-integrity:test`, `scripts:test`, `test:tooling` | none | explicit lists in `package.json` | each under 25 s |
+| `connector-conformance-index:check` | none | generator check and explicit unit test in `package.json` | not separately measured |
 | `installer:test` | host (installs packed tarballs from the npm registry) | explicit list | 359 tests, 145 s |
 | polyfill `test:sandboxed` | none | every file `packages/polyfill-connectors/scripts/run-tests.mjs` globs, except NAMESPACE_TESTS and EXCLUDED_TESTS (`packages/polyfill-connectors/scripts/test-lanes.mjs`) | 9,995 tests; 416 s at concurrency 4 (the default), 816 s at 2 |
 | polyfill `test:namespaces` | host, `--isolate cgroup` (no bwrap, so tests can create their own namespaces) | the five files in NAMESPACE_TESTS, one at a time | 291 tests, 94 s |

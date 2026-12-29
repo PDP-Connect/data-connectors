@@ -135,7 +135,7 @@ Fork this repository on GitHub, clone your fork, and create a branch for your co
    node --import tsx packages/polyfill-connectors/bin/scenario-record.ts <key>
    ```
 
-   It prints the path of the scenario file, under `packages/polyfill-connectors/runs/<key>/`. The scenario holds your account data and stays on your machine. It also stores the tuning settings the run used, such as `PDPP_CHATGPT_MAX_DETAIL_FETCHES_PER_RUN=40`: variables named `PDPP_<KEY>_*` or listed in the manifest's `runtime_requirements.environment_variables`, with a number or boolean value and no credential, location or endpoint word in the name. Step 6 replays with those values and stops if your shell sets a different one. The command names, without values, any other such variable it did not store. For a browser connector, add `--record-har`. It also saves the HTTP archive (HAR) and the browser's storage state, and without them a browser scenario cannot replay.
+   It prints the path of the scenario file, under `packages/polyfill-connectors/runs/<key>/`. The scenario holds your account data and stays on your machine. It also stores the tuning settings the run used, such as `PDPP_CHATGPT_MAX_DETAIL_FETCHES_PER_RUN=40`: variables named `PDPP_<KEY>_*` or listed in the manifest's `runtime_requirements.environment_variables`, with a number, boolean or comma-separated list of integers (up to 64 characters) and no credential, location or endpoint word in the name. Step 6 replays with those values and stops if your shell sets a different one. The command names, without values, any other such variable it did not store. For a browser connector, add `--record-har`. It also saves the HTTP archive (HAR) and the browser's storage state, and without them a browser scenario cannot replay.
 
 6. Replay the scenario against your code.
 
@@ -216,7 +216,7 @@ Fork this repository on GitHub, clone your fork, and create a branch for your co
 
    The root `npm test` takes about 28 minutes on the measured host in [TESTING.md](TESTING.md). It fails until each of these is done, and each failing test names the file to change.
 
-   Once the final changes are committed, run the full conformance command from step 8 again on the clean final commit. Keep its full JSON report, including any nonzero result. If you change the source or manifest afterward, rerun the affected tests, refresh any affected replay claim, and run conformance again for the new clean final commit.
+   Once the final changes are committed, run the full conformance command from step 8 again on the clean final commit. Keep its full JSON report, including any nonzero result. If you change the source or manifest afterward, rerun the affected tests, refresh any affected replay claim, regenerate the affected indexes (including the conformance index), and run conformance again for the new clean final commit.
 
 10. Open the PR. Keep the version at `0.1.0` and choose the tier in `capabilities.public_listing.tier`.
 
@@ -238,7 +238,7 @@ Fork this repository on GitHub, clone your fork, and create a branch for your co
 
 ## Change an existing connector
 
-Make the change, then do steps 4 to 8 for that connector. A change to the code or the manifest needs a higher version in `manifest.json`, and a new `connector-implementation-index.json`; [docs/publishing.md](docs/publishing.md) gives the rule.
+Make the change and raise the version in `manifest.json` before doing steps 4 to 8 for that connector. Regenerate the implementation index and conformance index as in step 9 and commit the updated files; [docs/publishing.md](docs/publishing.md) gives the version rule. Keep the clean final-commit report and rerun it after any source or manifest changes as described above.
 
 ### Review an existing connector with inherited gaps
 
