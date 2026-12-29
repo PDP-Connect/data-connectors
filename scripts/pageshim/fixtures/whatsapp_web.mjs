@@ -204,11 +204,11 @@ export const pageshimCase = {
 	exportSummary: {
 		count: 10,
 		label: "records",
-		details: { chats: 2, messages: 4, contacts: 3, groups: 1 },
+		details: { chats: 2, messages: 4, contacts: 3, groups: 1, attachments: 0 },
 	},
 	emptyExportSummary: {
 		count: 0,
 		label: "records",
-		details: { chats: 0, messages: 0, contacts: 0, groups: 0 },
+		details: { chats: 0, messages: 0, contacts: 0, groups: 0, attachments: 0 },
 	},
 };

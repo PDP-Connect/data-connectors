@@ -22578,7 +22578,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.30",
+				"version": "0.1.31",
 				"display_name": "Perplexity",
 				"brand": {
 					"icon": "icon.svg",
@@ -22610,7 +22610,7 @@
 						"rationale": "Collection reads the JSON that www.perplexity.ai serves the owner's own signed-in session, through the page's own fetch. Perplexity shows a Cloudflare human check on signed-in pages, so the owner may need to complete it before collection continues. A valid session refreshes without a prompt; the first run and an expired session need the owner to sign in through the browser handoff."
 					},
 					"public_listing": {
-						"tier": "development"
+						"tier": "preview"
 					}
 				},
 				"streams": [

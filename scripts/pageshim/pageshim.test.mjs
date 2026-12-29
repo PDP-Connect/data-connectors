@@ -44,6 +44,10 @@ const NODE_ONLY = new Set([
 	"os",
 	"patchright",
 	"readline",
+	// whatsapp_web loads its backup reader only when a backup folder is given.
+	"stream",
+	"stream/promises",
+	"zlib",
 ]);
 const manifestOf = (name) =>
 	JSON.parse(
@@ -82,6 +86,9 @@ const PARTIAL_FIXTURE_SCOPES = {
 		"instagram.post_likes",
 		"instagram.ads",
 	],
+	// Only a backup folder gives these, which a phone has not: see "whatsapp_web:
+	// a phone says that attachments need a backup" below.
+	whatsapp_web: ["whatsapp_web.attachments"],
 };
 
 function assertCleanRun(run) {
@@ -372,6 +379,37 @@ for (const name of pageShimConnectors(
 		});
 	});
 }
+
+test("whatsapp_web: a phone says that attachments need a backup", {
+	timeout: 60_000,
+}, async () => {
+	const { pageshimCase: c } = await import("./fixtures/whatsapp_web.mjs");
+	const built = await buildPageshim({
+		connector: "whatsapp_web",
+		outfile: join(out, "whatsapp_web-attachments.js"),
+	});
+	const r = await runHarness({
+		bundle: built.outfile,
+		fixtures: c.fixtures,
+		scopes: manifestScopes("whatsapp_web"),
+	});
+	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+	assertCleanRun(r);
+	assert.equal(r.data.error, undefined);
+	assert.deepEqual(
+		r.result.errors.map(({ scope, code, disposition }) => ({ scope, code, disposition })),
+		[
+			{
+				scope: "whatsapp_web.attachments",
+				code: "backup_deferred",
+				disposition: "omitted",
+			},
+		],
+	);
+	// The other lists are whole.
+	assert.deepEqual(r.result.exportSummary, c.exportSummary);
+	for (const scope of c.scopes) assert.ok(r.result[scope], `missing ${scope}`);
+});
 
 test("oura_browser: a sign-in after 45 s outlives the 30 s bridge-call timeout", {
 	timeout: 180_000,
@@ -3207,9 +3245,10 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
 					url.searchParams.get("per_page") !== "1"
 				) {
 					requests.push(url.searchParams.get("page"));
-					// Diagnose an unnecessary next read immediately, rather than
-					// letting a repeated fixture consume the parent timeout.
-					if (requests.length > 1) {
+					// This host replaces its list, so page 1 is read once more to
+					// confirm the total. Diagnose any further read immediately, rather
+					// than letting a repeated fixture consume the parent timeout.
+					if (requests.length > 2) {
 						return {
 							status: 503,
 							contentType: "text/html",
@@ -3220,7 +3259,7 @@ test("strava_browser: records and fail-closed paths on the PageShim host", {
 				return expectedSinglePage(raw);
 			}, "strava-page1-unreadable");
 			assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-			assert.deepEqual(requests, ["1"]);
+			assert.deepEqual(requests, ["1", "1"]);
 			assert.deepEqual(r.data.scopeCounts, {
 				"strava.activities": { found: 0, ok: false },
 			});
