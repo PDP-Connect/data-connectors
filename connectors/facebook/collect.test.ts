@@ -417,6 +417,28 @@ describe("collectFacebook", () => {
 		assert.deepEqual(h.failures, []);
 	});
 
+	it("does not believe one empty end after an answer that promised more", async () => {
+		const missing = await fakeFriends(18, (n) =>
+			n === 1 ? "empty_more" : n === 2 ? "empty_end" : null,
+		);
+		assert.deepEqual(missing.h.failures, []);
+		assert.equal(missing.h.records.length, 18);
+		const agreed = await fakeFriends(18, (n) =>
+			n === 1 ? "empty_more" : "empty_end",
+		);
+		assert.deepEqual(agreed.h.failures, []);
+		assert.equal(agreed.h.records.length, 8);
+		assert.equal(agreed.cursors.length, 3);
+		const changed = await fakeFriends(18, (n) =>
+			n === 1 ? "empty_end" : "empty_more",
+		);
+		assert.equal(changed.cursors.length, 2);
+		assert.match(
+			changed.h.failures[0]?.message ?? "",
+			/^facebook_list_not_proven_complete:/,
+		);
+	});
+
 	it("retries a middle page that adds nothing despite promising more", async () => {
 		const { h, cursors } = await fakeFriends(18, (n) =>
 			n === 1 ? "empty_more" : null,

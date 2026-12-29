@@ -747,7 +747,7 @@ async function walkQueryPages(
 		return "stopped";
 	};
 	let provedPlace = false;
-	let doubtedAt: string | null = null;
+	let doubt: { cursor: string; end: boolean } | null = null;
 	let previousMore = first?.pageInfo?.hasNextPage === true;
 	let acceptedPages = 0;
 	for (let page = 0; page < plan.maxPages; page += 1) {
@@ -802,9 +802,14 @@ async function walkQueryPages(
 		const emptyEnd =
 			connection.edges.length === 0 &&
 			connection.pageInfo?.hasNextPage === false;
-		const repeated = state.cursor !== null && doubtedAt === state.cursor;
 		const knownEnd =
 			connection.edges.length > 0 && connection.pageInfo?.hasNextPage === false;
+		const end = knownEnd || (previousMore && emptyEnd);
+		// An end counts as given twice only when the doubted answer was one too.
+		const repeated =
+			state.cursor !== null &&
+			doubt?.cursor === state.cursor &&
+			(doubt.end || !end);
 		const noProgressMore =
 			previousMore &&
 			!restartedFromTop &&
@@ -812,10 +817,10 @@ async function walkQueryPages(
 		if (
 			added === 0 &&
 			state.cursor !== null &&
-			(knownEnd || (previousMore && emptyEnd) || noProgressMore) &&
+			(end || noProgressMore) &&
 			!repeated
 		) {
-			doubtedAt = state.cursor;
+			doubt = { cursor: state.cursor, end };
 			continue;
 		}
 		await takePage(
@@ -835,7 +840,7 @@ async function walkQueryPages(
 		}
 		if (next === "end") return "end";
 		moveTo(plan, state, next);
-		doubtedAt = null;
+		doubt = null;
 		previousMore = true;
 		acceptedPages += 1;
 	}

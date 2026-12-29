@@ -10367,14 +10367,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/facebook/collect.ts",
-			line: 1151,
+			line: 1156,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "Items go out in list order; whether an item is read at all depends on the ids already met.",
 		},
 		{
 			path: "connectors/facebook/collect.ts",
-			line: 1885,
+			line: 1890,
 			column: 4,
 			category: "ordered_browser_interaction",
 			note: "The lists share one browser page, so one list is opened and read after the other.",
@@ -13944,7 +13944,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/facebook/collect.test.ts",
-			line: 596,
+			line: 618,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",
