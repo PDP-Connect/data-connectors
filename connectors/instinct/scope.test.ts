@@ -1166,3 +1166,15 @@ test("since: a rate limit ends requests and keeps the newest events already read
 	assert.ok(ids(result, "chat_events").includes("a-29"));
 	assert.ok(result.messages.some((m) => m.type === "DETAIL_GAP" && m.record_key === CHAT_A));
 });
+
+test("a chats-only rate limit holds unverified activity dates and reports incomplete coverage", async () => {
+	const result = await run({
+		collectionMode: "incremental",
+		scopes: { chats: {} },
+		historyAnswerFor: { chatId: CHAT_B, json: {}, status: 429 },
+	});
+	assert.equal(result.calls.filter((op) => op === "InstinctChatHistory").length, 1);
+	assert.deepEqual(ids(result, "chats"), []);
+	const coverage = result.messages.find((m) => m.type === "DETAIL_COVERAGE" && m.stream === "chats");
+	assert.deepEqual([coverage?.considered, coverage?.covered], [2, 0]);
+});

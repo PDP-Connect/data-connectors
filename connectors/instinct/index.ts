@@ -2506,6 +2506,13 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 			})
 			.map(({ id }) => id),
 	);
+	// A chats-only sync has no event gaps to report the rate limit. Hold
+	// the refused chat and every unasked chat rather than send empty dates.
+	if (!wantEvents && !bounded) {
+		for (const [id, window] of windows) {
+			if (window.kind === "gap" && window.reason === "rate_limited") held.add(id);
+		}
+	}
 	const records = chats
 		.filter((chat) => !held.has(chat.id))
 		.map((chat) => {
@@ -2538,7 +2545,9 @@ async function collectChatStreams(args: CollectInstinctArgs): Promise<void> {
 		ctx: args,
 		considered: records.length + held.size,
 		covered: records.length,
-		message: `Instinct did not answer with the messages of ${String(held.size)} chat(s), so it is unknown whether they fall in the time range. The other chats are saved, and the next sync asks again.`,
+		message: bounded
+			? `Instinct did not answer with the messages of ${String(held.size)} chat(s), so it is unknown whether they fall in the time range. The other chats are saved, and the next sync asks again.`
+			: `Instinct asked to slow down, so the next sync will check the activity of ${String(held.size)} chat(s) again.`,
 		reason: "instinct_chat_unavailable_deferred",
 		stream: "chats",
 		notedInState: true,
