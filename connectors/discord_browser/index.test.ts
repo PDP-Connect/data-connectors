@@ -3172,7 +3172,7 @@ test("a server entry that cannot be read keeps the saved places and is said", as
 			.skips()
 			.some((skip) =>
 				String(skip.message).includes(
-					"1 Discord server or message could not be read",
+					"1 Discord server could not be read",
 				),
 			),
 	);
@@ -3276,4 +3276,22 @@ test("a full refresh of the desktop app keeps the messages of a server whose ent
 		);
 	}
 	assert.deepEqual(syncs[3]?.keys.messages?.sort(), ids([...inA, ...inB]));
+});
+
+test("an unreadable server and an unreadable message have separate counts", async () => {
+	const all = messagesBy(OWNER, 4);
+	const fake = fakeDiscord({
+		respond: discordApi({ [SERVER_A]: all }, (path) => {
+			if (path === "/users/@me/guilds") return ok([{ id: SERVER_A }, {}]);
+			if (!path.includes("/messages/search")) return undefined;
+			return ok({
+				total_results: all.length,
+				messages: all.map((row, index) => index === 1 ? [{ hit: true }] : [row]),
+			});
+		}),
+	});
+	const h = harness(fake, ["messages"]);
+	await collectDiscordBrowser(h.ctx, fast());
+	assert.ok(h.skips().some((skip) =>
+		String(skip.message).includes("1 server and 1 message")));
 });

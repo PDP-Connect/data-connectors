@@ -3437,7 +3437,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/discord_browser/index.ts",
-			line: 1690,
+			line: 1689,
 			column: 3,
 			category: "provider_pacing_backpressure",
 			note: "Servers are searched one at a time from the queue, within the run's server, message and request limits.",

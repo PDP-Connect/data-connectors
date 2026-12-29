@@ -1598,13 +1598,12 @@ export async function collectMessageInventory(
 	const placeCtx: typeof ctx = keepsList
 		? { ...ctx, emit: (m) => (m.type === "STATE" ? Promise.resolve() : ctx.emit(m)) }
 		: ctx;
+	const names = unreadServers > 0
+		? { one: "Discord server", many: "Discord servers" }
+		: { one: "Discord message", many: "Discord messages" };
 	const place = openPlace(placeCtx, {
 		deferredReason: "discord_run_limit_deferred",
-		// An unreadable server entry is owed beside the messages.
-		names:
-			unreadServers > 0
-				? { one: "Discord server or message", many: "Discord servers or messages" }
-				: { one: "Discord message", many: "Discord messages" },
+		names,
 		stream: MESSAGES,
 		timeField: { field: "timestamp", format: "date-time" },
 		unreadable: (message) =>
@@ -1931,6 +1930,15 @@ export async function collectMessageInventory(
 				? `Finished this Discord run: ${plural(saved, "message", "messages")} saved, ${plural(waiting, "server", "servers")} still to search`
 				: `Finished reading Discord: ${plural(saved, "message", "messages")} saved`,
 	});
+	// The shared place counts both kinds of entry together. Give its
+	// notice the breakdown, including messages rejected during delivery.
+	if (unreadServers > 0) {
+		const { ids, more } = part.owed();
+		const unreadMessages = ids.length + more - unreadServers;
+		if (unreadMessages > 0) {
+			names.many = `Discord entries (${plural(unreadServers, "server", "servers")} and ${plural(unreadMessages, "message", "messages")})`;
+		}
+	}
 	await place.close();
 }
 
