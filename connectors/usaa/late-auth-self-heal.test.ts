@@ -1035,6 +1035,7 @@ test("runInboxStream: inbox nav bounces to logon, repair fails → session-dead 
 test("runInboxStream: a message whose date was not read is saved but not counted as read", async () => {
 	await withFastTimers(async () => {
 		const run = makeHarness();
+		run.deps.host = { collectionMode: "incremental" };
 		const stored: unknown[] = [];
 		const emitRecord = run.deps.emitRecord;
 		run.deps.emitRecord = async (stream, data) => {
