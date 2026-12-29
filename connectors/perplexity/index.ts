@@ -2114,7 +2114,6 @@ export async function collectPerplexity(
 				resumed?.create_time ?? null,
 				read?.kind === "read" ? read.createTime : null,
 			) ?? createTimeKnown;
-		if (createTime !== null) createTimes.set(thread.id, createTime);
 		if (wantsConversations) {
 			await ctx.emitRecord("conversations", {
 				...conversationRecord(thread, createTime),
@@ -2277,7 +2276,9 @@ export async function collectPerplexity(
 	// A resumed walk sees the head and tail only. Count missing answers
 	// already noted between them, without counting a reread thread twice.
 	let carriedMissing = 0;
-	if (wantsMessages && storedEarly.listResume !== undefined) {
+	// A count alone cannot say which message IDs or dates were unreadable.
+	if (wantsMessages && storedEarly.listResume !== undefined &&
+		selection.resources === null && selection.range === null) {
 		const seen = new Set(listed.map((thread) => thread.id));
 		for (const [id, known] of stored) {
 			if (!seen.has(id) && known.unreadable_entries && insideCutoff(known.update_time, cutoff)) {
