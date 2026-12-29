@@ -2114,6 +2114,7 @@ export async function collectPerplexity(
 				resumed?.create_time ?? null,
 				read?.kind === "read" ? read.createTime : null,
 			) ?? createTimeKnown;
+		if (createTime !== null) createTimes.set(thread.id, createTime);
 		if (wantsConversations) {
 			await ctx.emitRecord("conversations", {
 				...conversationRecord(thread, createTime),

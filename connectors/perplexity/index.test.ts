@@ -3751,3 +3751,24 @@ test("a resumed library still counts a missing answer between the head and the s
 		assert.equal(Number(coverage.considered) - Number(coverage.covered), 1);
 	});
 });
+
+test("a conversation keeps the start date learned while its last answer was unfinished", async () => {
+	const entries = entriesOf(2);
+	const library = scriptedLibrary({
+		listPage: () => [{ ...threadItem(1, false), query_count: 2 }],
+		thread: () => Response.json({
+			entries: [entries[0], { ...entries[1], status: "IN_PROGRESS" }],
+			has_next_page: false,
+		}),
+	});
+	await withBrowser(library.serve, async () => {
+		const first = harness(ALL_STREAMS, page());
+		await collectPerplexity(first.ctx, { threadDelayMs: 0 });
+		assert.equal(first.records[0]?.data.create_time, instant(0));
+		const next = harness(["conversations"], page(), {
+			messages: stateCursor(first.messages, "messages"),
+		});
+		await collectPerplexity(next.ctx, { threadDelayMs: 0 });
+		assert.equal(next.records[0]?.data.create_time, instant(0));
+	});
+});
