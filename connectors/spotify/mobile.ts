@@ -69,6 +69,18 @@ export async function probeSpotifyMobileSession(page: Page): Promise<boolean> {
 	}
 }
 
+// Persisted-query hashes of the web player on 29 Dec 2026. The first run after
+// a sign-in on a phone kept finding none in the page, even after a reload,
+// while the session itself worked. These are used only for operations that all
+// three scans missed; a hash the player ships now always wins.
+export const SPOTIFY_FALLBACK_HASHES: Record<string, string> = {
+	profileAttributes: "08ffb4730af3746e04a8301396f20875dbbce10c75243803091a9274eacc8ac0",
+	userTopContent: "61b7353d3625780022dbc63d459eb64cd609e7e5e2a820f9160d65030efe2e15",
+	libraryV3: "83c39c86ce0bd2f045ba068154ef1bf7a75483951fa1c7f1bf28a77b9540f38c",
+	fetchPlaylist: "5c94045b048151be305a86df3e5c339309cbe07082e2f7975dbf14b055b06e6b",
+	fetchLibraryTracks: "087278b20b743578a6262c2b0b4bcd20d879c503cc359a2285baf083ef944240",
+};
+
 // This function is serialized into the target page along with the unchanged
 // collector. Each pump services at most ONE fetch (including its response body)
 // with a 12 s abort deadline. Retry sleeps and pagination never hold a bridge
@@ -77,6 +89,7 @@ function install(
 	collector: typeof spotifyPageCollector,
 	requested: string[],
 	key: string,
+	fallbackHashes: Record<string, string>,
 ): boolean {
 	type Pending = {
 		input: RequestInfo | URL;
@@ -131,7 +144,7 @@ function install(
 		},
 	};
 	(globalThis as unknown as Record<string, unknown>)[key] = job;
-	void collector(requested, queuedFetch).then(
+	void collector(requested, queuedFetch, {}, fallbackHashes).then(
 		(data) => { if (!disposed) result = JSON.stringify(data); },
 		(error) => { failure = error instanceof Error ? error.message : String(error); },
 	);
@@ -223,7 +236,8 @@ async function collectSpotifyMobileDocument(page: Page, streams: string[]): Prom
 	// Lexically bind esbuild's named-function helper without modifying globals.
 	const source = "(() => { const __name = (target) => target; return (" +
 		install.toString() + ")((" + spotifyPageCollector.toString() + ")," +
-		JSON.stringify(streams) + "," + JSON.stringify(key) + "); })()";
+		JSON.stringify(streams) + "," + JSON.stringify(key) + "," +
+		JSON.stringify(SPOTIFY_FALLBACK_HASHES) + "); })()";
 	if (source.length > 65_536) throw new Error("spotify_mobile_evaluate_source_too_large");
 	try {
 		if (await page.evaluate(source) !== true) throw new Error("spotify_mobile_install_failed");

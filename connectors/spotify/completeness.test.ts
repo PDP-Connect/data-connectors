@@ -12,7 +12,7 @@ import { setConnectorDiagnosticSink } from "../../packages/polyfill-connectors/s
 import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { completeSourceFields } from "./__fixtures__/complete-source-fields.ts";
 import { hasSpotifyEndProof, hasSpotifyTerminalBoundary } from "./completion-evidence.ts";
-import { spotifyCollect } from "./index.ts";
+import { spotifyCollect } from "./index.ts"; import { collectSpotifyMobileData } from "./mobile.ts";
 import { validateRecord } from "./schemas.ts";
 
 const HASHES = {
@@ -79,7 +79,7 @@ async function collectSavedTracks(
 		/** More loaded script URLs after bundle.js (serve their bodies via `chunks`). */
 		extraScripts?: string[];
 		pathname?: string;
-		requested?: string[];
+		requested?: string[]; phone?: boolean;
 		profileEnrichment?: unknown;
 		/** One status for every answer, or one per request; "dropped" is a lost connection. */
 		profileEnrichmentStatus?: number | Array<number | "dropped">;
@@ -225,8 +225,8 @@ async function collectSavedTracks(
 				},
 				page: {
 					goto: () => Promise.resolve(null),
-					evaluate: (source: string) =>
-						(0, eval)(source) as Promise<unknown>,
+					evaluate: (source: string | ((arg: unknown) => unknown), arg?: unknown) =>
+						(typeof source === "string" ? (0, eval)(source) : source(arg)) as Promise<unknown>,
 				} as never,
 				progress: () => Promise.resolve(),
 				requested: new Map<string, StreamScope>(
@@ -235,7 +235,7 @@ async function collectSavedTracks(
 						{ name },
 					]),
 				),
-			});
+			}, options.phone ? collectSpotifyMobileData : undefined);
 		} catch (error) {
 			options.onFailure?.({ emittedRecords, messages });
 			throw error;
@@ -3695,4 +3695,37 @@ test("the main player is read first from the service worker list when the page i
 	});
 	assert.deepEqual(result.chunkRequests, [`${cdn}/web-player.0605686e.js`]);
 	assert.deepEqual(result.requests, [0]);
+});
+
+// The phone's job is pumped through real timers, so only the 3 s pause between
+// scans is cut short.
+async function withShortScanWaits<T>(run: () => Promise<T>): Promise<T> {
+	const original = globalThis.setTimeout;
+	globalThis.setTimeout = ((callback: () => void, ms?: number) =>
+		original(callback, ms === 3000 ? 0 : ms)) as typeof globalThis.setTimeout;
+	try {
+		return await run();
+	} finally {
+		globalThis.setTimeout = original;
+	}
+}
+
+test("a phone that finds no query hashes in the page uses the built-in ones and still collects", async () => {
+	const { result, diagnostics } = await captureDiagnostics(() =>
+		withShortScanWaits(() =>
+			collectSavedTracks(() => savedResponse([], 0), { bundle: () => "", phone: true }),
+		),
+	);
+	assert.deepEqual(result.requests, [0]);
+	// One page load is enough: no second load and scan.
+	assert.equal(result.bundleRequests, 3);
+	assert.ok(diagnostics.some((line) => line.includes("fetchLibraryTracks:built-in")));
+});
+
+test("a phone prefers the hash the page ships over the built-in one", async () => {
+	const { result, diagnostics } = await captureDiagnostics(() =>
+		collectSavedTracks(() => savedResponse([], 0), { phone: true }),
+	);
+	assert.deepEqual(result.requests, [0]);
+	assert.ok(diagnostics.some((line) => line.includes("fetchLibraryTracks:scripts")));
 });
