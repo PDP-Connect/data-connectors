@@ -2349,15 +2349,28 @@ export async function emitBalancesDetailCoverage(
 	deps: EmitDeps,
 	outcomes: readonly AccountDetailOutcome[],
 ): Promise<void> {
-	if (!(deps.wantsBalances && deps.wantsAccounts)) {
-		return;
+	if (!deps.wantsBalances) return;
+	if (outcomes.some((outcome) => outcome.balanceDateUnreadable)) {
+		await deps.emit({
+			type: "SKIP_RESULT",
+			stream: "balances",
+			reason: "qfx_balance_date_unreadable",
+			message:
+				"A balance in the bank download had no usable date, so it could not be saved.",
+			recovery_hint: { action: "retry_by_runtime", retryable: true },
+		});
 	}
+	if (!deps.wantsAccounts) return;
 	await deps.emit(
 		buildKnownDetailCoverage({
 			stream: "balances",
 			stateStream: "accounts",
 			outcomes: outcomes.map((outcome) => {
-				if (outcome.balanceEmitted === false || outcome.kind === "gap") {
+				if (
+					outcome.balanceDateUnreadable ||
+					outcome.balanceEmitted === false ||
+					outcome.kind === "gap"
+				) {
 					return {
 						kind: outcome.balanceEmitted ? "hydrated" : "unaccounted",
 						accountId: outcome.accountId,
@@ -2506,6 +2519,7 @@ export type AccountDetailOutcome = {
 	accountId: string;
 	/** True if accepted, false if refused, undefined if no balance was offered. */
 	balanceEmitted?: boolean | undefined;
+	balanceDateUnreadable?: true | undefined;
 } & (
 		| { kind: "hydrated" }
 		| { kind: "no_activity" }
@@ -2667,7 +2681,8 @@ export async function processParsedAccountQfx(
 	parsed: unknown,
 	progressLabel = "?/?",
 ): Promise<AccountDetailOutcome> {
-	const { transactions, balance, integrity } = extractFromQfx(parsed);
+	const { transactions, balance, balanceDateUnreadable, integrity } =
+		extractFromQfx(parsed);
 	// Keep valid records, but never advance this account past a row that was
 	// not read (malformed) or not accepted (rejected by the stream schema).
 	// Rows are emitted against an isolated cursor map that is copied back only
@@ -2695,24 +2710,30 @@ export async function processParsedAccountQfx(
 	}
 
 	let balanceEmitted: boolean | undefined;
-	if (deps.wantsBalances && balance) {
-		balanceEmitted = false;
-		await deps.emitRecord(
-			"balances",
-			{
-				id: `${account.internal_id}|${balance.as_of}`,
-				account_id: account.internal_id,
-				as_of: balance.as_of,
-				ledger_balance_cents: balance.ledger_cents,
-				available_balance_cents: balance.available_cents,
-				currency: balance.currency,
-			},
-			{
+	const balanceRange = deps.requested.get("balances")?.time_range;
+	// A balance has no saved position. Passing an excluded balance to the
+	// runtime would hold the unrelated transaction position at an until bound.
+	if (
+		deps.wantsBalances &&
+		balance &&
+		(!balanceRange || !isOutsideTimeRange(balanceRange, balance.as_of, "date-time"))
+	) {
+		const record = {
+			id: `${account.internal_id}|${balance.as_of}`,
+			account_id: account.internal_id,
+			as_of: balance.as_of,
+			ledger_balance_cents: balance.ledger_cents,
+			available_balance_cents: balance.available_cents,
+			currency: balance.currency,
+		};
+		if (deps.isRecordSelected?.("balances", record) !== false) {
+			balanceEmitted = false;
+			await deps.emitRecord("balances", record, {
 				beforeEmit: async () => {
 					balanceEmitted = true;
 				},
-			},
-		);
+			});
+		}
 	}
 
 	await deps.emit({
@@ -2736,11 +2757,17 @@ export async function processParsedAccountQfx(
 			reason: "temporary_unavailable",
 			errorClass: "qfx_partial_parse",
 			balanceEmitted,
+			balanceDateUnreadable,
 		};
 	}
 	// Reached and parsed (even a 0-transaction QFX is real coverage of this
 	// account's ledger for the window).
-	return { kind: "hydrated", accountId: account.internal_id, balanceEmitted };
+	return {
+		kind: "hydrated",
+		accountId: account.internal_id,
+		balanceEmitted,
+		balanceDateUnreadable,
+	};
 }
 
 /**

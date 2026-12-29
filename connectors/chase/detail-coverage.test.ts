@@ -35,7 +35,12 @@ import type {
 	EmittedMessage,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
-import { makeEmitRecord } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	consentTimeFieldResolver,
+	makeEmitRecord,
+	withholdsBoundedProgress,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import { makeRecordingEmit } from "../../packages/polyfill-connectors/src/test-harness.ts";
 import {
 	type AccountDetailOutcome,
@@ -1043,4 +1048,124 @@ test("a rejected balance leaves balance coverage partial while valid transaction
 	assert.deepEqual(coverage.required_keys, [QFX_ACCOUNT.internal_id]);
 	assert.deepEqual(coverage.hydrated_keys, []);
 	assert.equal(coverage.gap_keys, undefined);
+});
+
+function balanceQfx(balanceBlock: "missing-date" | "refused" | "valid"): unknown {
+	return {
+		OFX: {
+			BANKMSGSRSV1: {
+				STMTTRNRS: {
+					STMTRS: {
+						CURDEF: "USD",
+						BANKTRANLIST: {
+							STMTTRN: {
+								DTPOSTED: "20260415",
+								TRNAMT: "-12.34",
+								FITID: "valid-1",
+							},
+						},
+						LEDGERBAL: {
+							BALAMT: balanceBlock === "refused" ? "125000000.50" : "125.50",
+							...(balanceBlock === "missing-date" ? {} : { DTASOF: "20260422120000" }),
+						},
+					},
+				},
+			},
+		},
+	};
+}
+
+async function balanceSync(
+	parsed: unknown,
+	balanceRange?: StreamScope["time_range"],
+	previous?: TransactionsStateShape,
+) {
+	const { deps, messages } = makeHarness({
+		wantsBalances: true,
+		...(previous ? { txState: previous } : {}),
+		maxSeenByAccount: { ...previous?.per_account },
+	});
+	deps.transactionsFingerprintCursor = openFingerprintCursor(previous, {
+		excludeFromFingerprint: ["source"],
+	});
+	deps.requested.set("balances", {
+		name: "balances",
+		...(balanceRange ? { time_range: balanceRange } : {}),
+	});
+	const emit = deps.emit;
+	const runtime = makeEmitRecord({
+		requested: deps.requested,
+		emit,
+		emittedAt: FROZEN_EMITTED_AT,
+		validateRecord,
+		isTombstone: undefined,
+		timeRangeFieldFor: consentTimeFieldResolver("chase"),
+	});
+	deps.emitRecord = runtime.emit;
+	deps.isRecordSelected = runtime.isSelected;
+	deps.emit = async (message) => {
+		if (!withholdsBoundedProgress(message, runtime.withheldAtOrAfterUntil)) {
+			await emit(message);
+		}
+	};
+	await runTransactionsAndBalances(
+		deps,
+		{} as Parameters<typeof runTransactionsAndBalances>[1],
+		[QFX_ACCOUNT],
+		(actualDeps, _page, account) =>
+			processParsedAccountQfx(actualDeps, account, "all", parsed),
+	);
+	await emitTransactionsStateIfAny(deps);
+
+	const position = messages.find(
+		(message) => message.type === "STATE" && message.stream === "transactions",
+	);
+	const coverage = messages.find(
+		(message) => message.type === "DETAIL_COVERAGE" && message.stream === "balances",
+	);
+	return {
+		messages,
+		records: messages.flatMap((message) =>
+			message.type === "RECORD" ? [message.stream] : [],
+		),
+		saved: position?.type === "STATE" ? position.cursor as TransactionsStateShape : undefined,
+		covered: coverage?.type === "DETAIL_COVERAGE" ? coverage.covered : undefined,
+	};
+}
+
+test("an undated balance is reported while the transactions and their place are saved", async () => {
+	const sync = await balanceSync(balanceQfx("missing-date"));
+	assert.deepEqual(sync.records, ["transactions"]);
+	assert.equal(sync.saved?.per_account?.[QFX_ACCOUNT.internal_id]?.max_seen_date, "2026-04-15");
+	assert.equal(sync.covered, 0);
+	assert.ok(sync.messages.some(
+		(message) => message.type === "SKIP_RESULT" && message.stream === "balances"
+			&& message.reason === "qfx_balance_date_unreadable",
+	));
+});
+
+test("a balance beyond the selected dates keeps the transaction place and arrives when included", async () => {
+	const parsed = balanceQfx("valid");
+	const first = await balanceSync(parsed, { until: "2026-04-22T12:00:00Z" });
+	assert.deepEqual(first.records, ["transactions"]);
+	assert.equal(first.saved?.per_account?.[QFX_ACCOUNT.internal_id]?.max_seen_date, "2026-04-15");
+	assert.equal(first.covered, 1);
+	assert.ok(!first.messages.some(
+		(message) => message.type === "SKIP_RESULT" && message.stream === "balances",
+	));
+
+	const next = await balanceSync(parsed, { until: "2026-04-23T00:00:00Z" }, first.saved);
+	assert.deepEqual(next.records, ["balances"]);
+	assert.equal(next.covered, 1);
+});
+
+test("a real balance schema refusal reports the balance and keeps the transaction place", async () => {
+	const sync = await balanceSync(balanceQfx("refused"));
+	assert.deepEqual(sync.records, ["transactions"]);
+	assert.equal(sync.saved?.per_account?.[QFX_ACCOUNT.internal_id]?.max_seen_date, "2026-04-15");
+	assert.equal(sync.covered, 0);
+	assert.ok(sync.messages.some(
+		(message) => message.type === "SKIP_RESULT" && message.stream === "balances"
+			&& message.reason === "shape_check_failed",
+	));
 });
