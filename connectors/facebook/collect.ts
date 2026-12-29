@@ -747,7 +747,7 @@ async function walkQueryPages(
 		return "stopped";
 	};
 	let provedPlace = false;
-	let doubt: { cursor: string; healthyEmpty: boolean } | null = null;
+	let doubtedAt: string | null = null;
 	let previousMore = first?.pageInfo?.hasNextPage === true;
 	let acceptedPages = 0;
 	for (let page = 0; page < plan.maxPages; page += 1) {
@@ -796,13 +796,13 @@ async function walkQueryPages(
 		}
 		provedPlace = state.continued;
 		const { connection, payload } = answer;
-		// Confirm a doubtful continuation once at exactly the same cursor. An
-		// empty terminal reply with a null end cursor is also a shape a healthy
-		// list can use: accept only when both answers agree on that shape.
+		// Confirm a doubtful page once at exactly the same cursor. An end that
+		// Facebook gives twice is believed; "more follows" without anything new
+		// is not.
 		const emptyEnd =
 			connection.edges.length === 0 &&
 			connection.pageInfo?.hasNextPage === false;
-		const repeated = state.cursor !== null && doubt?.cursor === state.cursor;
+		const repeated = state.cursor !== null && doubtedAt === state.cursor;
 		const knownEnd =
 			connection.edges.length > 0 && connection.pageInfo?.hasNextPage === false;
 		const noProgressMore =
@@ -815,17 +815,9 @@ async function walkQueryPages(
 			(knownEnd || (previousMore && emptyEnd) || noProgressMore) &&
 			!repeated
 		) {
-			doubt = {
-				cursor: state.cursor,
-				healthyEmpty: emptyEnd && connection.pageInfo?.endCursor === null,
-			};
+			doubtedAt = state.cursor;
 			continue;
 		}
-		const unprovenEmptyEnd =
-			repeated &&
-			previousMore &&
-			emptyEnd &&
-			(!doubt?.healthyEmpty || connection.pageInfo?.endCursor !== null);
 		await takePage(
 			plan,
 			state,
@@ -835,11 +827,6 @@ async function walkQueryPages(
 		if (plan.stopAfterPage?.()) return "end";
 		let next: string;
 		try {
-			if (unprovenEmptyEnd)
-				throw facebookError(
-					ERROR_CLASSES.incomplete,
-					`${plan.stream}: an empty page was repeated after the list said more follows; the end is not proven`,
-				);
 			next = nextCursor(plan, state, connection, added, restartedFromTop);
 		} catch (error) {
 			// Past the first page, stop before this one: the place reached stands.
@@ -848,7 +835,7 @@ async function walkQueryPages(
 		}
 		if (next === "end") return "end";
 		moveTo(plan, state, next);
-		doubt = null;
+		doubtedAt = null;
 		previousMore = true;
 		acceptedPages += 1;
 	}

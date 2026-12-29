@@ -409,15 +409,12 @@ describe("collectFacebook", () => {
 		assert.notEqual(cursors[1], cursors[2]);
 	});
 
-	it("does not accept a repeated suspicious empty end with a non-null end cursor", async () => {
+	it("believes an empty end that Facebook gives twice, whatever its end cursor", async () => {
 		const { h, cursors } = await fakeFriends(18, () => "empty_end");
 		assert.equal(h.records.length, 8);
 		assert.equal(cursors.length, 2);
 		assert.equal(cursors[0], cursors[1]);
-		assert.match(
-			h.failures[0]?.message ?? "",
-			/^facebook_list_not_proven_complete:/,
-		);
+		assert.deepEqual(h.failures, []);
 	});
 
 	it("retries a middle page that adds nothing despite promising more", async () => {
