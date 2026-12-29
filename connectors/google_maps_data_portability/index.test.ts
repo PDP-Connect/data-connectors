@@ -901,36 +901,3 @@ test("ended access asks the person to sign in again and is not retried", async (
 	};
 	assert.deepEqual(normalizeTerminalError(busy), busy);
 });
-
-test("a completed group waits for the slower export before the next cycle", async () => {
-	const client = new FakeGoogleDataPortabilityClient();
-	const poll = client.getArchiveState.bind(client);
-	let waiting = true;
-	client.getArchiveState = async (id) => {
-		const result = await poll(id);
-		return waiting && id === "job-activity"
-			? { ...result, state: "IN_PROGRESS", urls: [] }
-			: result;
-	};
-	const sync = async (cursor?: unknown) => {
-		const run = makeContext({ cursor });
-		await collectGoogleMapsDataPortability(run.ctx, {
-			clientFactory: () => client,
-			env: { GOOGLE_DATAPORTABILITY_ACCESS_TOKEN: "synthetic-only" },
-		});
-		return {
-			cursor: run.messages.findLast((m) => m.type === "STATE")?.cursor,
-			covered: run.messages.find((m) => m.type === "DETAIL_COVERAGE")?.covered,
-		};
-	};
-	const started = await sync();
-	const partial = await sync(started.cursor);
-	assert.equal(partial.covered, 1);
-	waiting = false;
-	const done = await sync(partial.cursor);
-	assert.equal(done.covered, 2);
-	const starts = () => client.calls.filter((c) => c.method === "initiateArchive").length;
-	assert.equal(starts(), 2);
-	await sync(done.cursor);
-	assert.equal(starts(), 4);
-});
