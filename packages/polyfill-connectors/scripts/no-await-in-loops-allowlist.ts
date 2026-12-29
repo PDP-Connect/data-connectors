@@ -7440,6 +7440,13 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 			note: "waitForBarrier(): test waits for the fixture writer's ordered filesystem barrier",
 		},
 		{
+			path: "connectors/whatsapp_web/page-reload.test.ts",
+			line: 316,
+			column: 4,
+			category: "test_assertion_sequencing",
+			note: "Each unusable backup replaces the one before it and is judged by its own sync.",
+		},
+		{
 			path: "connectors/whatsapp_web/backup-media.ts",
 			line: 298,
 			column: 4,

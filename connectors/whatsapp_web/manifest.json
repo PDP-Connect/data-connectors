@@ -32,6 +32,38 @@
 			}
 		}
 	},
+	"setup": {
+		"modality": "static_secret",
+		"credential_capture": {
+			"required": false,
+			"kind": "secret_bundle",
+			"label": "WhatsApp backup",
+			"description": "Optional. With the encrypted backup of your phone, all your older messages come at once, and with its Media folder also your photos, videos and files. Give both, or leave both blank: then WhatsApp comes from the linked browser only. They are used only for this connection.",
+			"submit_label": "Save the backup details and start collection",
+			"fields": [
+				{
+					"name": "backup_folder",
+					"label": "Folder with the WhatsApp backup",
+					"type": "text",
+					"required": true,
+					"secret": true,
+					"autocomplete": "off",
+					"help_text": "The full path of the WhatsApp folder copied from your phone, on the computer that runs the sync. It holds msgstore.db.crypt15, directly or in Databases, and the Media folder.",
+					"env": ["WHATSAPP_BACKUP_DIR"]
+				},
+				{
+					"name": "backup_key",
+					"label": "64-digit backup key",
+					"type": "password",
+					"required": true,
+					"secret": true,
+					"autocomplete": "off",
+					"help_text": "The 64 characters WhatsApp shows when you turn on the encrypted backup with a key instead of a password. Spaces do not matter.",
+					"env": ["WHATSAPP_BACKUP_KEY"]
+				}
+			]
+		}
+	},
 	"capabilities": {
 		"record_identity": {
 			"generation": 1

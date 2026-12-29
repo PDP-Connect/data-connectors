@@ -833,6 +833,35 @@ test("two gmail connections run with distinct injected secrets, scoped per run, 
 });
 
 /**
+ * WhatsApp saves no sign-in at all: its optional values open a backup file. It
+ * declares no `auth`, so the runtime never asks for them, and a person always
+ * signs in by scanning the QR code in the browser.
+ */
+test("(b) WhatsApp's optional values are a backup's, and never stand for its sign-in", () => {
+	const manifest = JSON.parse(
+		readFileSync(manifestPath("whatsapp_web"), "utf8"),
+	) as {
+		capabilities?: { human_interaction?: string[] };
+		setup?: {
+			credential_capture?: {
+				required?: unknown;
+				fields?: { env?: string[] }[];
+			};
+		};
+	};
+	const source = readFileSync(connectorEntrypoint("whatsapp_web"), "utf8");
+	const capture = manifest.setup?.credential_capture;
+	assert.equal(capture?.required, false);
+	assert.deepEqual(
+		capture?.fields?.flatMap((field) => field.env ?? []),
+		["WHATSAPP_BACKUP_DIR", "WHATSAPP_BACKUP_KEY"],
+	);
+	assert.deepEqual(manifest.capabilities?.human_interaction, ["manual_action"]);
+	assert.doesNotMatch(source, /^\s*(auth|authOptional)[:,]/mu);
+	assert.match(source, /^\s*ensureSession,$/mu);
+});
+
+/**
  * (b) of the 2026-08-26 owner ruling: "any connector in a mode that cannot
  * complete unattended must say 'needs you to sign in' with a reachable
  * handoff, never 'Setup never completed'."
@@ -843,7 +872,7 @@ test("two gmail connections run with distinct injected secrets, scoped per run, 
  * Keep this exception pinned to those connector behaviors so another optional
  * capture cannot strand an owner on an unattended login page.
  */
-test("(b) only H-E-B and Goodreads may use optional capture because a person can reach browser sign-in", () => {
+test("(b) only H-E-B, Goodreads and WhatsApp may use optional capture because a person can reach browser sign-in", () => {
 	const optional = Object.keys(STATIC_SECRET_CONNECTOR_REGISTRY).filter(
 		(connectorId) => isStaticSecretCaptureOptional(connectorId),
 	);
@@ -851,7 +880,7 @@ test("(b) only H-E-B and Goodreads may use optional capture because a person can
 		goodreads: /manualBrowserLogin/u,
 		heb: /ensureHebSession/u,
 	};
-	assert.deepEqual(optional, Object.keys(handoffs));
+	assert.deepEqual(optional, [...Object.keys(handoffs), "whatsapp-web"]);
 	for (const [connectorId, handoff] of Object.entries(handoffs)) {
 		const manifest = JSON.parse(
 			readFileSync(manifestPath(connectorId), "utf8"),
