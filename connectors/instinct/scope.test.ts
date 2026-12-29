@@ -179,7 +179,7 @@ interface RunOptions {
 	/** A chat whose every history read answers with a GraphQL error. */
 	readonly failHistoryFor?: string;
 	/** A chat whose every history read answers with this body. */
-	readonly historyAnswerFor?: { chatId: string; json: unknown };
+	readonly historyAnswerFor?: { chatId: string; json: unknown; status?: number };
 	/** A chat whose newest window is empty but has a cursor to older ones. */
 	readonly emptyFirstWindowFor?: string;
 	readonly histories?: Readonly<Record<string, readonly ChatEvent[]>>;
@@ -217,7 +217,7 @@ async function run(options: RunOptions): Promise<Run> {
 		) {
 			return Promise.resolve({
 				json: answer.json,
-				status: 200,
+				status: answer.status ?? 200,
 			});
 		}
 		if (
@@ -1152,4 +1152,17 @@ test("since: a chat that never loaded does not block other chats or their messag
 	const retry = await run({ scopes, state: first.nextState });
 	assert.ok(ids(retry, "chats").includes(CHAT_B));
 	assert.ok(ids(retry, "chat_events").includes("b-1"));
+});
+
+test("since: a rate limit ends requests and keeps the newest events already read", async () => {
+	const since = { time_range: { since: iso(T0) } };
+	const result = await run({
+		collectionMode: "incremental",
+		scopes: CHATS_AND_EVENTS(since, since),
+		histories: { [CHAT_B]: defaultHistories()[CHAT_A]! },
+		historyAnswerFor: { chatId: CHAT_A, json: {}, status: 429 },
+	});
+	assert.equal(result.calls.filter((op) => op === "InstinctChatHistory").length, 2);
+	assert.ok(ids(result, "chat_events").includes("a-29"));
+	assert.ok(result.messages.some((m) => m.type === "DETAIL_GAP" && m.record_key === CHAT_A));
 });

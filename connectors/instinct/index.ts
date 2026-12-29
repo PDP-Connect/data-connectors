@@ -1648,6 +1648,7 @@ type HistoryWindow =
 	| ChatGap;
 
 type HistoryOutcome =
+	| { readonly kind: "limited"; readonly events: ChatEvent[]; readonly gap: ChatGap }
 	| {
 			/** Every event on the windows read, delivered or not. */
 			readonly events: ChatEvent[];
@@ -1798,7 +1799,9 @@ function historyWindowReader(args: CollectInstinctArgs): ReadWindow {
 	const budget = args.budget ?? startRunWallClockBudget();
 	let silent = 0;
 	let ended = false;
+	let limited: ChatGap | undefined;
 	return async (chatId, cursor, limit) => {
+		if (limited) return limited;
 		if (ended) {
 			return {
 				errorClass: INSTINCT_SERVER_ERROR,
@@ -1809,6 +1812,12 @@ function historyWindowReader(args: CollectInstinctArgs): ReadWindow {
 			};
 		}
 		const window = await readHistoryWindow(args, chatId, cursor, limit);
+		// Newest windows and older pages share this reader. A rate limit
+		// ends all requests, even for a chat already started.
+		if (window.kind === "gap" && window.reason === "rate_limited") {
+			limited = window;
+			return window;
+		}
 		const answered =
 			window.kind === "window" ||
 			window.errorClass !== INSTINCT_SERVER_ERROR ||
@@ -1897,7 +1906,9 @@ async function readChatHistory(
 			continue;
 		}
 		if (window.kind === "gap") {
-			return window;
+			return window.reason === "rate_limited" && read.size > 0
+				? { kind: "limited", events: [...read.values()], gap: window }
+				: window;
 		}
 		lastRead = cursor;
 		const readBefore = read.size;
@@ -2159,14 +2170,14 @@ async function hydrateChats(
 		const head = firstWindows.get(chatId);
 		const headIds = new Set(head?.kind === "window" ? head.events.slice(-CHAT_HISTORY_PAGE_SIZE).map((event) => event.id) : []);
 		const oldHead = new Map(Object.entries(headFingerprints?.[chatId] ?? {}));
-		const refreshHead = headFingerprints !== undefined && head?.kind === "window"
+		const refreshHead = outcome.kind !== "limited" && headFingerprints !== undefined && head?.kind === "window"
 			&& deliveredAll(outcome.events, plan);
 		const newHead = new Map([...oldHead].filter(([id]) => headIds.has(id)));
 		const records: RecordData[] = [];
 		for (const event of outcome.events.sort(byCreatedAt)) {
 			// The runtime would withhold it, and with it the place of this run. The
 			// place does not count it as delivered.
-			if (place !== null && isAfterRange(event, plan)) continue;
+			if ((place !== null || outcome.kind === "limited") && isAfterRange(event, plan)) continue;
 			const fresh = shouldEmitEvent(event, mark, plan);
 			const inHead =
 				refreshHead && headIds.has(event.id) && shouldEmitEvent(event, null, plan);
@@ -2212,6 +2223,12 @@ async function hydrateChats(
 			headFingerprints[chatId] = Object.fromEntries(newHead);
 		}
 		withheldFields += withheldInChat;
+		if (outcome.kind === "limited") {
+			await emitChatGap(args, chatId, outcome.gap);
+			gaps.push(chatId);
+			keepMark();
+			return;
+		}
 		if (outcome.kind === "paused") {
 			if (place !== null) {
 				next[chatId] = place;
