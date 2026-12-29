@@ -1423,12 +1423,12 @@ async function readDailyRows(
 				unreadable.push(day);
 		}
 		// loadFour answers every day of its window, a day with nothing on it too.
-		// An empty single-day answer also leaves out the entire requested day.
+		// One it leaves out among others was not read, nor was an owed one it leaves out again.
 		const absent: string[] = [];
 		const given = new Set(entries.map((entry) => entry.day));
 		if (
 			stream === "daily_activity" &&
-			(w.read || w.from === w.to || entries.some(({ day }) => day !== null && within(day, w)))
+			(w.read || entries.some(({ day }) => day !== null && within(day, w)))
 		) {
 			for (let day = w.from; day <= w.to; day = addDays(day, 1)) {
 				if (given.has(day)) continue;

@@ -2429,10 +2429,8 @@ test("a day Polar never gives is asked for on three days, then said once and clo
 		messages.push(String(skipsOf(out)[0]?.message));
 		owed.push((state as { owed?: unknown }).owed);
 	}
-	for (const message of messages.slice(0, 2))
+	for (const message of messages.slice(0, 3))
 		assert.match(message, /left 1 day\(s\) out .* ask for them again/u);
-	// The empty answer on the 6th also omits the new day itself.
-	assert.match(messages[2] ?? "", /left 2 day\(s\) out .* ask for them again/u);
 	assert.match(messages[3] ?? "", /has nothing for 1 day\(s\).*A full refresh/u);
 	assert.doesNotMatch(messages.join(" "), /not in the shape expected/u);
 	assert.deepEqual(messages.slice(4), ["undefined", "undefined"]);
@@ -2444,7 +2442,6 @@ test("a day Polar never gives is asked for on three days, then said once and clo
 			tried: "2026-11-06",
 			read: true,
 		},
-		{ from: "2026-11-06", to: "2026-11-06", tries: 1, tried: "2026-11-06", read: true },
 	]);
 });
 
@@ -2460,19 +2457,4 @@ test("a summary about another session leaves the session owed", async () => {
 	await collectPolarFlow(ctx, { sleep: instant }, NOW);
 	assert.equal(recordsOf(out, "training_sessions").length, 2);
 	assert.equal(skipsOf(out)[0]?.reason, "polar_flow_days_deferred");
-});
-
-test("the only day missing from an activity window is owed even for an empty answer", async () => {
-	const s = site({
-		data: fixtureData(),
-		override: (url) => url.startsWith("/api/activity-timeline/loadFour")
-			? Response.json({})
-			: undefined,
-	});
-	const { ctx, out } = context(s, ["daily_activity"], {}, {
-		daily_activity: { since: "2026-11-03", until: "2026-11-04" },
-	});
-	await collectPolarFlow(ctx, { sleep: instant }, NOW);
-	assert.equal(skipsOf(out)[0]?.reason, "polar_flow_days_deferred");
-	assert.match(String(skipsOf(out)[0]?.message), /left 1 day/);
 });
