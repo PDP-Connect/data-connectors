@@ -90,7 +90,7 @@ function madeUpOrders(): Order[] {
  * states the given number of orders, or none. A `stale` year shows its first
  * page again in place of its second, with the number of orders on it; the
  * value is the number its first page states. An `again` order looks as given
- * when a page past the end of its year shows it once more.
+ * on the first page past the end of its year, and as before on a later one.
  */
 function site(
 	source: readonly Order[],
@@ -172,7 +172,9 @@ function site(
 			if (stale.has(year) && start === PAGE) from = 0;
 			const rows = all
 				.slice(from, from + PAGE)
-				.map((o) => (start > lastPage ? { ...o, ...again.get(o.id) } : o));
+				.map((o) =>
+					start === lastPage + PAGE ? { ...o, ...again.get(o.id) } : o,
+				);
 			shown = rows.length;
 			let count = sameTen ? all.length : (lastPageAgain.get(year) ?? null);
 			if (stale.has(year)) {
@@ -1352,6 +1354,15 @@ test("an order shown again with a new status is stored with it", async () => {
 		1,
 		"an unchanged order is opened once",
 	);
+});
+
+test("an order shown a third time is stored as it was shown last", async () => {
+	const id = orderId(2024, 2);
+	const p = person(SERVER, false, tenYears([1, 1, 3]));
+	p.lastPageAgain.set(2024, null);
+	p.again.set(id, { status: "Delayed" });
+	await p.sync(ALL, REAL_LIMIT);
+	assert.equal(p.orderRecord(id)?.delivery_status, "Shipped");
 });
 
 test("a page shown again with a smaller number of orders does not end the year", async () => {

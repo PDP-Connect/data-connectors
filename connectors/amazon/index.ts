@@ -4412,8 +4412,8 @@ export async function runYear(
 	let statedOrders: number | null = null;
 	// The orders this year has shown, to tell a page that shows them again.
 	const shown = new Set(position.last_order_ids);
-	// Their cards as this walk read them, to tell one that comes again changed.
-	const cardsRead = new Set<string>();
+	// The last card this walk read of each, to tell one that comes again changed.
+	const lastCards = new Map<string, string>();
 	// A page is counted short at most once in one sync, however often the
 	// walk opens it while finding its place or starting the year again.
 	const countedThisSync = options.countedShortPages ?? new Set<string>();
@@ -4485,7 +4485,7 @@ export async function runYear(
 					// stands further on because an order came back on a page already
 					// read. No later run opens this year, so read it from the top.
 					shown.clear();
-					cardsRead.clear();
+					lastCards.clear();
 					fromTop = true;
 					position = {
 						last_order_ids: [],
@@ -4540,11 +4540,13 @@ export async function runYear(
 				: 0;
 			const nothingNew = repeated > 0 && repeated === orders.length;
 			const toRead = processedAll
-				? orders.filter((order) => !cardsRead.has(JSON.stringify(order)))
+				? orders.filter(
+						(order) => lastCards.get(order.orderId) !== JSON.stringify(order),
+					)
 				: orders;
 			for (const order of listed.orders) {
 				shown.add(order.orderId);
-				cardsRead.add(JSON.stringify(order));
+				lastCards.set(order.orderId, JSON.stringify(order));
 			}
 			const pageUndated =
 				unreadableCards +
