@@ -2030,6 +2030,7 @@ export async function emitOrdersCoverage(
 	deps: EmitDeps,
 	coverage: OrdersCoverage,
 ): Promise<void> {
+	considerOwedOrders(deps, coverage);
 	await emitDetailCoverage(deps, {
 		stream: "orders",
 		stateStream: "orders",
@@ -3188,12 +3189,6 @@ export async function drainWaitingOrders(
 	// With items left out, or only some of them chosen, only the orders whose
 	// own record is owed are read.
 	const wantsItems = deps.wantsItems && !deps.itemResourcesRestricted;
-	const isOwed = (orderId: string): boolean => {
-		const held = deps.hydratedOrders?.get(orderId);
-		return (
-			held !== undefined && decodeHydrationEvidence(held).ordersOwed === true
-		);
-	};
 	const queue = waitingOrderQueue(
 		waiting,
 		deps.waitingFailed,
@@ -3202,7 +3197,7 @@ export async function drainWaitingOrders(
 		(order) =>
 			!flags.openedOrders?.has(order.orderId) &&
 			ofThisStore(deps, order) &&
-			(wantsItems || isOwed(order.orderId)),
+			(wantsItems || isRecordOwed(deps, order.orderId)),
 	);
 	flags.maxDetailAttempts =
 		AMAZON_DETAIL_PAGES_PER_RUN + AMAZON_WAITING_ORDER_PAGES_PER_RUN;
@@ -3261,6 +3256,31 @@ export async function drainWaitingOrders(
 		}
 	}
 	return opened;
+}
+
+/** Its items were sent while `orders` was left out; its own record was not. */
+function isRecordOwed(deps: EmitDeps, orderId: string): boolean {
+	const held = deps.hydratedOrders?.get(orderId);
+	return (
+		held !== undefined && decodeHydrationEvidence(held).ordersOwed === true
+	);
+}
+
+/**
+ * Count the waiting orders whose own record is owed as considered, not covered.
+ * Their year can be finished and left alone, so no list shows them again; the
+ * count must not say that every order is there while one still waits.
+ */
+function considerOwedOrders(deps: EmitDeps, coverage: OrdersCoverage): void {
+	const considered = new Set(coverage.considered);
+	for (const [orderId, order] of deps.waitingOrders ?? []) {
+		if (considered.has(orderId) || !isRecordOwed(deps, orderId)) continue;
+		const orderDate = parseOrderDate(order.orderDateRaw);
+		if (!(orderDate && ofThisStore(deps, order))) continue;
+		const record = buildOrderRecord(order, null, orderDate, deps.emittedAt);
+		if (isLegitimatelyExcluded(deps, "orders", record)) continue;
+		coverage.considered.push(orderId);
+	}
 }
 
 /** Add to the sync's `orders` count what the queue sent, each order once. */
@@ -3452,7 +3472,10 @@ export async function processListOrder(
 			// Without items the `orders` record alone is the whole order.
 			(!deps.wantsItems && priorEnriched === currentListFingerprint));
 	if (alreadyHydrated) {
-		deps.waitingOrders?.delete(listOrder.orderId);
+		// Saved for its record alone, it can still wait for its items.
+		if (prior?.fingerprint === currentListFingerprint) {
+			deps.waitingOrders?.delete(listOrder.orderId);
+		}
 		// Already-hydrated AND unchanged: nothing new to prove or emit on
 		// either stream. Emitting a list-page-only `orders` record here would
 		// silently downgrade the durable enriched record (recipient, payment,
@@ -4392,8 +4415,11 @@ export async function runYear(
 	// A page is counted short at most once in one sync, however often the
 	// walk opens it while finding its place or starting the year again.
 	const countedThisSync = options.countedShortPages ?? new Set<string>();
-	// This walk itself read as many different orders as Amazon states.
+	// This walk itself read as many different orders as Amazon states. Only a
+	// walk from the first page, whose pages all state one number, can say so.
 	let readAllStated = false;
+	let fromTop = position.start_index === 0;
+	let oneStatedNumber = true;
 	const walk = await walkPagesWithCeiling({
 		maxPages: PAGE_LIMIT,
 		fetchPage: async () => {
@@ -4411,6 +4437,8 @@ export async function runYear(
 			});
 			pageBefore = listed;
 			if (listed.statedOrders !== null) {
+				oneStatedNumber &&=
+					statedOrders === null || statedOrders === listed.statedOrders;
 				statedOrders = listed.statedOrders;
 			}
 			const pageNumber = startIndex / START_INDEX_STEP + 1;
@@ -4455,6 +4483,7 @@ export async function runYear(
 					// stands further on because an order came back on a page already
 					// read. No later run opens this year, so read it from the top.
 					shown.clear();
+					fromTop = true;
 					position = {
 						last_order_ids: [],
 						orders_seen: 0,
@@ -4551,11 +4580,13 @@ export async function runYear(
 					: {}),
 			};
 			// Amazon can show the last page again past the end of a year. That
-			// hides nothing when every order it states was read. `shown` holds
-			// only orders this walk saw, so a year continued from an earlier
-			// sync is not ended on a count that may hold one order twice.
+			// hides nothing when every order it states was read. A page in the
+			// middle can also come again, with a smaller number on it: then the
+			// numbers differ, or an earlier sync read the page that says so.
 			if (
 				nothingNew &&
+				fromTop &&
+				oneStatedNumber &&
 				position.undated_rows === 0 &&
 				shown.size === statedOrders
 			) {

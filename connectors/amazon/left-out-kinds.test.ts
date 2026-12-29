@@ -87,7 +87,9 @@ function madeUpOrders(): Order[] {
  * one loads, with an item name that no record may have. A `repeating` year
  * says how many orders it has and shows its first ten at three places. A
  * `lastPageAgain` year shows its last page for every place past its end, and
- * states the given number of orders, or none.
+ * states the given number of orders, or none. A `stale` year shows its first
+ * page again in place of its second, with the number of orders on it; the
+ * value is the number its first page states.
  */
 function site(
 	source: readonly Order[],
@@ -98,6 +100,7 @@ function site(
 	refused: ReadonlySet<string>,
 	repeating: ReadonlySet<number>,
 	lastPageAgain: ReadonlyMap<number, number | null>,
+	stale: ReadonlyMap<number, number>,
 ) {
 	let html = "";
 	let blocked = false;
@@ -164,9 +167,13 @@ function site(
 			const lastPage = Math.floor((all.length - 1) / PAGE) * PAGE;
 			let from = again && start < 3 * PAGE ? 0 : start;
 			if (lastPageAgain.has(year)) from = Math.min(start, lastPage);
+			if (stale.has(year) && start === PAGE) from = 0;
 			const rows = all.slice(from, from + PAGE);
 			shown = rows.length;
-			const count = again ? all.length : (lastPageAgain.get(year) ?? null);
+			let count = again ? all.length : (lastPageAgain.get(year) ?? null);
+			if (stale.has(year)) {
+				count = start === 0 ? (stale.get(year) ?? null) : PAGE;
+			}
 			const stated =
 				count === null ? "" : `<span class="num-orders">${count} orders</span>`;
 			html = `<html><body>${stated}<div id="ordersContainer">${rows.map(card).join("")}</div></body></html>`;
@@ -204,6 +211,7 @@ function person(
 	const refused = new Set<string>();
 	const repeating = new Set<number>();
 	const lastPageAgain = new Map<number, number | null>();
+	const stale = new Map<number, number>();
 	const stored = new Map<string, RecordData>();
 	/** Stored values that a later record of the same key no longer had. */
 	const lost: string[] = [];
@@ -230,6 +238,7 @@ function person(
 			refused,
 			repeating,
 			lastPageAgain,
+			stale,
 		);
 		day += options.daysLater ?? 1;
 		const emittedAt = new Date(Date.parse(RUN_AT) + day * DAY_MS).toISOString();
@@ -411,6 +420,7 @@ function person(
 		lastPageAgain,
 		repeating,
 		signIn,
+		stale,
 		sync,
 		orderIds: () => new Set(rows("orders").map((r) => String(r.id))),
 		itemOrderIds: () =>
@@ -1304,6 +1314,80 @@ for (const [name, stated] of [
 		assert.equal(p.orderIds().size, 25, "what was shown is kept");
 	});
 }
+
+test("a page shown again with a smaller number of orders does not end the year", async () => {
+	const p = person(SERVER, false, tenYears([1, 1, 20]));
+	p.stale.set(2024, 20);
+	const { state } = await p.sync(ALL, REAL_LIMIT);
+	const year = state?.years?.["2024"];
+	assert.ok(!year?.frozen && !year?.last_scraped, "the year is not finished");
+	p.stale.clear();
+	await p.sync(ALL, REAL_LIMIT);
+	assert.equal(p.orderIds().size, 22);
+});
+
+test("a year continued from an earlier sync is not ended by a page shown again", async () => {
+	const p = person(SERVER, false, tenYears([1, 1, 20]));
+	// Two pages for each of the newer years, then the first page of 2024.
+	const first = await p.sync(ALL, { pageBudget: 5 });
+	assert.equal(first.state?.resume?.["2024"]?.start_index, PAGE);
+	p.stale.set(2024, PAGE);
+	const { state } = await p.sync(ALL, REAL_LIMIT);
+	const year = state?.years?.["2024"];
+	assert.ok(!year?.frozen && !year?.last_scraped, "the year is not finished");
+	p.stale.clear();
+	for (let n = 0; n < 2; n += 1) await p.sync(ALL, REAL_LIMIT);
+	assert.equal(p.orderIds().size, 22);
+});
+
+/** The orders a sync counted and had, or null when it gave no full count. */
+const ordersCount = (messages: readonly { type: string }[]) => {
+	const found = messages.find(
+		(m) =>
+			m.type === "DETAIL_COVERAGE" && "stream" in m && m.stream === "orders",
+	) as { considered?: number; covered?: number } | undefined;
+	return found ? [found.considered ?? 0, found.covered ?? 0] : null;
+};
+
+test("an order whose record is still owed keeps the count of orders open until it arrives", async () => {
+	const orders = ["profile", "orders"];
+	const p = person(SERVER, true);
+	for (let n = 0; n < 2; n += 1) await p.sync(["profile", "order_items"]);
+	p.broken.add(OLD);
+	for (let n = 0; n < 4; n += 1) {
+		const { messages } = await p.sync(orders, REAL_LIMIT);
+		assert.ok(!p.orderIds().has(OLD));
+		const [considered, covered] = ordersCount(messages) ?? [1, 0];
+		assert.ok(
+			(covered ?? 0) < (considered ?? 0),
+			`sync ${n}: ${covered} of ${considered}, and ${OLD} is missing`,
+		);
+	}
+	assert.equal(p.orderIds().size, 15, "the other orders are not held back");
+	p.broken.clear();
+	for (let n = 0; n < 3; n += 1) await p.sync(orders, REAL_LIMIT);
+	assert.ok(p.orderIds().has(OLD));
+	const [considered, covered] =
+		ordersCount((await p.sync(orders, REAL_LIMIT)).messages) ?? [];
+	assert.equal(covered, considered);
+});
+
+test("an order that waits for its items stays in line while items are left out", async () => {
+	const p = person(SERVER, false, tenYears([3, 3, 3]));
+	// Each order's own page is read, for its record alone.
+	await p.sync(["profile", "orders"]);
+	const waits = orderId(2026, 2);
+	p.broken.add(waits);
+	for (let n = 0; n < 4; n += 1) await p.sync(ALL, REAL_LIMIT);
+	assert.deepEqual(waitingIds(p), [waits]);
+	// Every sync lists this year, also one without items.
+	await p.sync(["profile", "orders"], REAL_LIMIT);
+	assert.deepEqual(waitingIds(p), [waits]);
+	p.broken.clear();
+	await p.sync(ALL, REAL_LIMIT);
+	assert.ok(p.itemOrderIds().has(waits));
+	assert.deepEqual(waitingIds(p), []);
+});
 
 test("another store's order in the line is neither opened nor counted", async () => {
 	const p = person(SERVER, false, publishedOrders());
