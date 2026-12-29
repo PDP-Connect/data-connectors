@@ -64,3 +64,31 @@ export async function fetchMobileProfileUser(
   body.extensions?.partial === true || body.extensions?.is_final === false) return null;
  return body.data?.user ?? null;
 }
+
+/**
+ * Opens the login form when Instagram shows its app landing page instead.
+ *
+ * A phone asks for the desktop site but has a touch screen, so Instagram takes
+ * it for an iPad and draws "Open Instagram" above small "Log in" and "Sign up"
+ * links, at the login URL too. The big button leaves for the Instagram app,
+ * whose session this page cannot use. "Log in" opens the form in place.
+ *
+ * Runs with each login check. It looks for two seconds, because the page is
+ * drawn, and starts to answer presses, after it has loaded. Only the landing
+ * page matches: no field to fill in, and one button right beside "Sign up".
+ */
+export async function openLoginForm(page: Page): Promise<void> {
+ await page.evaluate(() => {
+  let looks = 0;
+  const timer = setInterval(() => {
+   looks += 1;
+   if (looks >= 8) clearInterval(timer);
+   if (location.origin !== "https://www.instagram.com" ||
+    !["/", "/accounts/login/"].includes(location.pathname) ||
+    document.querySelector("input:not([type=hidden])")) return;
+   const buttons = document.querySelector('a[href^="/accounts/emailsignup/"]')
+    ?.parentElement?.querySelectorAll<HTMLElement>(":scope > button");
+   if (buttons?.length === 1) buttons[0]?.click();
+  }, 250);
+ });
+}

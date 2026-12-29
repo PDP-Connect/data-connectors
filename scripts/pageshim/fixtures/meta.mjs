@@ -4,6 +4,17 @@
 const json = (body, status = 200) => ({status, contentType: "application/json", body: JSON.stringify(body)});
 const html = (body = "") => ({status: 200, contentType: "text/html", body: `<!doctype html><body>${body}</body>`});
 export const owner = {id: "owner-1", username: "synthetic_owner"};
+// Signed-out pages Instagram shows a touch device that asks for the desktop site
+// (structure read 2026-12-28). In the fixture, opening the form at the login URL signs in.
+const press = "document.body.innerHTML = '<form><input name=pass type=password></form>'; " +
+ "if (location.pathname === '/accounts/login/') fetch('/fixture/pressed').then(() => { location.href = '/'; })";
+const landing = (button) => `<div role="button">Open Instagram</div><div>${button}<div>or</div><a href="/accounts/emailsignup/?next=">Sign up</a></div>`;
+export const signInPages = {
+ landing: landing(`<button type="button" onclick="${press}">Log in</button>`),
+ late: landing('<button type="button" id="late">Log in</button>') +
+  `<script>setTimeout(() => { document.getElementById("late").onclick = () => { ${press}; }; }, 900)</script>`,
+ passwordReset: `<div><input name="cppEmailOrUsername"><button type="button" onclick="${press}">Send login link</button><a href="/accounts/emailsignup/">Create new account</a></div>`,
+};
 export function createMetaFixtures(options = {}) {
  let loggedIn = true;
  let webReads = 0;
@@ -27,6 +38,10 @@ export function createMetaFixtures(options = {}) {
   resolve(raw) {
    const url = new URL(raw);
    requests.push(url.pathname + url.search);
+   if (url.pathname === "/fixture/pressed") {
+    loggedIn = true;
+    return json({});
+   }
    if (url.pathname === "/accounts/web_info/") {
     webReads++;
     // The reads are: 1 sign-in check, 2 start, 3 account of the lists, 4 end.
@@ -55,7 +70,7 @@ export function createMetaFixtures(options = {}) {
       JSON.stringify(dialog("advertisers")).replaceAll('"', '&quot;') + ')">Advertisers using your activity</a><a onclick="document.body.insertAdjacentHTML(\'beforeend\', ' +
       JSON.stringify(dialog("categories")).replaceAll('"', '&quot;') + ')">Categories used to reach you</a></div>');
    }
-   return html(loggedIn ? "" : '<form><input type="password"></form>');
+   return html(loggedIn ? "" : options.signInPage ?? '<form><input type="password"></form>');
   },
  };
 }

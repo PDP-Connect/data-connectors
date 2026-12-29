@@ -1,6 +1,7 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 import { collectAllStreams, fetchWebInfoUser } from "../../../connectors/meta/index.ts";
+import { openLoginForm } from "../../../connectors/meta/mobile.ts";
 import { profileRecord } from "../../../connectors/meta/parsers.ts";
 import { validateRecord } from "../../../connectors/meta/schemas.ts";
 import { definePageShimEntry, type ShimPage } from "../runtime.ts";
@@ -13,10 +14,11 @@ definePageShimEntry((page) => ({
  platform: "instagram", scopes: streams.map(name => `instagram.${name}`),
  version: PAGESHIM_CONNECTOR_VERSION,
  loginUrl: "https://www.instagram.com/accounts/login/",
- loginMessage: "Sign in to Instagram, then return here.",
+ loginMessage: "Log in on this page, not in the Instagram app.",
  validateRecord,
  prepareProbe: async pw => { await pw.goto("https://www.instagram.com/"); },
  probe: async pw => {
+  await openLoginForm(pw as never).catch(() => {});
   // Observational: the prepared Instagram document is not navigated on retries.
   const user = await fetchWebInfoUser(pw as never, false);
   return Boolean(user && profileRecord(user));
