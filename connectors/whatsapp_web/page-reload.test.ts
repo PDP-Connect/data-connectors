@@ -288,17 +288,21 @@ test("a backup that cannot be opened leaves the browser's sync as it is", async 
 		return diagnosticsDuring(() =>
 			runCollect(
 				fakeWorld({ historyState: STATE_1 }).page,
-				requested,
+				new Map([...requested, ["attachments", { name: "attachments" }]]),
 				async (message) => {
 					told.push(message);
 				},
 			),
 		);
 	};
+	const isRefusal = (m: Record<string, unknown>) =>
+		m.type === "SKIP_RESULT" && m.reason === "file_details_invalid";
+	const waitsForFiles = (m: Record<string, unknown>) =>
+		m.type === "SKIP_RESULT" && m.stream === "attachments";
 	const outcome = ({ harness }: { harness: RecordingEmit }) => ({
 		records: harness.emitted,
 		messages: harness.protocolMessages.filter(
-			(m) => asObject(m).type !== "PROGRESS",
+			(m) => asObject(m).type !== "PROGRESS" && !waitsForFiles(asObject(m)),
 		),
 	});
 	try {
@@ -318,12 +322,19 @@ test("a backup that cannot be opened leaves the browser's sync as it is", async 
 			give([folder, typed]);
 			const { result, lines } = await run();
 			assert.equal(result.error, null);
+			const refusals = result.harness.protocolMessages
+				.map(asObject)
+				.filter(isRefusal);
 			assert.deepEqual(outcome(result), outcome(plain));
+			assert.deepEqual(
+				refusals.map((m) => [m.stream, m.recovery_hint]),
+				[["attachments", { action: "not_retriable", retryable: false }]],
+			);
 			const said = lines.filter((line) => line.includes("backup_not_opened"));
 			assert.equal(said.length, problem === null ? 0 : 1);
 			if (problem !== null) assert.ok(said.join().includes(problem));
 			assert.equal(told.length, toldWithout + 1, "the person is told once");
-			const shown = [...lines, ...told].join();
+			const shown = [...lines, ...told, JSON.stringify(refusals)].join();
 			assert.ok(![typed, folder].some((text) => shown.includes(text)));
 		}
 	} finally {
