@@ -2014,20 +2014,30 @@ function readAnswerCards(
 	version: unknown,
 ): ClaudeAnswerCards | undefined {
 	if (version === 1) return undefined;
-	const unread = { owed_to_bytes: committedOffsetBytes };
-	if (version === EMPTIED_MESSAGES_CURSOR_VERSION)
-		return value === undefined || (isRecord(value) && value.owed_to_bytes === 0)
-			? { ...unread, answers_sent: true }
+	const isPlace = (offset: unknown): offset is number =>
+		isOwedOffset(offset, committedOffsetBytes + 1);
+	const unread = {
+		answers_owed_to_bytes: committedOffsetBytes,
+		owed_to_bytes: committedOffsetBytes,
+	};
+	if (version === EMPTIED_MESSAGES_CURSOR_VERSION) {
+		// Its one place was that of the questions and answers.
+		const place =
+			value === undefined ? 0 : isRecord(value) && value.owed_to_bytes;
+		return isPlace(place)
+			? { ...unread, answers_owed_to_bytes: place }
 			: unread;
+	}
 	if (version !== MESSAGES_CURSOR_VERSION) return unread;
 	if (value === undefined) return undefined;
 	if (!isRecord(value)) return unread;
-	const { answers_sent: answersSent, ids, owed_to_bytes: owedTo } = value;
-	if (!isOwedOffset(owedTo, committedOffsetBytes + 1)) return unread;
-	const owed = {
-		...(answersSent === true ? { answers_sent: true as const } : {}),
+	const {
+		answers_owed_to_bytes: answersTo,
+		ids,
 		owed_to_bytes: owedTo,
-	};
+	} = value;
+	if (!(isPlace(answersTo) && isPlace(owedTo))) return unread;
+	const owed = { answers_owed_to_bytes: answersTo, owed_to_bytes: owedTo };
 	if (ids === undefined) return owed;
 	return Array.isArray(ids) && ids.every((id) => typeof id === "string")
 		? { ids, ...owed }
@@ -3224,9 +3234,8 @@ async function replayCommittedPrefix(input: {
 				byteOffset >= input.messages.fromByte) ||
 			(typeof input.messages === "object" &&
 				"cards" in input.messages &&
-				byteOffset < input.messages.cards.owed_to_bytes &&
 				input.messages.ids.has(answerCardId(obj) ?? "") &&
-				isOwedCard(obj, input.messages.cards)) ||
+				isOwedCard(obj, byteOffset, input.messages.cards)) ||
 			(input.wordlessFrom !== undefined &&
 				byteOffset >= input.wordlessFrom &&
 				isWordlessMessage(obj));
@@ -3263,18 +3272,25 @@ async function replayCommittedPrefix(input: {
 
 /** The id under which the message of this line is saved, if it is a card. */
 function answerCardId(obj: JsonlObject): string | undefined {
-	return obj.uuid && isOwedCard(obj, {}) ? obj.uuid : undefined;
+	const isCard = isOwedCard(obj, 0, {
+		answers_owed_to_bytes: 1,
+		owed_to_bytes: 1,
+	});
+	return obj.uuid && isCard ? obj.uuid : undefined;
 }
 
 /** An earlier version sent the message of this line without its words. */
 function isOwedCard(
 	obj: JsonlObject,
-	{ answers_sent: answersSent }: Pick<ClaudeAnswerCards, "answers_sent">,
+	byteOffset: number,
+	cards: Omit<ClaudeAnswerCards, "ids">,
 ): boolean {
 	const message = isMessageType(obj.type) ? obj : queuedUserMessage(obj);
 	return (
 		message !== null &&
-		((!answersSent && isAnswerCard(message)) || wasStoredEmpty(message))
+		byteOffset < cards.owed_to_bytes &&
+		((byteOffset < cards.answers_owed_to_bytes && isAnswerCard(message)) ||
+			wasStoredEmpty(message))
 	);
 }
 
@@ -3301,7 +3317,7 @@ async function findAnswerCards(
 			const id = answerCardId(obj);
 			if (!id) return;
 			ids.add(id);
-			isOwed ||= byteOffset < cards.owed_to_bytes && isOwedCard(obj, cards);
+			isOwed ||= isOwedCard(obj, byteOffset, cards);
 		});
 		if (hash !== input.cursor.committed_prefix_sha256) return undefined;
 		return {
@@ -3506,7 +3522,7 @@ export async function scanChildSource(input: {
 				? {}
 				: {
 						answer_cards: {
-							...(priorCards?.answers_sent ? { answers_sent: true } : {}),
+							answers_owed_to_bytes: priorCards?.answers_owed_to_bytes ?? 0,
 							...(cardIds ? { ids: cardIds } : {}),
 							owed_to_bytes: cardsOwedTo,
 						},

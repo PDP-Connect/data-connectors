@@ -151,10 +151,10 @@ export interface ClaudeChildFileCursorV1 extends LocalJsonlPhysicalCursorV1 {
 export interface ClaudeAnswerCards {
 	/** The cards of all committed lines. Absent: nobody has looked for them yet. */
 	ids?: string[];
-	/** The cards before this byte were sent without those words. 0: none was. */
+	/** Messages stored empty before this byte are owed. 0: no card is. */
 	owed_to_bytes: number;
-	/** Questions and answers have their words: only messages stored empty are owed. */
-	answers_sent?: true;
+	/** Of these, the questions and answers are owed only before this byte. */
+	answers_owed_to_bytes: number;
 }
 
 /** The streams whose records come from the lines one child cursor walks. */

@@ -281,8 +281,9 @@ export function isWordless(obj: JsonlObject): boolean {
 }
 
 /** Up to 0.3.64 this message was stored without its words: they hold a control
- *  character that may not be stored. */
+ *  character that may not be stored. The names of tool calls are no words. */
 export function wasStoredEmpty(message: JsonlObject): boolean {
+	if (isWordless(message)) return false;
 	const said = withPersonsAnswers(message);
 	const words = extractContent(said.message || said) ?? "";
 	const kept = stripForbiddenControlChars(words);

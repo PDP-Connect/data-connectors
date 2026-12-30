@@ -103,6 +103,7 @@ const TOOLS = [
 	}),
 	line(22, typed([result(`${ESC}[31mred${ESC}[0m`)])),
 	line(23, typed(text(`${ESC}\u0007 `))),
+	line(24, typed([result("done"), ...text(ESC)])),
 ];
 const TRANSCRIPT = [
 	...EMPTIED.map(([n, rest]) => line(n, rest)),
@@ -123,13 +124,20 @@ async function makeHome(files: Record<string, string>) {
 	return {
 		add: (path: string, more: string) => appendFile(join(root, path), more),
 		/** What 0.3.64 left: the same places, and no word about emptied messages. */
-		forgetFormat() {
+		forgetFormat(answersOwedTo?: number) {
 			const saved = structuredClone(state);
 			for (const stream of ["messages", "attachments"]) {
 				const place = saved[stream] as
-					| { local_jsonl_cursor_version: number }
+					| {
+							file_cursors: Record<string, Record<string, unknown>>;
+							local_jsonl_cursor_version: number;
+					  }
 					| undefined;
-				if (place) place.local_jsonl_cursor_version = 6;
+				if (!place) continue;
+				place.local_jsonl_cursor_version = 6;
+				if (answersOwedTo === undefined) continue;
+				for (const file of Object.values(place.file_cursors))
+					file.answer_cards = { owed_to_bytes: answersOwedTo };
 			}
 			state = saved;
 		},
@@ -208,6 +216,9 @@ test("control characters alone are no words", () => {
 	const tool = { type: "user", ...typed([result(`${ESC}[31mred`)]) };
 	assert.equal(isWordless(tool), true);
 	assert.equal(wasStoredEmpty(tool), false);
+	const both = { type: "user", ...typed([result("done"), ...text(ESC)]) };
+	assert.equal(isWordless(both), true);
+	assert.equal(wasStoredEmpty(both), false);
 });
 
 for (const streams of [OFF, ON])
@@ -229,6 +240,22 @@ for (const streams of [OFF, ON])
 		assert.deepEqual((await home.run(streams)).records, []);
 		assert.ok(!JSON.stringify(home.state()).includes("answer_cards"));
 	});
+
+test("a repair of answers that was under way goes on from its own place", async () => {
+	const answer = (n: number) =>
+		line(n, {
+			...typed([result("for Claude")]),
+			toolUseResult: { answers: { "Which colour?": "Blue" }, questions },
+		});
+	const home = await makeHome({
+		[MAIN]: answer(51) + answer(52) + line(53, typed(`${ESC}[1mbold`)),
+	});
+	await home.run(OFF);
+	// 0.3.64 still owed the first answer, and had sent the second whole.
+	home.forgetFormat(Buffer.byteLength(answer(51)));
+	assert.deepEqual((await home.run(OFF)).ids(), [uuid(51), uuid(53)]);
+	assert.deepEqual((await home.run(OFF)).records, []);
+});
 
 test("an emptied message that stands in two conversations is not moved", async () => {
 	const words = typed(`${ESC}[1mbold`);
