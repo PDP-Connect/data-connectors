@@ -383,6 +383,7 @@ async function sync(
 	upload?: Upload,
 	isSelected?: (file: Record<string, unknown>) => boolean,
 	replacesLists = false,
+	backupProblem?: "refused" | "unread",
 ) {
 	let failed: string | null = null;
 	const progress: string[] = [];
@@ -396,6 +397,7 @@ async function sync(
 				progress.push(message);
 			},
 			backup,
+			...(backupProblem ? { backupProblem } : {}),
 			replacesLists,
 			...(upload ? { upload } : {}),
 			...(isSelected
@@ -1416,4 +1418,80 @@ test("a host that takes no files now is not asked for every one", async () => {
 	assert.equal(r.coverageOf("attachments"), undefined, "not called complete");
 	assert.match(r.progress.at(-1) ?? "", /5 could not be stored/u);
 	assert.equal(r.place?.taken, null);
+});
+
+test("a backup its key does not open is named once, on the stream that waits for it", async () => {
+	const world = () => browserOf({ [LID_CHAT]: { keys: MINE } });
+	const run = (streams: string[], problem: "refused" | "unread") =>
+		sync(
+			world(),
+			null,
+			{},
+			streams,
+			{},
+			false,
+			undefined,
+			undefined,
+			false,
+			problem,
+		);
+	const named = (r: Awaited<ReturnType<typeof run>>) =>
+		r.skips.map((s) => [s.stream, s.reason]);
+	const all = await run(ALL, "refused");
+	assert.deepEqual(named(all), [["attachments", "file_details_invalid"]]);
+	assert.ok(all.cursor, "the browser's place is saved");
+	assert.equal(all.records("messages").length, MINE.length);
+	// Named on messages or chats, it would hold back the browser's saved place.
+	assert.deepEqual(named(await run(["chats", "messages"], "refused")), []);
+	// A file the disk could not give says nothing about the key.
+	assert.deepEqual(named(await run(ALL, "unread")), [
+		["attachments", "backup_deferred"],
+	]);
+});
+
+test("a chosen backup file is found under a copy's or a dated name, unless two could be meant", async () => {
+	const folder = await mkdtemp(path.join(dir, "names-"));
+	const put = async (name: string) => {
+		await writeFile(path.join(folder, name), "x");
+		return path.join(folder, name);
+	};
+	assert.equal(findBackup(folder), null);
+	assert.equal(findBackup(path.join(folder, "absent")), null);
+	await put("Media.zip");
+	const copy = await put("msgstore.db (1).crypt15");
+	assert.equal(findBackup(folder), copy);
+	await put("msgstore-2030-01-02.1.db.crypt15");
+	assert.equal(findBackup(folder), null);
+	const exact = await put("msgstore.db.crypt15");
+	assert.equal(findBackup(folder), exact);
+});
+
+test("the import page's words, its file and its folder point at what the sync reads", () => {
+	const manifest = JSON.parse(
+		readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
+	);
+	const { manual_or_upload: upload, credential_capture: capture } =
+		manifest.setup;
+	const variable = "WHATSAPP_BACKUP_DIR";
+	assert.equal(upload.import_dir_env_var, variable);
+	assert.deepEqual(upload.accepted_file_extensions, [".crypt15"]);
+	assert.ok(
+		upload.acquisition_methods.every(
+			(step: Record<string, unknown>) => step.label && step.detail,
+		),
+	);
+	// The one text field that a chosen file fills in; a saved path stays valid.
+	assert.deepEqual(
+		capture.fields
+			.filter((field: { type: string }) => field.type === "text")
+			.map((field: { env: string[] }) => field.env),
+		[[variable]],
+	);
+	assert.equal(capture.required, false);
+	// It stays a browser source: a `filesystem` binding would say otherwise.
+	assert.deepEqual(Object.keys(manifest.runtime_requirements.bindings), [
+		"network",
+		"browser",
+	]);
+	assert.ok(manifest.reason_display_messages.file_details_invalid);
 });

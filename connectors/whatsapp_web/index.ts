@@ -1289,8 +1289,8 @@ export type WhatsAppCollectContext = Pick<
 	freshLink?: boolean;
 	/** A backup to take the past from, opened and not imported before. */
 	backup?: BackupImport | null;
-	/** A backup was given and could not be opened. */
-	isBackupUnusable?: boolean;
+	/** A backup was given and gave nothing. */
+	backupProblem?: BackupProblemKind;
 	/** Stores a file; the host's own way when not given. */
 	upload?: Upload;
 	progress?: (message: string) => Promise<void>;
@@ -1644,7 +1644,9 @@ async function settleGroups(
 	// group may be one the person left, and no list will ever come. Only a chat
 	// with no group record at all stays missing.
 	missing = missing.filter((id) => !bare.includes(id));
-	const unloaded = bare.filter((id) => !groups.some((group) => group.id === id));
+	const unloaded = bare.filter(
+		(id) => !groups.some((group) => group.id === id),
+	);
 	return { groups, missing, unloaded };
 }
 
@@ -2539,6 +2541,9 @@ export async function collectWith(
 		await sendAttachments(ctx, isOwnBackup ? backup : null, unstored);
 }
 
+/** "refused": another file or key is needed. "unread": the next sync may read it. */
+type BackupProblemKind = "refused" | "unread";
+
 /**
  * The backup's photos, videos and files. The browser gives none: getting one
  * there would ask the phone for it. Without a backup they wait for one, which
@@ -2566,7 +2571,17 @@ async function sendAttachments(
 			}),
 		);
 	if (backup === null) {
-		if (ctx.backup || ctx.isBackupUnusable)
+		if (ctx.backupProblem === "refused")
+			// Said only here: on `messages` or `chats` it would hold back the
+			// saved place of what the browser gave.
+			await ctx.emit({
+				type: "SKIP_RESULT",
+				...waits,
+				reason: "file_details_invalid",
+				message:
+					"The WhatsApp backup was not found or could not be opened with the saved key, so nothing was taken from it.",
+			});
+		else if (ctx.backup || ctx.backupProblem)
 			await ctx.emit({
 				type: "SKIP_RESULT",
 				...waits,
@@ -2919,7 +2934,7 @@ export type WhatsAppRunContext = Pick<
  */
 async function openGivenBackup(
 	ctx: Pick<WhatsAppRunContext, "progress" | "requested" | "state">,
-): Promise<BackupImport | "unusable" | null> {
+): Promise<BackupImport | BackupProblemKind | null> {
 	const env = typeof process === "undefined" ? undefined : process.env;
 	const given = env?.WHATSAPP_BACKUP_DIR;
 	const key = env?.WHATSAPP_BACKUP_KEY;
@@ -2932,7 +2947,7 @@ async function openGivenBackup(
 		await ctx.progress?.(
 			"No WhatsApp backup (msgstore.db.crypt15) was found in the given folder",
 		);
-		return "unusable";
+		return "refused";
 	}
 	try {
 		return await BackupImport.open(
@@ -2961,7 +2976,7 @@ async function openGivenBackup(
 				? error.message
 				: "The WhatsApp backup could not be read",
 		);
-		return "unusable";
+		return error instanceof BackupError ? "refused" : "unread";
 	}
 }
 
@@ -3013,12 +3028,13 @@ export async function collect(
 	);
 	const tally = new TextTally();
 	const opened = ctx.recoveryOnly ? null : await openGivenBackup(ctx);
-	const backup = opened === "unusable" ? null : opened;
+	const backupProblem = typeof opened === "string" ? opened : undefined;
+	const backup = typeof opened === "string" ? null : opened;
 	try {
 		await collectWith(
 			{
 				backup,
-				isBackupUnusable: opened === "unusable",
+				...(backupProblem ? { backupProblem } : {}),
 				emit: ctx.emit,
 				emitRecord: ctx.emitRecord,
 				...(ctx.isRecordSelected

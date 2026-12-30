@@ -10,7 +10,7 @@
  * ids (phone number or WhatsApp's own) the two sides use for its chat or author.
  */
 
-import { existsSync, statSync } from "node:fs";
+import { existsSync, readdirSync, statSync } from "node:fs";
 import path from "node:path";
 import { type BackupMark, messageKey } from "./backup-mark.ts";
 import {
@@ -47,15 +47,30 @@ export type BrowserMessages = ReadonlyMap<string, ReadonlyMap<string, string>>;
 
 const FILE_NAME = "msgstore.db.crypt15";
 
-/** The backup in the folder a person gave: beside its Media folder, or in Databases. */
+/**
+ * The backup in the folder a person gave: beside its Media folder, or in
+ * Databases. A lone backup file under another name counts too: a copy is often
+ * renamed, and WhatsApp puts a date into the names of its older backups.
+ */
 export function findBackup(given: string): string | null {
+	const isFile = (file: string) => existsSync(file) && statSync(file).isFile();
 	for (const file of [
 		given,
 		path.join(given, FILE_NAME),
 		path.join(given, "Databases", FILE_NAME),
 	])
-		if (existsSync(file) && statSync(file).isFile()) return file;
-	return null;
+		if (isFile(file)) return file;
+	let names: string[];
+	try {
+		names = readdirSync(given);
+	} catch {
+		return null;
+	}
+	const others = names
+		.filter((name) => name.endsWith(path.extname(FILE_NAME)))
+		.map((name) => path.join(given, name))
+		.filter(isFile);
+	return others.length === 1 ? (others[0] ?? null) : null;
 }
 
 export class BackupImport {
