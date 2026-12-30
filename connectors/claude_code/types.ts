@@ -133,6 +133,12 @@ export interface ClaudeChildFileCursorV1 extends LocalJsonlPhysicalCursorV1 {
 	 * Claude works. The next run that requests messages sends these alone.
 	 */
 	typed_messages_owed?: true;
+	/**
+	 * Byte offset of the first committed line whose message was left out because
+	 * it holds no words and no attachments were requested (see `isWordless`). The
+	 * first run that requests both sends these messages from here on.
+	 */
+	wordless_owed_from_bytes?: number;
 	/** Kept only while a file still owes the answers to question cards. */
 	answer_cards?: ClaudeAnswerCards;
 }

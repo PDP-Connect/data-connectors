@@ -919,7 +919,7 @@ test("source mutations, partial tails, and malformed terminated lines retain phy
 
 	await writeFile(
 		source.top,
-		`${await readFile(source.top, "utf8")}{"sessionId":"${SESSION_ID}","type":"user","uuid":"${IDS.partial}`,
+		`${await readFile(source.top, "utf8")}{"message":{"content":"x"},"sessionId":"${SESSION_ID}","type":"user","uuid":"${IDS.partial}`,
 	);
 	const partial = await run({
 		...source,
@@ -2530,8 +2530,8 @@ test("attachments turned on after a messages-only run get every earlier attachme
 	);
 	assert.equal(
 		recordIds(both.records, "messages").length,
-		0,
-		"messages the earlier run already emitted are not emitted again",
+		1,
+		"and so is the message it belongs to, which has no words and was left out",
 	);
 });
 
@@ -3637,7 +3637,9 @@ test("a question to the person and their answer are in the messages, with or wit
 			const rows = records.filter(
 				(record) => record.stream === "messages" && record.data.id === id,
 			);
-			assert.equal(rows.length, 1, name);
+			const isLeftOut = text === null && !streams.includes("attachments");
+			assert.equal(rows.length, isLeftOut ? 0 : 1, name);
+			if (isLeftOut) continue;
 			assert.equal(rows[0]?.data.content, text ?? "[tool_result]", name);
 			assert.equal(rows[0]?.data.prose, text, name);
 		}
