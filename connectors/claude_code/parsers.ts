@@ -5,7 +5,10 @@
 // they can be unit-tested in isolation (see parsers.test.ts). The file
 // walker and JSONL iterator live in index.ts.
 
-import { safeTextPreview } from "@pdpp/connector-protocol/safe-text-preview";
+import {
+	safeTextPreview,
+	stripForbiddenControlChars,
+} from "@pdpp/connector-protocol/safe-text-preview";
 import type {
 	ContentPart,
 	JsonlObject,
@@ -43,11 +46,18 @@ const CLAUDE_MD_SUFFIX_RE = /\.md$/i;
 
 // ─── Previews ───────────────────────────────────────────────────────────
 
+/**
+ * The words of a message, without the control characters that may not be stored,
+ * such as the ESC of a terminal colour code.
+ */
 export function textPreview(
 	s: unknown,
 	max = SHORT_PREVIEW_CHARS,
 ): string | null {
-	return safeTextPreview(s, max).preview;
+	return safeTextPreview(
+		typeof s === "string" ? stripForbiddenControlChars(s) : s,
+		max,
+	).preview;
 }
 
 export function truncateBody(
@@ -255,18 +265,37 @@ const WORDLESS_BLOCK_RE =
  * picture they sent are part of the conversation, so they count as words.
  */
 export function isWordless(obj: JsonlObject): boolean {
+	const says = (value: unknown) =>
+		isText(value) && isText(stripForbiddenControlChars(value));
 	if (Array.isArray(obj.imagePasteIds) && obj.imagePasteIds.length > 0)
 		return false;
 	const said = withPersonsAnswers(obj);
 	const body = (said.message as { content?: unknown } | null | undefined)
 		?.content;
-	if (!Array.isArray(body))
-		return !isText(extractContent(said.message || said));
+	if (!Array.isArray(body)) return !says(extractContent(said.message || said));
 	return body.every((part) => {
-		if (typeof part !== "object" || part === null) return !isText(part);
+		if (typeof part !== "object" || part === null) return !says(part);
 		const { text, type } = part as ContentPart;
-		return type === "text" ? !isText(text) : WORDLESS_BLOCK_RE.test(type ?? "");
+		return type === "text" ? !says(text) : WORDLESS_BLOCK_RE.test(type ?? "");
 	});
+}
+
+/** Up to 0.3.64 this message was stored without its words: they hold a control
+ *  character that may not be stored. The names of tool calls are no words. */
+export function wasStoredEmpty(message: JsonlObject): boolean {
+	if (isWordless(message)) return false;
+	const said = withPersonsAnswers(message);
+	const words = extractContent(said.message || said) ?? "";
+	const kept = stripForbiddenControlChars(words);
+	return kept !== words && isText(kept);
+}
+
+// A control character as JSON writes it, or as it stands in the file.
+const CONTROL_CHAR_RE = /\\(?:u00|[bf])|\x7f|\xc2[\x80-\x9f]/;
+
+/** Cheap test of a line before it is parsed: `false` means no such message. */
+export function mayHaveBeenStoredEmpty(line: Buffer): boolean {
+	return CONTROL_CHAR_RE.test(line.toString("latin1"));
 }
 
 // User-type lines the CLI writes that no person typed.

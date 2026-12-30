@@ -36,7 +36,10 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { createInterface as createFileReader } from "node:readline";
 import { canonicalJson } from "@pdpp/collector-runtime";
 import { isMainModule } from "@pdpp/connector-protocol";
-import { safeTextPreview } from "@pdpp/connector-protocol/safe-text-preview";
+import {
+	safeTextPreview,
+	stripForbiddenControlChars,
+} from "@pdpp/connector-protocol/safe-text-preview";
 import {
 	type ArtifactCaptureContext,
 	ArtifactCaptureLedger,
@@ -104,6 +107,7 @@ import {
 	LINE_PROGRESS_INTERVAL,
 	MESSAGE_CONTENT_PREVIEW_CHARS,
 	makeEmptySessionAccumulator,
+	mayHaveBeenStoredEmpty,
 	mayHoldAnswerCard,
 	mergeSessionObservations,
 	parseCsvEnv,
@@ -112,6 +116,7 @@ import {
 	SESSION_DIR_PREFIX_RE,
 	TOOL_RESULT_PREVIEW_CHARS,
 	textPreview,
+	wasStoredEmpty,
 	toolBlockBody,
 	widenSessionTimeRange,
 	withPersonsAnswers,
@@ -356,8 +361,11 @@ function updateSessionAccumulatorFromCurrentLine(
  * 6 = first format where a file can owe its question cards alone. A file that an
  * earlier format saved can hold cards that were sent without the person's words
  * (see `sendOwedCards`).
+ * 7 = first format whose messages keep their words when these hold a control
+ * character. Earlier formats stored such a message empty, so it is owed too.
  */
-export const MESSAGES_CURSOR_VERSION = 6 as const;
+export const MESSAGES_CURSOR_VERSION = 7 as const;
+const EMPTIED_MESSAGES_CURSOR_VERSION = 6 as const;
 const CARDLESS_MESSAGES_CURSOR_VERSION = 5 as const;
 const WHOLE_REPLAY_MESSAGES_CURSOR_VERSION = 4 as const;
 const UNQUEUED_MESSAGES_CURSOR_VERSION = 3 as const;
@@ -368,6 +376,7 @@ const MESSAGES_CURSOR_VERSIONS: ReadonlySet<unknown> = new Set([
 	UNQUEUED_MESSAGES_CURSOR_VERSION,
 	WHOLE_REPLAY_MESSAGES_CURSOR_VERSION,
 	CARDLESS_MESSAGES_CURSOR_VERSION,
+	EMPTIED_MESSAGES_CURSOR_VERSION,
 	MESSAGES_CURSOR_VERSION,
 ]);
 
@@ -1176,7 +1185,11 @@ function markFileContentAndShouldSkip(
 
 async function readBoundedUtf8(path: string): Promise<string | null> {
 	const preview = await readBoundedFilePreview(path);
-	return preview?.buffer.toString("utf8") ?? null;
+	// A record with a forbidden control character is refused, so such a file was
+	// never stored. Without them its content gate differs, and it is sent once.
+	return preview
+		? stripForbiddenControlChars(preview.buffer.toString("utf8"))
+		: null;
 }
 
 interface EmitUsageArgs {
@@ -2001,15 +2014,33 @@ function readAnswerCards(
 	version: unknown,
 ): ClaudeAnswerCards | undefined {
 	if (version === 1) return undefined;
-	const unread = { owed_to_bytes: committedOffsetBytes };
+	const isPlace = (offset: unknown): offset is number =>
+		isOwedOffset(offset, committedOffsetBytes + 1);
+	const unread = {
+		answers_owed_to_bytes: committedOffsetBytes,
+		owed_to_bytes: committedOffsetBytes,
+	};
+	if (version === EMPTIED_MESSAGES_CURSOR_VERSION) {
+		// Its one place was that of the questions and answers.
+		const place =
+			value === undefined ? 0 : isRecord(value) && value.owed_to_bytes;
+		return isPlace(place)
+			? { ...unread, answers_owed_to_bytes: place }
+			: unread;
+	}
 	if (version !== MESSAGES_CURSOR_VERSION) return unread;
 	if (value === undefined) return undefined;
 	if (!isRecord(value)) return unread;
-	const { ids, owed_to_bytes: owedTo } = value;
-	if (!isOwedOffset(owedTo, committedOffsetBytes + 1)) return unread;
-	if (ids === undefined) return { owed_to_bytes: owedTo };
+	const {
+		answers_owed_to_bytes: answersTo,
+		ids,
+		owed_to_bytes: owedTo,
+	} = value;
+	if (!(isPlace(answersTo) && isPlace(owedTo))) return unread;
+	const owed = { answers_owed_to_bytes: answersTo, owed_to_bytes: owedTo };
+	if (ids === undefined) return owed;
 	return Array.isArray(ids) && ids.every((id) => typeof id === "string")
-		? { ids, owed_to_bytes: owedTo }
+		? { ids, ...owed }
 		: unread;
 }
 
@@ -3143,7 +3174,7 @@ async function replayCommittedPrefix(input: {
 	deps: LineEmitDeps;
 	/**
 	 * `typed` sends only the messages typed while Claude works; `cards`, only
-	 * the question cards with these ids before this byte; `fromByte`, only the
+	 * the owed cards with these ids before this byte; `fromByte`, only the
 	 * messages from there on.
 	 */
 	messages:
@@ -3151,7 +3182,7 @@ async function replayCommittedPrefix(input: {
 		| "typed"
 		| "none"
 		| { fromByte: number }
-		| { beforeByte: number; cards: ReadonlySet<string> };
+		| { cards: ClaudeAnswerCards; ids: ReadonlySet<string> };
 	/** From here on, also send the messages without words. */
 	wordlessFrom?: number | undefined;
 	source: ClaudeJsonlSource;
@@ -3203,8 +3234,8 @@ async function replayCommittedPrefix(input: {
 				byteOffset >= input.messages.fromByte) ||
 			(typeof input.messages === "object" &&
 				"cards" in input.messages &&
-				byteOffset < input.messages.beforeByte &&
-				input.messages.cards.has(answerCardId(obj) ?? "")) ||
+				input.messages.ids.has(answerCardId(obj) ?? "") &&
+				isOwedCard(obj, byteOffset, input.messages.cards)) ||
 			(input.wordlessFrom !== undefined &&
 				byteOffset >= input.wordlessFrom &&
 				isWordlessMessage(obj));
@@ -3241,9 +3272,26 @@ async function replayCommittedPrefix(input: {
 
 /** The id under which the message of this line is saved, if it is a card. */
 function answerCardId(obj: JsonlObject): string | undefined {
-	return isMessageType(obj.type) && obj.uuid && isAnswerCard(obj)
-		? obj.uuid
-		: undefined;
+	const isCard = isOwedCard(obj, 0, {
+		answers_owed_to_bytes: 1,
+		owed_to_bytes: 1,
+	});
+	return obj.uuid && isCard ? obj.uuid : undefined;
+}
+
+/** An earlier version sent the message of this line without its words. */
+function isOwedCard(
+	obj: JsonlObject,
+	byteOffset: number,
+	cards: Omit<ClaudeAnswerCards, "ids">,
+): boolean {
+	const message = isMessageType(obj.type) ? obj : queuedUserMessage(obj);
+	return (
+		message !== null &&
+		byteOffset < cards.owed_to_bytes &&
+		((byteOffset < cards.answers_owed_to_bytes && isAnswerCard(message)) ||
+			wasStoredEmpty(message))
+	);
 }
 
 /**
@@ -3258,20 +3306,25 @@ async function findAnswerCards(
 	let isOwed = false;
 	return withCommittedPrefix(input, async (readPrefix) => {
 		const hash = await readPrefix(async (line, byteOffset) => {
-			if (!mayHoldAnswerCard(line)) return;
+			if (!(mayHoldAnswerCard(line) || mayHaveBeenStoredEmpty(line))) return;
 			let obj: unknown;
 			try {
 				obj = JSON.parse(line.toString("utf8"));
 			} catch {
 				return;
 			}
-			const id = isRecord(obj) ? answerCardId(obj) : undefined;
+			if (!isRecord(obj)) return;
+			const id = answerCardId(obj);
 			if (!id) return;
 			ids.add(id);
-			isOwed ||= byteOffset < cards.owed_to_bytes;
+			isOwed ||= isOwedCard(obj, byteOffset, cards);
 		});
 		if (hash !== input.cursor.committed_prefix_sha256) return undefined;
-		return { ids: [...ids], owed_to_bytes: isOwed ? cards.owed_to_bytes : 0 };
+		return {
+			...cards,
+			ids: [...ids],
+			owed_to_bytes: isOwed ? cards.owed_to_bytes : 0,
+		};
 	});
 }
 
@@ -3469,6 +3522,7 @@ export async function scanChildSource(input: {
 				? {}
 				: {
 						answer_cards: {
+							answers_owed_to_bytes: priorCards?.answers_owed_to_bytes ?? 0,
 							...(cardIds ? { ids: cardIds } : {}),
 							owed_to_bytes: cardsOwedTo,
 						},
@@ -3490,8 +3544,8 @@ export async function scanChildSource(input: {
 }
 
 /**
- * Send the question cards that an earlier version sent without the person's
- * words, and nothing else. It comes last in a run and uses what is left of its
+ * Send the messages that an earlier version sent without their words (see
+ * `ClaudeAnswerCards`), and nothing else. It comes last in a run and uses what is left of its
  * limit. Changes `cursors`; returns true when a later run has to go on.
  *
  * Two files can hold the same message under two sessions, and sending it again
@@ -3589,7 +3643,7 @@ async function sendOwedCards(input: {
 					attachmentsFrom: undefined,
 					cursor,
 					deps: input.deps,
-					messages: { beforeByte: cards.owed_to_bytes, cards: single },
+					messages: { cards, ids: single },
 					source,
 					subagentSessionId: subagentSessionIdOf(source),
 					telemetry,
@@ -4909,7 +4963,7 @@ if (isMainModule(import.meta.url)) {
 						await emit({
 							type: "PROGRESS",
 							message:
-								"Some of your older answers to Claude's questions are not copied yet, and the rest will come on the next syncs.",
+								"The words of some of your older Claude Code messages are not copied yet, and the rest will come on the next syncs.",
 						});
 					for (const stream of ["sessions", "messages", "attachments"]) {
 						const deferred =
