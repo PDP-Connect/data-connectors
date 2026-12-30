@@ -9,7 +9,7 @@
 	},
 	"connector_key": "spotify",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/spotify",
-	"version": "0.1.86",
+	"version": "0.1.87",
 	"display_name": "Spotify",
 	"brand": {
 		"icon": "icon.svg",
@@ -480,6 +480,8 @@
 	],
 	"mobile": {
 		"pageshim": {
+			"entry": "spotify.ts",
+			"exception": "Covers the web player on phones while the session check runs there.",
 			"scope_prefix": "spotify",
 			"collect_export": "spotifyMobileCollect",
 			"probe_export": "probeSpotifyMobileSession",
