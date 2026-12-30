@@ -245,6 +245,30 @@ export function mayHoldAnswerCard(line: Buffer): boolean {
 	return ANSWER_CARD_WORDS.some((words) => line.includes(words));
 }
 
+/** Tool calls, their results and thinking. A kind not known here may hold words. */
+const WORDLESS_BLOCK_RE =
+	/^(?:(?:redacted_)?thinking|(?:\w+_)?tool_(?:use|result))$/;
+
+/**
+ * Nobody says anything in this message: it is empty, or holds only tool calls,
+ * their results or thinking. A question to the person, their answer and a
+ * picture they sent are part of the conversation, so they count as words.
+ */
+export function isWordless(obj: JsonlObject): boolean {
+	if (Array.isArray(obj.imagePasteIds) && obj.imagePasteIds.length > 0)
+		return false;
+	const said = withPersonsAnswers(obj);
+	const body = (said.message as { content?: unknown } | null | undefined)
+		?.content;
+	if (!Array.isArray(body))
+		return !isText(extractContent(said.message || said));
+	return body.every((part) => {
+		if (typeof part !== "object" || part === null) return !isText(part);
+		const { text, type } = part as ContentPart;
+		return type === "text" ? !isText(text) : WORDLESS_BLOCK_RE.test(type ?? "");
+	});
+}
+
 // User-type lines the CLI writes that no person typed.
 const MACHINE_USER_TEXT_RE =
 	/^(?:<(?:task-notification|local-command-stdout|local-command-stderr|command-name|command-message|command-args)>|\[Request interrupted by user(?: for tool use)?\]$)/;

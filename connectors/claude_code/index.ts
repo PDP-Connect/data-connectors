@@ -100,6 +100,7 @@ import {
 	extractContent,
 	extractProse,
 	isAnswerCard,
+	isWordless,
 	LINE_PROGRESS_INTERVAL,
 	MESSAGE_CONTENT_PREVIEW_CHARS,
 	makeEmptySessionAccumulator,
@@ -566,7 +567,26 @@ export interface LineEmitDeps {
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	/** True for the id of a record that belongs to another transcript. */
 	isElsewhere?: ((uuid: string) => boolean) | undefined;
+	/** Count a message without words, but do not send it. */
+	leaveOutWordless?: boolean;
 	requested: Map<string, StreamScope>;
+}
+
+function isWordlessMessage(obj: JsonlObject): boolean {
+	const message = isMessageType(obj.type) ? obj : queuedUserMessage(obj);
+	return message !== null && isWordless(message);
+}
+
+/**
+ * A message that holds only a tool call, its result or thinking leads to the
+ * attachments. Without these it is noise, unless it was chosen by its ID.
+ */
+function leavesOutWordless(
+	requested: ReadonlyMap<string, StreamScope>,
+): boolean {
+	return (
+		isWholeKindRequested(requested, "messages") && !requested.has("attachments")
+	);
 }
 
 export interface ProcessJsonlLineArgs {
@@ -592,7 +612,8 @@ export interface ProcessJsonlLineArgs {
  *   - message types ("user", "assistant") → bump `obs.messageCount`
  *     unconditionally, emit only if the `messages` stream is requested. An
  *     attachment line that holds a message typed while Claude works counts
- *     as a user message too (see `queuedUserMessage`).
+ *     as a user message too (see `queuedUserMessage`). With `leaveOutWordless`,
+ *     a message without words is counted but not emitted.
  *   - attachment types (attachment, file-history-snapshot,
  *     permission-mode, last-prompt) → emit only if the `attachments`
  *     stream is requested.
@@ -627,10 +648,11 @@ export async function processJsonlLine({
 		return false;
 	}
 	if (message && deps.requested.has("messages")) {
-		await deps.emitRecord(
-			"messages",
-			buildMessageRecord(message, sessionId, uuid, obs.subagentSessionId),
-		);
+		if (!(deps.leaveOutWordless && isWordless(message)))
+			await deps.emitRecord(
+				"messages",
+				buildMessageRecord(message, sessionId, uuid, obs.subagentSessionId),
+			);
 	}
 	if (!deps.requested.has("attachments")) {
 		return false;
@@ -2015,6 +2037,7 @@ function readChildFileCursors(
 				messages_owed_from_bytes: messagesFrom,
 				typed_messages_owed: typedOwed,
 				unemitted_streams: unemitted,
+				wordless_owed_from_bytes: wordlessFrom,
 				...physical
 			} = cursor;
 			// Version 2 never recorded which streams its offsets cover.
@@ -2045,6 +2068,9 @@ function readChildFileCursors(
 					? { messages_owed_from_bytes: messagesFrom }
 					: {}),
 				...(messagesDebt === "typed" ? { typed_messages_owed: true } : {}),
+				...(isOwedOffset(wordlessFrom, cursor.committed_offset_bytes)
+					? { wordless_owed_from_bytes: wordlessFrom }
+					: {}),
 				unemitted_streams: owed.filter(
 					(stream) => stream !== "messages" || messagesDebt === "all",
 				),
@@ -2993,7 +3019,11 @@ async function readSource<T>(
 }
 
 type CommittedReplay =
-	| { kind: "replayed"; attachmentsOwedFrom: number | undefined }
+	| {
+			kind: "replayed";
+			attachmentsOwedFrom: number | undefined;
+			wordlessOwedFrom: number | undefined;
+	  }
 	| { kind: "lineage_changed" };
 
 type DeliverLine = (line: Buffer, byteOffset: number) => Promise<void>;
@@ -3122,6 +3152,8 @@ async function replayCommittedPrefix(input: {
 		| "none"
 		| { fromByte: number }
 		| { beforeByte: number; cards: ReadonlySet<string> };
+	/** From here on, also send the messages without words. */
+	wordlessFrom?: number | undefined;
 	source: ClaudeJsonlSource;
 	subagentSessionId: string | null;
 	telemetry: LocalJsonlTelemetry;
@@ -3136,7 +3168,9 @@ async function replayCommittedPrefix(input: {
 		),
 	});
 	const messagesDeps =
-		input.messages === "none" ? undefined : only(["messages"]);
+		input.messages === "none" && input.wordlessFrom === undefined
+			? undefined
+			: only(["messages"]);
 	const attachmentsDeps =
 		input.attachmentsFrom === undefined ? undefined : only(["attachments"]);
 	const bothDeps =
@@ -3148,6 +3182,7 @@ async function replayCommittedPrefix(input: {
 		input.subagentSessionId,
 	);
 	let owedFrom: number | undefined;
+	let wordlessOwedFrom: number | undefined;
 	const onLine = async (line: Buffer, byteOffset: number): Promise<void> => {
 		let obj: unknown;
 		try {
@@ -3169,7 +3204,10 @@ async function replayCommittedPrefix(input: {
 			(typeof input.messages === "object" &&
 				"cards" in input.messages &&
 				byteOffset < input.messages.beforeByte &&
-				input.messages.cards.has(answerCardId(obj) ?? ""));
+				input.messages.cards.has(answerCardId(obj) ?? "")) ||
+			(input.wordlessFrom !== undefined &&
+				byteOffset >= input.wordlessFrom &&
+				isWordlessMessage(obj));
 		const deps = messages
 			? attachments
 				? bothDeps
@@ -3178,6 +3216,8 @@ async function replayCommittedPrefix(input: {
 				? attachmentsDeps
 				: undefined;
 		if (!deps) return;
+		if (messages && deps.leaveOutWordless && isWordlessMessage(obj))
+			wordlessOwedFrom ??= byteOffset;
 		const owed = await processJsonlLine({ deps, obj, obs: observation });
 		if (owed && attachments) owedFrom ??= byteOffset;
 	};
@@ -3195,7 +3235,7 @@ async function replayCommittedPrefix(input: {
 		return true;
 	});
 	return replayed
-		? { kind: "replayed", attachmentsOwedFrom: owedFrom }
+		? { kind: "replayed", attachmentsOwedFrom: owedFrom, wordlessOwedFrom }
 		: { kind: "lineage_changed" };
 }
 
@@ -3263,6 +3303,7 @@ export async function scanChildSource(input: {
 			await input.emitRecord(stream, data);
 		},
 		isElsewhere: input.isElsewhere,
+		leaveOutWordless: leavesOutWordless(input.requested),
 		requested: input.requested,
 	};
 	const isWhole = (stream: string) =>
@@ -3296,11 +3337,17 @@ export async function scanChildSource(input: {
 		: typedMessagesOwed && isWhole("messages")
 			? "typed"
 			: "none";
+	const priorWordlessFrom = input.cursor?.wordless_owed_from_bytes;
+	const sendsWordless = isWhole("messages") && isWhole("attachments");
+	const wordlessFrom = sendsWordless ? priorWordlessFrom : undefined;
 	let replayOwedFrom: number | undefined;
+	let replayWordlessFrom: number | undefined;
 	let replaySkipped = false;
 	if (
 		input.cursor &&
-		(replayMessages !== "none" || attachmentsFrom !== undefined)
+		(replayMessages !== "none" ||
+			attachmentsFrom !== undefined ||
+			wordlessFrom !== undefined)
 	) {
 		const replay = await replayCommittedPrefix({
 			attachmentsFrom,
@@ -3310,11 +3357,15 @@ export async function scanChildSource(input: {
 			source: input.source,
 			subagentSessionId,
 			telemetry: input.telemetry,
+			wordlessFrom,
 		});
-		if (replay.kind === "replayed") replayOwedFrom = replay.attachmentsOwedFrom;
-		else replaySkipped = true;
+		if (replay.kind === "replayed") {
+			replayOwedFrom = replay.attachmentsOwedFrom;
+			replayWordlessFrom = replay.wordlessOwedFrom;
+		} else replaySkipped = true;
 	}
 	let scanOwedFrom: number | undefined;
+	let scanWordlessFrom: number | undefined;
 	const newCards = new Set<string>();
 	const result = await scanClaudeJsonl({
 		path: input.source.path,
@@ -3330,6 +3381,13 @@ export async function scanChildSource(input: {
 				obs: observation,
 			});
 			if (owed) scanOwedFrom ??= byteOffset;
+			if (
+				input.emitRecords &&
+				deps.leaveOutWordless &&
+				scanWordlessFrom === undefined &&
+				isWordlessMessage(obj)
+			)
+				scanWordlessFrom = byteOffset;
 		},
 	});
 	observeLocalJsonlScan(input.telemetry, result);
@@ -3349,6 +3407,13 @@ export async function scanChildSource(input: {
 		: rebuilt
 			? undefined
 			: priorOwedFrom;
+	// Where the first message without words stands that no run has sent. A rebuild
+	// read every line, so earlier offsets no longer apply.
+	const wordlessOwed = [
+		...(rebuilt || (sendsWordless && !debtsKept) ? [] : [priorWordlessFrom]),
+		...(rebuilt ? [] : [replayWordlessFrom]),
+		scanWordlessFrom,
+	].filter((from) => from !== undefined);
 	// A stream this run did not request, or only a few records of, lacks records
 	// of the lines the offset moved past, and keeps owing the ones an earlier run
 	// skipped. One requested whole is settled by the replay or the rebuild above.
@@ -3394,6 +3459,7 @@ export async function scanChildSource(input: {
 		messages_owed_from_bytes: _from,
 		typed_messages_owed: _typed,
 		unemitted_streams: _covered,
+		wordless_owed_from_bytes: _wordless,
 		...physical
 	} = result.cursor as ClaudeChildFileCursorV1;
 	return {
@@ -3416,6 +3482,9 @@ export async function scanChildSource(input: {
 				: { messages_owed_from_bytes: messagesNowOwedFrom }),
 			...(typedStillOwed ? { typed_messages_owed: true } : {}),
 			unemitted_streams: unemittedStreams,
+			...(wordlessOwed.length === 0
+				? {}
+				: { wordless_owed_from_bytes: Math.min(...wordlessOwed) }),
 		},
 	};
 }
@@ -4652,6 +4721,9 @@ if (isMainModule(import.meta.url)) {
 							(cursor.typed_messages_owed === true &&
 								isWholeKindRequested(requested, "messages")) ||
 							(cursor.attachments_owed_from_bytes !== undefined &&
+								isWholeKindRequested(requested, "attachments")) ||
+							(cursor.wordless_owed_from_bytes !== undefined &&
+								isWholeKindRequested(requested, "messages") &&
 								isWholeKindRequested(requested, "attachments"));
 						const withMain = mainTranscripts(sources, telemetry);
 						let gained = 0;
