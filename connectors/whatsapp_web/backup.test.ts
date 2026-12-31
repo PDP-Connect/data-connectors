@@ -1062,6 +1062,40 @@ test("a file is only read from inside the given folder", async () => {
 	);
 });
 
+test("the same file chosen again, now with its Media folder, brings the files and no message again", async () => {
+	const backup = await givenBackup("media-second");
+	const world = browserOf({ [LID_CHAT]: { keys: MINE } });
+	const first = await sync(world, await openWithMedia(backup), {}, ALL);
+	assert.ok(first.records("messages").length > MINE.length);
+	assert.equal(first.place, undefined, "no place is saved for the files");
+	// The second import stands in a folder of its own, with a copy of the file.
+	const phone = await phoneFolder("media-second-copy", [
+		IMAGE,
+		VOICE,
+		DOCUMENT,
+	]);
+	await writeFile(phone.backup, readFileSync(backup));
+	const second = await sync(
+		world,
+		await openWithMedia(phone.backup, first.cursor.backup),
+		{ chats: first.cursor },
+		ALL,
+		{},
+		false,
+		store().upload,
+	);
+	assert.equal(second.records("messages").length, MINE.length);
+	const sent = new Set(first.records("messages").map((m) => m.id));
+	const files = second.records("attachments");
+	assert.equal(files.length, 3);
+	assert.ok(files.every((f) => sent.has(f.message_id as string)));
+	assert.ok(files.every((f) => f.hydration_status === "hydrated"));
+	assert.equal(
+		await openWithMedia(phone.backup, second.cursor.backup, second.place),
+		null,
+	);
+});
+
 test("a stopped or refused file comes with a later run, a missing one with a later backup", async () => {
 	const phone = await phoneFolder("owed", [IMAGE, DOCUMENT]);
 	const folder = await findMediaFolder(phone.backup);

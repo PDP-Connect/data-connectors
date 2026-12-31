@@ -7756,14 +7756,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/whatsapp_web/backup.test.ts",
-			line: 1379,
+			line: 1413,
 			column: 17,
 			category: "test_assertion_sequencing",
 			note: "Each limit is judged with its first and its next sync before the following one.",
 		},
 		{
 			path: "connectors/whatsapp_web/backup.test.ts",
-			line: 1209,
+			line: 1243,
 			column: 13,
 			category: "test_assertion_sequencing",
 			note: "Each invented sync is judged before the next.",
