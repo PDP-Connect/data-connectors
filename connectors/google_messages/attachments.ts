@@ -28,6 +28,7 @@ import { type Original, type Phone, PhoneFailure } from "./types.ts";
 import {
 	type Budget,
 	type Conversation,
+	covers,
 	FAILURES_IN_A_ROW,
 	FileStoreRefusal,
 	type Position,
@@ -57,14 +58,24 @@ const REFUSALS_IN_A_ROW = 5;
 /** So many syncs ask for a file that the phone does not hand over. */
 const NOT_READY_TRIES = 3;
 
-/** `tries`: syncs in a row without the file from the phone; absent is one. */
-type Entry = readonly [id: string, sentMs: number, tries?: number];
+/**
+ * `tries`: syncs in a row without the file from the phone; absent is one.
+ * `isStored`: a record of it is stored that nothing but the file may replace.
+ */
+type Entry = readonly [
+	id: string,
+	sentMs: number,
+	tries?: number,
+	isStored?: boolean,
+];
 
 interface FilePosition extends Position {
 	/** Files that are not to be asked for again. */
 	done: Entry[];
 	/** Files that failed. */
 	retry: Entry[];
+	/** While a full read is under way: what the place before it had read. */
+	stored: Position | null;
 }
 
 const entries = (value: unknown): Entry[] =>
@@ -79,11 +90,24 @@ const entries = (value: unknown): Entry[] =>
 
 function filePosition(
 	saved: Record<string, unknown> | undefined,
+	last: Record<string, unknown> | undefined,
 ): FilePosition {
+	const before = (value: unknown) =>
+		value ? positionOf(value as Record<string, unknown>) : null;
+	if (saved)
+		return {
+			...positionOf(saved),
+			done: entries(saved.done),
+			retry: entries(saved.retry),
+			stored: before(saved.stored),
+		};
+	// A full read begins. What failed is not forgotten, and what the last place
+	// had read is stored.
 	return {
-		...positionOf(saved),
-		done: entries(saved?.done),
-		retry: entries(saved?.retry),
+		...positionOf(undefined),
+		done: [],
+		retry: entries(last?.retry),
+		stored: before(last?.complete === true ? last : (last?.stored ?? last)),
 	};
 }
 
@@ -119,6 +143,7 @@ export interface FilesContext {
 	readonly upload: ReferenceBlobUploadFn | null;
 	readonly maxBytes: number;
 	readonly isAnythingRead: () => boolean;
+	readonly unlisted: number;
 	/** True: the conversation is known to hold no file. */
 	readonly isEmpty: (thread: Thread) => boolean;
 }
@@ -149,6 +174,7 @@ export async function collectAttachments(files: FilesContext): Promise<void> {
 		now: files.now,
 		threads: files.threads,
 		isAnythingRead: files.isAnythingRead,
+		unlisted: files.unlisted,
 		position: filePosition,
 		isEmpty: files.isEmpty,
 		read: async (thread, beforeMs) =>
@@ -161,6 +187,7 @@ export async function collectAttachments(files: FilesContext): Promise<void> {
 		},
 		finish: async ({ at }) => {
 			at.done = pruned(at);
+			if (at.complete) at.stored = null;
 		},
 	});
 	connectorDiagnostic("google_messages", "files", counts);
@@ -289,6 +316,16 @@ function makeSender(
 		return wanted;
 	}
 
+	/** What failed and is no longer on the phone is not asked for again. */
+	function dropGone(at: FilePosition, page: Page, sentMs: number): void {
+		const there = new Set(
+			page.messages.flatMap(({ id, source }) =>
+				source.files.map((_, index) => attachmentId(id, index)),
+			),
+		);
+		at.retry = at.retry.filter(([id, ms]) => ms !== sentMs || there.has(id));
+	}
+
 	return async (
 		conversation: Conversation<FilePosition>,
 		page: Page,
@@ -296,6 +333,7 @@ function makeSender(
 	): Promise<"cut" | "done"> => {
 		const { at } = conversation;
 		const wanted = await wantedOf(conversation, page, only);
+		if (only !== null && page.unreadable === 0) dropGone(at, page, only);
 		for (const [index, { file, messageRowId }] of wanted.entries()) {
 			if (asked > 0 && budget.shouldStop()) return "cut";
 			if (index % ASKED_AHEAD === 0)
@@ -318,11 +356,19 @@ function makeSender(
 					: 0;
 			if (tries >= NOT_READY_TRIES)
 				record = attachmentRecord(file, "missing", { error: "not_ready" });
-			await conversation.take(record);
 			const status = record.hydration_status as keyof typeof counts;
 			counts[status] += 1;
-			if (status === "failed") at.retry.push([id, sentMs, tries]);
-			else at.done.push([id, sentMs]);
+			// Stored by an earlier place: only the file itself may replace that.
+			const isStored = earlier
+				? earlier[3] === true
+				: at.stored !== null && covers(at.stored, sentMs);
+			if (isStored && status !== "hydrated") conversation.known(id);
+			else await conversation.take(record);
+			if (status !== "failed") at.done.push([id, sentMs]);
+			else
+				at.retry.push(
+					isStored ? [id, sentMs, tries, true] : [id, sentMs, tries],
+				);
 			if (refused >= REFUSALS_IN_A_ROW) {
 				conversation.stopped = true;
 				throw new FileStoreRefusal();

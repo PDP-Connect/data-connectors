@@ -42,8 +42,10 @@ import {
 import {
 	type Budget,
 	type Conversation,
+	covers,
 	type Position,
 	positionOf,
+	REREAD_MS,
 	reportPhoneFailure,
 	walkConversations,
 } from "./walk.ts";
@@ -84,6 +86,11 @@ interface MessagePosition extends Position {
 	files: boolean;
 	/** The phone itself said that there is nothing older, with no end date. */
 	fromStart: boolean;
+	/**
+	 * What each reply of the week that is read again was sent with, by record id:
+	 * so it is sent whole also when its target is not on the pages read.
+	 */
+	replies: Record<string, string | null>;
 }
 
 function messagePosition(
@@ -93,7 +100,22 @@ function messagePosition(
 		...positionOf(saved),
 		files: saved?.files === true,
 		fromStart: saved?.fromStart === true,
+		replies: { ...(saved?.replies as MessagePosition["replies"] | undefined) },
 	};
+}
+
+/** Without the replies below the week that is read again. */
+function recentReplies({
+	newest,
+	replies,
+}: MessagePosition): MessagePosition["replies"] {
+	return Object.fromEntries(
+		Object.entries(replies).filter(
+			// A message id holds its time: `m_<ms>_<hash>`.
+			([id]) =>
+				newest === null || Number(id.split("_")[1]) >= newest - REREAD_MS,
+		),
+	);
 }
 
 export async function collect(
@@ -185,6 +207,7 @@ export async function collect(
 			now,
 			known,
 			isAnythingRead,
+			unlisted: unreadable,
 		});
 	}
 	if (ctx.requested.has("attachments")) {
@@ -202,6 +225,7 @@ export async function collect(
 			budget,
 			now,
 			isAnythingRead,
+			unlisted: unreadable,
 			upload: dependencies.upload,
 			maxBytes: dependencies.maxFileBytes,
 			isEmpty: (thread) => {
@@ -231,15 +255,6 @@ interface Replies {
 	fresh: Read[];
 }
 
-/** Whether an earlier sync read, and so stored, the message of this time. */
-const wasStored = (
-	{ newest, oldest, complete }: MessagePosition,
-	sentMs: number,
-) =>
-	newest !== null &&
-	sentMs <= newest &&
-	(complete || (oldest !== null && sentMs >= oldest));
-
 async function collectMessages(
 	ctx: GoogleMessagesContext & { state: Record<string, unknown> },
 	walk: {
@@ -249,9 +264,10 @@ async function collectMessages(
 		readonly now: () => number;
 		readonly known: Map<string, MessagePosition>;
 		readonly isAnythingRead: () => boolean;
+		readonly unlisted: number;
 	},
 ): Promise<void> {
-	const { pages, threads, budget, now, known, isAnythingRead } = walk;
+	const { pages, threads, budget, now, known, isAnythingRead, unlisted } = walk;
 	const replies = new Map<string, Replies>();
 	const repliesOf = (thread: Thread): Replies => {
 		const found = replies.get(thread.id) ?? {
@@ -267,15 +283,13 @@ async function collectMessages(
 		{ id, source }: Read,
 	) => {
 		const { ids } = repliesOf(conversation.thread);
+		const { replies: sent } = conversation.at;
 		const target = source.replyToRowId;
-		const replyTo = target === null ? null : (ids.get(target) ?? null);
-		// Stored with its target before; without it now, it would lose that.
-		if (
-			target !== null &&
-			replyTo === null &&
-			wasStored(conversation.saved, source.sentMs)
-		)
-			return;
+		let replyTo: string | null = null;
+		if (target !== null) {
+			replyTo = ids.get(target) ?? sent[id] ?? null;
+			sent[id] = replyTo;
+		}
 		await conversation.take(
 			messageRecord(id, replyTo, source, {
 				conversationId: conversation.thread.id,
@@ -284,22 +298,19 @@ async function collectMessages(
 		);
 	};
 	/**
-	 * The walk of this conversation ends here. Replies of the last page whose
-	 * target is on the next one stay back, and the place is saved above them, so
-	 * that the next sync reads them again; unless that would not move the place.
+	 * The walk of this conversation ends here. Replies whose target is further
+	 * down stay back, and the place is saved above them all, so that the next
+	 * sync reads them again; unless that would not move the place.
 	 */
 	const keptBack = (
 		{ at, saved }: Conversation<MessagePosition>,
 		waiting: readonly Read[],
-	): ReadonlySet<Read> => {
-		const unsent = waiting.filter(
-			({ source }) => !wasStored(saved, source.sentMs),
-		);
-		if (at.complete || unsent.length === 0) return new Set();
-		const above = Math.max(...unsent.map(({ source }) => source.sentMs)) + 1;
-		if (above >= (saved.oldest ?? (at.newest ?? 0) + 1)) return new Set();
+	): boolean => {
+		if (at.complete || waiting.length === 0) return false;
+		const above = Math.max(...waiting.map(({ source }) => source.sentMs)) + 1;
+		if (above >= (saved.oldest ?? (at.newest ?? 0) + 1)) return false;
 		at.oldest = above;
-		return new Set(unsent);
+		return true;
 	};
 	await walkConversations<MessagePosition>({
 		ctx,
@@ -311,7 +322,12 @@ async function collectMessages(
 		now,
 		threads,
 		isAnythingRead,
+		unlisted,
 		position: messagePosition,
+		isWaiting: ({ thread }) => {
+			const { held, fresh } = repliesOf(thread);
+			return held.length > 0 || fresh.length > 0;
+		},
 		read: (thread, beforeMs) => pages.read(thread, beforeMs),
 		handle: async (conversation, page) => {
 			const { at, thread } = conversation;
@@ -326,41 +342,47 @@ async function collectMessages(
 			state.held = [];
 			state.fresh = [];
 			const place = async (read: Read, wait: Read[]) => {
-				const { source } = read;
+				const { id, source } = read;
 				if (source.status === DRAFT_STATUS) return;
 				if (isStillChanging(source, now())) {
 					conversation.holdBefore(source.sentMs);
 					return;
 				}
 				const target = source.replyToRowId;
-				// The target is older: it may be on a page to come.
-				if (target !== null && !state.ids.has(target) && page.next !== null)
-					wait.push(read);
-				else await take(conversation, read);
+				const sent = at.replies[id];
+				// A reply sent without its target, by a walk that was cut short, is
+				// looked for again.
+				if (target !== null && !state.ids.has(target) && !sent) {
+					// Stored by an earlier sync, below the week: it stays as it is.
+					if (sent === undefined && covers(conversation.saved, source.sentMs))
+						return;
+					// The target is older: it may be on a page to come.
+					if (page.next !== null) {
+						wait.push(read);
+						return;
+					}
+				}
+				await take(conversation, read);
 			};
 			for (const read of waiting) await place(read, state.held);
 			for (const read of page.messages) await place(read, state.fresh);
-			for (let index = 0; index < page.unreadable; index++)
-				conversation.unreadable(
-					`unreadable:${thread.id}:${page.next}:${index}`,
-				);
+			conversation.unreadable(page.unreadable);
 			conversation.endPage();
 			return "done";
 		},
 		finish: async (conversation) => {
+			const { at } = conversation;
 			const state = repliesOf(conversation.thread);
-			const back = keptBack(conversation, state.fresh);
+			const waiting = [...state.held, ...state.fresh];
 			// A read from the top that was cut left `newest` where it was, so what is
-			// above it comes again. It may be stored with its target: not sent here.
-			const { newest } = conversation.at;
-			for (const read of [...state.held, ...state.fresh])
-				if (
-					!back.has(read) &&
-					!(newest !== null && read.source.sentMs > newest)
-				)
-					await take(conversation, read);
+			// above it comes again without any change of the place.
+			if (!keptBack(conversation, waiting))
+				for (const read of waiting)
+					if (at.newest === null || read.source.sentMs <= at.newest)
+						await take(conversation, read);
 			state.held = [];
 			state.fresh = [];
+			at.replies = recentReplies(conversation.position());
 			known.set(conversation.thread.id, conversation.position());
 		},
 	});

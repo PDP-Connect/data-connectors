@@ -78,6 +78,8 @@ export interface Read {
 export interface Page {
 	/** See `MessagePage.beforeMs`. */
 	readonly next: number | null;
+	/** The time of the newest message, with a file or not. */
+	readonly newestMs: number | null;
 	readonly messages: readonly Read[];
 	readonly unreadable: number;
 }
@@ -115,6 +117,7 @@ export class Pages {
 			.sort((a, b) => b.sentMs - a.sentMs);
 		const page = {
 			next,
+			newestMs: messages[0]?.sentMs ?? null,
 			messages: this.identify(thread, messages),
 			unreadable: answers.reduce((sum, one) => sum + one.unreadable, 0),
 		};

@@ -633,3 +633,14 @@ test("a file that its length shows too large is not read", async () => {
 	});
 	assert.ok(fake.fileBytesSent < 200_000, `${fake.fileBytesSent} bytes`);
 });
+
+test("a file host that refused a new token is not asked to renew again", async () => {
+	const { fake, phone } = await connect(withFile({ bytes: new Uint8Array(3) }));
+	fake.fileStatus = 401;
+	for (let file = 0; file < 3; file++)
+		await assert.rejects(
+			phone.fetchOriginal("5", "p", 100),
+			failsWith("source_unavailable"),
+		);
+	assert.equal(fake.appLoads, 1);
+});

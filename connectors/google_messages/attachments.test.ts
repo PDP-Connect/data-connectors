@@ -303,3 +303,82 @@ test("a saved entry without a number of tries counts as one", async () => {
 	await run.sync();
 	assert.deepEqual(state(run), ["missing", "not_ready"]);
 });
+
+test("a file walk takes its newest from all messages, not from those with a file", async () => {
+	const messages = [
+		msg("photo", ago(60), { files: ["one"] }),
+		...Array.from({ length: 12 }, (_, i) => msg(`t${i}`, ago(20 + i))),
+	];
+	const run = new Run([{ address: A, messages }]);
+	// The newest page holds no file; the messages walk has read it for both.
+	await run.sync();
+	await run.sync();
+	assert.deepEqual(run.read(), []);
+	messages.push(msg("new", ago(19)));
+	await run.sync();
+	assert.ok(run.read().length <= 5, `${run.read().length} pages`);
+});
+
+test("a failed file whose message is gone is asked for no more", async () => {
+	const chats = [manyFiles(2, 10)];
+	const run = new Run(chats);
+	run.phone.notReady.add("f1");
+	await run.sync({}, ["attachments"]);
+	chats[0]?.messages.pop();
+	await run.sync({}, ["attachments"]);
+	assert.equal(run.read().length, 1);
+	await run.sync({}, ["attachments"]);
+	assert.deepEqual(run.read(), []);
+});
+
+const statusOf = (run: Run, key: string) =>
+	run.stored("attachments").find((one) => one.filename === `${key}-0.jpg`)
+		?.hydration_status;
+
+for (const [name, lose, back] of [
+	[
+		"the phone no longer has it",
+		(_run: Run, chats: MemoryChat[]) => {
+			const [first] = chats[0]?.messages ?? [];
+			if (first) first.files = [null];
+		},
+		false,
+	],
+	[
+		"the phone does not hand it over",
+		(run: Run) => void run.phone.notReady.add("f0"),
+		true,
+	],
+] as const)
+	test(`a full read leaves a stored file in place when ${name}`, async () => {
+		// The second one is older than the start date of the first sync.
+		const chats = [manyFiles(1, 10)];
+		chats[0]?.messages.push(msg("old", ago(60), { files: ["old"] }));
+		const run = new Run(chats);
+		const since = new Date(ago(50)).toISOString();
+		await run.sync({}, [{ name: "attachments", time_range: { since } }]);
+		assert.equal(hydrated(run), 1);
+		lose(run, chats);
+		for (let sync = 1; sync <= 4; sync++) {
+			await run.sync({}, ["attachments"]);
+			assert.equal(statusOf(run, "f0"), "hydrated", `sync ${sync}`);
+		}
+		assert.equal(statusOf(run, "old"), "hydrated");
+		if (!back) return;
+		// Asked three times in all, then left as it is stored.
+		run.phone.notReady.clear();
+		await run.sync({}, ["attachments"]);
+		assert.equal(originals(run), 0);
+	});
+
+test("a failed file is still asked again after a full read", async () => {
+	const chats = [manyFiles(1, 10)];
+	chats[0]?.messages.push(msg("old", ago(60), { files: ["old"] }));
+	const run = new Run(chats);
+	const since = new Date(ago(50)).toISOString();
+	await run.sync({ upload: refusing(run, "transport") }, [
+		{ name: "attachments", time_range: { since } },
+	]);
+	await run.sync({}, ["attachments"]);
+	assert.equal(hydrated(run), 2);
+});

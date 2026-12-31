@@ -58,6 +58,10 @@ export class MemoryPhone implements Phone {
 	pageSize = 3;
 	requests: Request[] = [];
 	unreadable = 0;
+	/** The time of an entry that cannot be read, on the page that reaches it. */
+	brokenAt: number | null = null;
+	/** Conversations of the inbox that cannot be read out of the list. */
+	unlisted = 0;
 	/** Messages whose files the phone does not hand over. */
 	readonly notReady = new Set<string>();
 	private epoch = 0;
@@ -176,7 +180,7 @@ export class MemoryPhone implements Phone {
 			conversations: this.chats
 				.map((chat, index) => this.conversation(chat, index))
 				.filter((one) => one.folder === folder),
-			unreadable: 0,
+			unreadable: folder === "inbox" ? this.unlisted : 0,
 		};
 	}
 
@@ -209,7 +213,13 @@ export class MemoryPhone implements Phone {
 		return {
 			beforeMs: next,
 			messages: page.map((one) => this.message(one)),
-			unreadable: this.unreadable,
+			unreadable:
+				this.unreadable +
+				Number(
+					this.brokenAt !== null &&
+						(beforeMs === null || this.brokenAt < beforeMs) &&
+						(next === null || this.brokenAt >= next),
+				),
 		};
 	}
 

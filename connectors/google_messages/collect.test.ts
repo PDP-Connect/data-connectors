@@ -595,3 +595,121 @@ test("a refused message and dates that move do not cost the place", async () => 
 				}),
 		});
 });
+
+/** `n` messages a day apart, the newest `newestAgo` days old, keyed by age. */
+const days = (n: number, newestAgo: number) =>
+	Array.from({ length: n }, (_, i) =>
+		msg(`d${newestAgo + i}`, ago(newestAgo + i)),
+	);
+const stored = (run: Run, text: string) =>
+	run.stored("messages").find((one) => one.text === text);
+
+test("a reply of the week is sent whole again when its target is not read", async () => {
+	const messages = [
+		...days(12, 20),
+		msg("re", ago(1), { replyTo: "d31" }),
+		msg("t", ago(2)),
+	];
+	const run = new Run([{ address: A, messages }]);
+	await run.sync({}, ["messages"]);
+	const target = stored(run, "text re")?.reply_to_id;
+	assert.ok(target);
+	const reply = messages.find((one) => one.key === "re");
+	assert.ok(reply);
+	reply.reaction = "👍";
+	await run.sync({}, ["messages"]);
+	assert.equal(stored(run, "text re")?.reply_to_id, target);
+	assert.deepEqual(stored(run, "text re")?.reactions, [
+		{ emoji: "👍", sender_ids: [ME] },
+	]);
+});
+
+test("a new reply to a message below the week is read for, a few pages far", async () => {
+	for (const [target, found, reads] of [
+		["d26", true, 5],
+		["d44", false, 6],
+	] as const) {
+		const messages = [msg("edge", ago(2)), ...days(30, 20)];
+		const run = new Run([{ address: A, messages }]);
+		await run.sync({}, ["messages"]);
+		messages.push(msg("re", ago(1), { replyTo: target }));
+		await run.sync({}, ["messages"]);
+		assert.equal(Boolean(stored(run, "text re")?.reply_to_id), found, target);
+		assert.equal(run.read().length, reads, target);
+	}
+});
+
+test("a reply sent without its target by a cut walk is looked for again", async () => {
+	const messages = [msg("re", ago(1), { replyTo: "d14" }), ...days(8, 10)];
+	const run = new Run([{ address: A, messages }]);
+	// The newest of all: the place cannot be held above it.
+	await run.sync({ budget: { shouldStop: () => true } }, ["messages"]);
+	assert.equal(stored(run, "text re")?.reply_to_id, null);
+	await run.sync({}, ["messages"]);
+	assert.ok(stored(run, "text re")?.reply_to_id);
+});
+
+test("a walk cut short stays above a reply that waits since an earlier page", async () => {
+	const run = new Run([
+		{
+			address: A,
+			messages: [
+				msg("new", ago(1)),
+				msg("re", ago(2), { replyTo: "d17" }),
+				...days(8, 10),
+			],
+		},
+	]);
+	let left = 2;
+	await run.sync({ budget: { shouldStop: () => --left <= 0 } }, ["messages"]);
+	assert.equal(stored(run, "text re"), undefined);
+	await run.sync({}, ["messages"]);
+	assert.ok(stored(run, "text re")?.reply_to_id);
+});
+
+test("an entry that cannot be read counts once, wherever its page ends", async () => {
+	const messages = days(4, 10);
+	const run = new Run([{ address: A, messages }]);
+	run.phone.brokenAt = ago(10);
+	await run.sync({}, ["messages"]);
+	for (const day of [5, 4, 3]) {
+		messages.push(msg(`d${day}`, ago(day)));
+		await run.sync({}, ["messages"]);
+	}
+	const saved = run.kept.positions.messages as Record<
+		string,
+		{ place: { owed?: string[] } }
+	>;
+	assert.equal(Object.values(saved)[0]?.place.owed?.length, 1);
+});
+
+test("a conversation that cannot be listed is counted by the message lists", async () => {
+	for (const chats of [[chat(A, 2, 10)], []]) {
+		const run = new Run(chats);
+		run.phone.unlisted = 1;
+		await run.sync();
+		for (const stream of ["messages", "attachments"]) {
+			const coverage = run.messages.find(
+				(one) => one.type === "DETAIL_COVERAGE" && one.stream === stream,
+			);
+			assert.ok(coverage?.type === "DETAIL_COVERAGE", stream);
+			assert.equal(
+				(coverage.considered ?? 0) - (coverage.covered ?? 0),
+				1,
+				stream,
+			);
+		}
+	}
+});
+
+test("conversations that cannot be decoded do not end the walk", async () => {
+	const chats = [1, 2, 3, 4].map((n) => chat(`+1555555010${n}`, 2, 10 + n));
+	const run = new Run(chats);
+	run.phone.fail(
+		"source_unreadable",
+		Number.POSITIVE_INFINITY,
+		(one) => one.kind === "messages" && (one.chat ?? 0) < 3,
+	);
+	await run.sync({}, ["messages"]);
+	assert.deepEqual(run.texts(), allTexts([chats[3] as MemoryChat]));
+});

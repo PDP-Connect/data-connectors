@@ -71,14 +71,16 @@ function world(rng: (n: number) => number) {
 	const add = (chat: MemoryChat, from: string, mine = message(from)) => {
 		const last = chat.messages.at(-1);
 		const what = rng(8);
+		// Some way back: a target is on the same page or a few further down.
+		const target = chat.messages.at(-1 - rng(10)) ?? last;
 		if (
 			what === 1 &&
-			last &&
-			last.status !== 5 &&
+			target &&
+			target.status !== 5 &&
 			mine.status !== 5 &&
-			mine.ms - last.ms < 3 * 24 * HOUR
+			mine.ms - target.ms < 3 * 24 * HOUR
 		)
-			mine.replyTo = last.key;
+			mine.replyTo = target.key;
 		chat.messages.push(mine);
 		// Twins arrive together.
 		if (what === 0 && mine.status !== 5)
@@ -161,13 +163,24 @@ async function journey(seed: number, host: Host): Promise<void> {
 		return await files.upload(args);
 	};
 
-	const sync = async (requests: number, upload = files.upload) => {
+	const sync = async (
+		requests: number,
+		upload = files.upload,
+		isDated = false,
+	) => {
 		let left = requests;
+		const since = new Date(START + rng(20) * 24 * HOUR).toISOString();
 		const run = await runOnce(
 			{
 				host,
 				manifest: MANIFEST,
-				streams: [...STREAMS],
+				streams: isDated
+					? STREAMS.map((name) =>
+							name === "messages" || name === "attachments"
+								? { name, time_range: { since } }
+								: name,
+						)
+					: [...STREAMS],
 				validateRecord,
 				timeRangeFieldFor: consentTimeFieldResolver("google_messages"),
 				collect: (ctx) =>
@@ -189,6 +202,17 @@ async function journey(seed: number, host: Host): Promise<void> {
 				const before = stream.get(String(message.key))?.reply_to_id;
 				if (before)
 					assert.equal(message.data.reply_to_id, before, "a reply lost");
+				// The desktop app keeps no place beside a notice, so what it stored
+				// may be in no saved place, and be fetched again.
+				if (
+					host.name !== "desktop" &&
+					stream.get(String(message.key))?.hydration_status === "hydrated"
+				)
+					assert.equal(
+						message.data.hydration_status,
+						"hydrated",
+						"a stored file replaced",
+					);
 				stream.set(String(message.key), message.data);
 				rows.set(message.stream, stream);
 			}
@@ -210,6 +234,8 @@ async function journey(seed: number, host: Host): Promise<void> {
 		await sync(
 			rng(2) === 0 ? rng(6) : Number.POSITIVE_INFINITY,
 			rng(3) === 0 ? flaky : files.upload,
+			// Now and then a start date; the next sync without it reads all again.
+			rng(8) === 0,
 		);
 		phone.heal();
 	}

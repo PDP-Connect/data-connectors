@@ -12,6 +12,7 @@
  * sync; then, as far as the time lasts, from the top again every conversation
  * whose newest message is younger than a week, for read receipts, reactions,
  * edits and late downloads. An older one that has no new message is not read.
+ * A read from the top goes on a few pages while the list waits for something.
  */
 
 import type { RecordData, StreamScope } from "@pdpp/connector-protocol";
@@ -34,6 +35,8 @@ import { PhoneFailure, type PhoneFailureReason } from "./types.ts";
 export const REREAD_MS = 7 * 24 * 60 * 60_000;
 /** So many conversations in a row without an answer end the sync. */
 export const FAILURES_IN_A_ROW = 3;
+/** So many pages below the week, for what a read from the top waits for. */
+const READ_ON_PAGES = 5;
 
 export type Budget = Pick<RunBudget, "shouldStop">;
 
@@ -56,6 +59,15 @@ export function positionOf(
 		complete: complete === true,
 	};
 }
+
+/** Whether a sync with this place has read the message of this time. */
+export const covers = (
+	{ newest, oldest, complete }: Position,
+	sentMs: number,
+): boolean =>
+	newest !== null &&
+	sentMs <= newest &&
+	(complete || (oldest !== null && sentMs >= oldest));
 
 /** Why the walk of a conversation ended early. */
 export type StopReason = PhoneFailureReason | "file_store_refused";
@@ -131,6 +143,8 @@ export class Conversation<P extends Position> {
 	cut = false;
 	failure: StopReason | null = null;
 	stopped = false;
+	/** Unreadable entries of this sync so far. */
+	private broken = 0;
 
 	constructor(thread: Thread, part: PlacePart, at: P) {
 		this.thread = thread;
@@ -147,9 +161,25 @@ export class Conversation<P extends Position> {
 		if ((await this.part.take(record, isNew)) === "sent") this.added = true;
 	}
 
-	unreadable(id: string): void {
+	/** An entry of which nothing is sent, and which stays as it is stored. */
+	known(id: string): void {
 		this.handled += 1;
-		this.part.pass(id, "unreadable");
+		this.part.pass(id, "known");
+	}
+
+	/**
+	 * Entries without an id of their own. They are numbered in the order met, and
+	 * not by where their page ends, so one broken message counts once and not
+	 * once a sync.
+	 */
+	unreadable(count: number): void {
+		for (let index = 0; index < count; index++) {
+			this.handled += 1;
+			this.part.pass(
+				`unreadable:${this.thread.id}:${this.broken++}`,
+				"unreadable",
+			);
+		}
 	}
 
 	holdBefore(sentMs: number): void {
@@ -193,8 +223,18 @@ export interface WalkOptions<P extends Position> {
 	readonly budget: Budget;
 	readonly now: () => number;
 	readonly threads: readonly Thread[];
-	/** The saved fields, or those of a conversation not read yet. */
-	readonly position: (saved: Record<string, unknown> | undefined) => P;
+	/** Conversations that could not be read out of the list: in no thread. */
+	readonly unlisted: number;
+	/**
+	 * The saved fields, or those of a conversation not read yet. `last` is what
+	 * was saved, also when a full read begins and `saved` is left aside.
+	 */
+	readonly position: (
+		saved: Record<string, unknown> | undefined,
+		last: Record<string, unknown> | undefined,
+	) => P;
+	/** Something read waits for what may be further down. */
+	readonly isWaiting?: (conversation: Conversation<P>) => boolean;
 	readonly read: (thread: Thread, beforeMs: number | null) => Promise<Page>;
 	/**
 	 * "cut": the time was up part way, so the page is not passed. `only` is set
@@ -301,12 +341,19 @@ class Walk<P extends Position> {
 		const floor = at.newest - REREAD_MS;
 		let before = this.until;
 		let newest = at.newest;
+		let readOn = 0;
 		do {
 			const page = await this.page(conversation, before);
 			if (!page) return;
-			newest = Math.max(newest, page.messages[0]?.source.sentMs ?? newest);
+			newest = Math.max(newest, page.newestMs ?? newest);
 			before = page.next;
-		} while (before !== null && before >= floor && !this.reachesSince(before));
+		} while (
+			before !== null &&
+			!this.reachesSince(before) &&
+			(before >= floor ||
+				(this.options.isWaiting?.(conversation) === true &&
+					readOn++ < READ_ON_PAGES))
+		);
 		at.newest = newest;
 		at.fingerprint = thread.fingerprint;
 		if (this.reachesSince(before)) conversation.leftOut = true;
@@ -317,7 +364,7 @@ class Walk<P extends Position> {
 	private older(conversation: Conversation<P>, page: Page): void {
 		const { at, thread } = conversation;
 		if (at.newest === null) {
-			at.newest = page.messages[0]?.source.sentMs ?? null;
+			at.newest = page.newestMs;
 			at.fingerprint = thread.fingerprint;
 		}
 		if (page.next !== null) at.oldest = page.next;
@@ -348,7 +395,8 @@ class Walk<P extends Position> {
 			const signedOut = reason === "sign_in_required";
 			if (signedOut && !this.options.isAnythingRead()) throw error;
 			conversation.failure = reason;
-			this.inARow += 1;
+			// What cannot be decoded was still answered: others may be read.
+			this.inARow = reason === "source_unreadable" ? 0 : this.inARow + 1;
 			connectorDiagnostic("google_messages", "conversation_failed", {
 				stream: this.options.stream,
 				reason,
@@ -433,7 +481,7 @@ async function close<P extends Position>(
 export async function walkConversations<P extends Position>(
 	options: WalkOptions<P>,
 ): Promise<void> {
-	const { ctx, stream, threads } = options;
+	const { ctx, stream, threads, unlisted } = options;
 	// No conversations: nothing to read, and no place to keep.
 	if (threads.length === 0) {
 		await emitDetailCoverage(ctx, {
@@ -441,26 +489,36 @@ export async function walkConversations<P extends Position>(
 			stateStream: stream,
 			requiredKeys: [],
 			hydratedKeys: [],
-			considered: 0,
+			considered: unlisted,
 			covered: 0,
 		});
 		return;
 	}
-	const place = openPlace(ctx, {
-		stream,
-		names: options.names,
-		deferredReason: DEFERRED_REASONS[stream],
-		timeField: { field: "sent_at", format: "date-time" },
-		validate: options.validate,
-		unreadable: (message) =>
-			ctx.emit({
-				type: "SKIP_RESULT",
-				stream,
-				reason: "source_unreadable",
-				message,
-				recovery_hint: { action: "retry_by_runtime", retryable: true },
-			}),
-	});
+	// The place knows the conversations listed; the coverage counts all.
+	const emit: PlaceContext["emit"] = (message) =>
+		ctx.emit(
+			message.type === "DETAIL_COVERAGE" && unlisted > 0
+				? { ...message, considered: (message.considered ?? 0) + unlisted }
+				: message,
+		);
+	const place = openPlace(
+		{ ...ctx, emit },
+		{
+			stream,
+			names: options.names,
+			deferredReason: DEFERRED_REASONS[stream],
+			timeField: { field: "sent_at", format: "date-time" },
+			validate: options.validate,
+			unreadable: (message) =>
+				ctx.emit({
+					type: "SKIP_RESULT",
+					stream,
+					reason: "source_unreadable",
+					message,
+					recovery_hint: { action: "retry_by_runtime", retryable: true },
+				}),
+		},
+	);
 	const saved: Record<string, { fingerprint?: unknown }> =
 		(ctx.state?.[stream] as Record<string, object> | undefined) ?? {};
 	const isChanged = (thread: Thread) =>
@@ -480,7 +538,7 @@ export async function walkConversations<P extends Position>(
 		const conversation = new Conversation(
 			thread,
 			part,
-			options.position(part.needsFullRead ? undefined : part.at),
+			options.position(part.needsFullRead ? undefined : part.at, part.at),
 		);
 		opened.push(conversation);
 		failedBefore.push([conversation, options.retries?.(conversation) ?? []]);

@@ -537,7 +537,7 @@
 					},
 					"hydration_status": {
 						"type": "string",
-						"description": "'hydrated' means the file is stored here. 'missing' means your phone no longer has it, or never handed it over. 'too_large' means it is bigger than the server takes. 'failed' means it could not be fetched or stored yet, and a later sync tries again.",
+						"description": "'hydrated' means the file is stored here. 'missing' means your phone no longer has it, or never handed it over. 'too_large' means it is bigger than the server takes. 'failed' means it could not be fetched or stored yet, and a later sync tries again while the message is on the phone.",
 						"enum": ["failed", "hydrated", "missing", "too_large"]
 					},
 					"hydration_error": {

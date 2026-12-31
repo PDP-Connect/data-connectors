@@ -113,6 +113,8 @@ class WebPhone implements Phone {
 	readonly #governor: ReturnType<typeof createConnectorHttpGovernor>;
 	/** The first list of conversations of a session is asked differently. */
 	#listed = false;
+	/** The file host refused a token that was just renewed. */
+	#isTokenRefused = false;
 	#phoneId = "";
 
 	get phoneId(): string {
@@ -259,18 +261,22 @@ class WebPhone implements Phone {
 		key: Uint8Array,
 		maxBytes: number,
 	): Promise<Original> {
-		const got = await this.#authorized<Downloaded>(() =>
+		const download = () =>
 			callClient(this.#page, "download", {
 				key: toBase64(key),
 				maxBytes,
 				mediaId,
-			}),
-		);
+			});
+		// Renewing did not help once: loading the app for each file would not.
+		const got: PageResult<Downloaded> = this.#isTokenRefused
+			? await this.#governed<Downloaded>(download)
+			: await this.#authorized<Downloaded>(download);
 		if (!got.ok && got.failure.kind === "http") {
 			// The phone just gave the media id: the file is not there yet.
 			if (got.failure.status === 404) return { kind: "not_ready" };
 			// A new token was refused too: this file, not the sign-in.
 			if (got.failure.status === 401) {
+				this.#isTokenRefused = true;
 				throw new PhoneFailure(
 					"source_unavailable",
 					"the file host refuses the token",
