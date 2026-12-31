@@ -58,7 +58,7 @@
 					"required": true,
 					"secret": true,
 					"autocomplete": "off",
-					"help_text": "In WhatsApp, open Settings > Chats > Chat backup > End-to-end encrypted backup. Turn it on. Tap More options and choose the 64-digit key, not a password or a passkey. Save the key where you will find it again, such as a password manager. Nobody can recover it for you. Then paste or type it here. Spaces don’t matter. Is the backup already protected with a password or a passkey? Open Need help.",
+					"help_text": "First check that WhatsApp on this phone shows your old chats. If some are missing, don’t go on. A new backup can replace the one that still has them. In WhatsApp, open Settings > Chats > Chat backup > End-to-end encrypted backup. Turn it on. Tap More options and choose the 64-digit key, not a password or a passkey. Save the key where you will find it again, such as a password manager. Nobody can recover it for you. Then paste or type it here. Spaces don’t matter. Is the backup already protected with a password or a passkey? Open Need help.",
 					"env": ["WHATSAPP_BACKUP_KEY"]
 				}
 			]
@@ -90,14 +90,14 @@
 					"label": "I lost the 64-digit key",
 					"platform": "mobile",
 					"posture": "advanced",
-					"detail": "WhatsApp can’t show it again, and this backup can’t be opened without it. WhatsApp’s own guide says how to get a new key. Backups you already have stay locked with the old one.",
+					"detail": "WhatsApp can’t show it again, and this backup can’t be opened without it. WhatsApp’s own guide says how to get a new key. Do that only if this phone shows all your old chats. Backups you already have stay locked with the old one.",
 					"help_url": "https://faq.whatsapp.com/490592613091019"
 				},
 				{
 					"label": "My backup has a password or a passkey",
 					"platform": "mobile",
 					"posture": "advanced",
-					"detail": "This import can’t open that. It needs the 64-digit key. WhatsApp’s own guide says how to change it. Your chats stay on the phone. Backups you already have stay locked with the old password or passkey.",
+					"detail": "This import can’t open that. It needs the 64-digit key. WhatsApp’s own guide says how to change it. Do that only if this phone shows all your old chats. Backups you already have stay locked with the old password or passkey.",
 					"help_url": "https://faq.whatsapp.com/490592613091019"
 				},
 				{
