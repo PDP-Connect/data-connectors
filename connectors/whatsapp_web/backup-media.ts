@@ -10,13 +10,16 @@
  */
 
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	fileOfSize,
+	fileUploadFetch,
+} from "../../packages/polyfill-connectors/src/file-blob-upload.ts";
 import { contentTypeForFileName } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
 import {
 	makeReferenceBlobUploader,
@@ -33,7 +36,7 @@ const TIME_LIMIT_MS = 90 * 60_000;
 const REFUSALS_IN_A_ROW = 5;
 const PROGRESS_EVERY_MS = 10_000;
 
-/** The largest file the server takes in one piece: the only place that says it. */
+/** Earlier servers do not send a limit with the run. */
 const LARGEST_FILE_BYTES = 50 * 1024 * 1024;
 
 export function largestFileBytes(env: NodeJS.ProcessEnv = process.env): number {
@@ -104,6 +107,7 @@ class FileSet {
 export type Upload = (args: {
 	id: string;
 	filePath: string;
+	sizeBytes: number;
 	mimeType: string;
 }) => Promise<ReferenceBlobRef>;
 
@@ -115,19 +119,22 @@ export function hostUpload(
 	const rsUrl = env.PDPP_RS_URL || env.RS_URL;
 	const uploadToken = env.PDPP_BLOB_UPLOAD_TOKEN;
 	if (!rsUrl || !uploadToken) return null;
-	const upload = makeReferenceBlobUploader({
-		connectorInstanceId: env.PDPP_CONNECTOR_INSTANCE_ID || null,
-		uploadToken,
-		rsUrl,
-	});
-	return ({ id, filePath, mimeType }) =>
-		upload({
+	const connectorInstanceId = env.PDPP_CONNECTOR_INSTANCE_ID || null;
+	return ({ id, filePath, mimeType, sizeBytes }) => {
+		const upload = makeReferenceBlobUploader({
+			connectorInstanceId,
+			fetchFn: fileUploadFetch(sizeBytes),
+			uploadToken,
+			rsUrl,
+		});
+		return upload({
 			connectorId,
-			content: createReadStream(filePath),
+			content: fileOfSize(filePath, sizeBytes),
 			mimeType,
 			recordKey: id,
 			stream: "attachments",
 		});
+	};
 }
 
 /** The Media folder beside the backup, or null: it came without its files. */
@@ -141,6 +148,33 @@ export async function findMediaFolder(backup: string): Promise<string | null> {
 	} catch {
 		return null;
 	}
+}
+
+/** Tells one content of a Media folder from another, by the names in it. Null
+ *  when it cannot be listed. */
+export async function mediaNames(folder: string): Promise<string | null> {
+	try {
+		const names = await readdir(folder, { recursive: true });
+		return createHash("sha256").update(names.sort().join("\0")).digest("hex");
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * An earlier run took all files this backup can give now. A Media folder with
+ * other files in it may have those that were missing; none at all has nothing.
+ */
+export async function isMediaTaken(
+	backup: string,
+	fingerprint: string,
+	scope: StreamScope | undefined,
+	prior: MediaMark | null,
+): Promise<boolean> {
+	if (prior?.taken !== takenUnder(fingerprint, scope)) return false;
+	const folder = await findMediaFolder(backup);
+	const names = folder === null ? null : await mediaNames(folder);
+	return names === null || names === prior.folder;
 }
 
 const IN_MEDIA = "Media/";
@@ -235,6 +269,8 @@ export async function sendMedia(args: {
 	const named = new FileSet(args.prior?.named);
 	const refused = new FileSet(args.prior?.refused);
 	await args.progress("Looking for new files in your WhatsApp folder");
+	// Before the files are looked up: one that comes later is a change.
+	const names = await mediaNames(args.folder);
 	const waiting: Found[] = [];
 	let bytes = 0;
 	let files = 0;
@@ -308,6 +344,7 @@ export async function sendMedia(args: {
 			const blob = await args.upload({
 				id: item.id,
 				filePath: file.path,
+				sizeBytes: file.size,
 				mimeType,
 			});
 			await args.emitRecord(record(found, "hydrated", mimeType, blob));
@@ -359,6 +396,7 @@ export async function sendMedia(args: {
 		mark: {
 			// Else the same backup is opened again next time.
 			taken: owed ? null : args.taken,
+			folder: names,
 			stored: stored.toString(),
 			named: named.toString(),
 			refused: refused.toString(),

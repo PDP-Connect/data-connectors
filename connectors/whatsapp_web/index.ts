@@ -2941,7 +2941,7 @@ async function openGivenBackup(
 	if (!given || !key) return null;
 	const { BackupImport, findBackup } = await import("./backup-import.ts");
 	const { BackupError } = await import("./backup-open.ts");
-	const { takenUnder } = await import("./backup-media.ts");
+	const { isMediaTaken } = await import("./backup-media.ts");
 	const file = findBackup(given);
 	if (file === null) {
 		await ctx.progress?.(
@@ -2957,8 +2957,12 @@ async function openGivenBackup(
 			ctx.requested.has(GROUPS),
 			ctx.requested.has(ATTACHMENTS)
 				? (fingerprint) =>
-						takenUnder(fingerprint, ctx.requested.get(ATTACHMENTS)) ===
-						parseMediaMark(ctx.state?.[ATTACHMENTS])?.taken
+						isMediaTaken(
+							file,
+							fingerprint,
+							ctx.requested.get(ATTACHMENTS),
+							parseMediaMark(ctx.state?.[ATTACHMENTS]),
+						)
 				: undefined,
 		);
 	} catch (error) {

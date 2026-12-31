@@ -114,13 +114,14 @@ export class BackupImport {
 		key: string,
 		done: BackupMark | null,
 		groups = true,
-		isMediaTaken?: (fingerprint: string) => boolean,
+		isMediaTaken?: (fingerprint: string) => Promise<boolean>,
 	): Promise<BackupImport | null> {
 		await removeLeftovers();
 		const fingerprint = await backupFingerprint(file);
 		const messagesTaken =
 			fingerprint === done?.fingerprint && (done.groups || !groups);
-		if (messagesTaken && (isMediaTaken?.(fingerprint) ?? true)) return null;
+		if (messagesTaken && ((await isMediaTaken?.(fingerprint)) ?? true))
+			return null;
 		const { database, close } = await openBackup(file, key);
 		try {
 			const reader = new BackupReader(database, "internal");
