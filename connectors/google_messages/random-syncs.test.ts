@@ -6,7 +6,7 @@
  * new messages, edits and reactions, replies, messages of one millisecond,
  * messages on the way, groups whose id changes or whose member leaves, and a
  * new phone that numbers every row anew, and a server that does not take a
- * file. At the end the stored records equal the
+ * file or whose limit for one is raised. At the end the stored records equal the
  * phone, each once.
  */
 
@@ -64,7 +64,9 @@ function world(rng: (n: number) => number) {
 			ms: tick(),
 			text: `text ${key}`,
 			from: rng(3) === 0 ? ME : from,
-			...(rng(5) === 0 ? { files: [`file ${key}`] } : {}),
+			...(rng(5) === 0
+				? { files: [`file ${key}`.padEnd(6 + (serial % 6), "!")] }
+				: {}),
 		};
 	};
 	/** One more message, now and then a twin of the last or a reply to it. */
@@ -150,6 +152,10 @@ async function journey(seed: number, host: Host): Promise<void> {
 	// A page that ends inside a millisecond holds one less.
 	phone.pageSize = 4 + rng(3);
 	const files = memoryStore();
+	/** Of its own, so that the limit draws nothing from the phone's history. */
+	const limits = random(seed * 7919);
+	/** Some files are above it, until it is raised. */
+	let maxFileBytes = limits(2) === 0 ? 1000 : 6 + limits(3);
 	const kept = { positions: {} as Record<string, unknown>, gaps: new Map() };
 	const rows = new Map<string, Map<string, RecordData>>();
 
@@ -187,7 +193,7 @@ async function journey(seed: number, host: Host): Promise<void> {
 					collect(ctx, {
 						phone,
 						upload,
-						maxFileBytes: 1000,
+						maxFileBytes,
 						now,
 						budget: { shouldStop: () => left-- <= 0 },
 					}),
@@ -226,6 +232,9 @@ async function journey(seed: number, host: Host): Promise<void> {
 
 	for (let step = 0; step < 7; step++) {
 		if (step > 0) change();
+		// Never lowered: a file read under a lower limit is not looked at again.
+		if (limits(4) === 0)
+			maxFileBytes = Math.min(1000, maxFileBytes + limits(3));
 		if (rng(4) === 0 && canMovePhones()) phone.renumber();
 		if (rng(3) === 0) {
 			const chat = rng(chats.length);
@@ -241,6 +250,7 @@ async function journey(seed: number, host: Host): Promise<void> {
 	}
 	// Two quiet syncs after a last change.
 	change();
+	maxFileBytes = 1000;
 	for (const one of chats.flatMap((chat) => chat.messages))
 		if (one.status === 5) one.status = 2;
 	await sync(Number.POSITIVE_INFINITY);

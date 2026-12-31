@@ -5,7 +5,8 @@
  * The photos, videos and files of the messages: a walk of its own over the same
  * pages, with its own place. For each file the phone is asked to upload the
  * original. It is held whole in the page while it is decrypted, then stored in
- * pieces.
+ * pieces. After the server's limit was raised, the pages read before are looked
+ * at once more, for the files that the old limit left out.
  */
 
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
@@ -61,6 +62,9 @@ const NOT_READY_TRIES = 3;
 /** Bound the largest single file held in page memory. */
 const MAX_PAGE_FILE_BYTES = 512 * 1024 * 1024;
 
+/** The limit of a place that does not name one: what version 1.0.1 used. */
+const UNNAMED_LIMIT_BYTES = 50 * 1024 * 1024;
+
 /**
  * `tries`: syncs in a row without the file from the phone; absent is one.
  * `isStored`: a record of it is stored that nothing but the file may replace.
@@ -81,6 +85,54 @@ interface FilePosition extends Position {
 	since: number | null;
 	/** While a full read is under way: what the place before it had read. */
 	stored: Read | null;
+	/** Files up to this size were asked for, in all that was read. */
+	limit: number;
+	raise: Raise | null;
+}
+
+/** A second look for the files above `limit` and not above `to`. */
+interface Raise {
+	to: number;
+	/** The next page of it begins here. */
+	before: number;
+	/** It ends here: below, nothing was read with `limit`. Null: at the end. */
+	readonly floor: number | null;
+	/** Files it leaves alone: fetched by it, or asked for by the failed list. */
+	readonly seen: string[];
+}
+
+const hasRead = ({ newest, done }: Pick<FilePosition, "newest" | "done">) =>
+	newest !== null || done.length > 0;
+
+/** The second look that a place owes under this limit. */
+function raiseOf(
+	place: Pick<
+		FilePosition,
+		"complete" | "done" | "limit" | "newest" | "oldest" | "retry"
+	>,
+	maxBytes: number,
+): Raise | null {
+	if (maxBytes <= place.limit || !hasRead(place)) return null;
+	// A walk that was cut short has fetched beyond its saved times.
+	const times = place.done.map(([, sentMs]) => sentMs);
+	const lowest = [...times, ...(place.oldest === null ? [] : [place.oldest])];
+	return {
+		to: maxBytes,
+		before: Math.max(place.newest ?? 0, ...times) + 1,
+		floor: place.complete || lowest.length === 0 ? null : Math.min(...lowest),
+		seen: place.retry.map(([id]) => id),
+	};
+}
+
+/** A lower limit is not noted: the place keeps the highest one. */
+function limitOf(
+	saved: Record<string, unknown> | undefined,
+	maxBytes: number,
+): number {
+	if (!saved) return maxBytes;
+	const place = { ...positionOf(saved), done: entries(saved.done) };
+	if (!hasRead(place)) return maxBytes;
+	return typeof saved.limit === "number" ? saved.limit : UNNAMED_LIMIT_BYTES;
 }
 
 /** A place as far as it says which files were sent. */
@@ -108,15 +160,26 @@ const readOf = (value: unknown): Read | null => {
 function filePosition(
 	saved: Record<string, unknown> | undefined,
 	last: Record<string, unknown> | undefined,
+	maxBytes: number,
 ): FilePosition {
-	if (saved)
-		return {
+	if (saved) {
+		const place = {
 			...positionOf(saved),
 			since: readOf(saved)?.since ?? null,
 			done: entries(saved.done),
 			retry: entries(saved.retry),
 			stored: readOf(saved.stored),
+			limit: limitOf(saved, maxBytes),
 		};
+		const under = saved.raise as Raise | null | undefined;
+		const raise = under
+			? { ...under, seen: [...under.seen] }
+			: raiseOf(place, maxBytes);
+		// Lowered part way: it goes on for what the server still takes.
+		if (raise && maxBytes > place.limit)
+			raise.to = Math.min(raise.to, maxBytes);
+		return { ...place, raise };
+	}
 	// A full read begins. What failed is not forgotten, and what the last place
 	// had read is stored.
 	return {
@@ -125,6 +188,8 @@ function filePosition(
 		done: [],
 		retry: entries(last?.retry),
 		stored: readOf(last?.complete === true ? last : (last?.stored ?? last)),
+		limit: Math.max(maxBytes, limitOf(last, maxBytes)),
+		raise: null,
 	};
 }
 
@@ -184,7 +249,10 @@ export async function collectAttachments(files: FilesContext): Promise<void> {
 		return;
 	}
 	const counts = { hydrated: 0, failed: 0, missing: 0, too_large: 0 };
-	const sender = makeSender(files, upload, counts);
+	const maxBytes = Math.min(files.maxBytes, MAX_PAGE_FILE_BYTES);
+	const sender = makeSender(files, upload, maxBytes, counts);
+	const range = ctx.requested.get(stream)?.time_range;
+	const since = range?.since === undefined ? null : Date.parse(range.since);
 	await walkConversations<FilePosition>({
 		ctx,
 		stream,
@@ -196,7 +264,7 @@ export async function collectAttachments(files: FilesContext): Promise<void> {
 		threads: files.threads,
 		isAnythingRead: files.isAnythingRead,
 		unlisted: files.unlisted,
-		position: filePosition,
+		position: (saved, last) => filePosition(saved, last, maxBytes),
 		isEmpty: files.isEmpty,
 		read: async (thread, beforeMs) =>
 			pages.filePage(thread, beforeMs) ?? (await pages.read(thread, beforeMs)),
@@ -205,6 +273,39 @@ export async function collectAttachments(files: FilesContext): Promise<void> {
 			const answer = await sender(conversation, page, only);
 			conversation.endPage();
 			return answer;
+		},
+		secondLook: {
+			next: ({ at, thread }) => {
+				if (at.raise && files.isEmpty(thread)) {
+					at.limit = at.raise.to;
+					at.raise = null;
+				}
+				// A lower limit leaves it waiting.
+				return at.raise && maxBytes > at.limit ? at.raise.before : null;
+			},
+			handle: async (conversation, page) => {
+				const { at, saved } = conversation;
+				const { raise } = at;
+				if (!raise) return "done";
+				const answer = await sender(conversation, page, null, raise);
+				conversation.endPage();
+				if (answer === "cut") return answer;
+				conversation.lookedAgain = true;
+				const isBelowSince =
+					since !== null && page.next !== null && page.next < since;
+				// So a later sync without the date reads all again.
+				if (isBelowSince) conversation.leftOut = true;
+				if (
+					page.next === null ||
+					isBelowSince ||
+					(raise.floor !== null && page.next <= raise.floor)
+				) {
+					at.limit = raise.to;
+					// Raised once more while this one was under way.
+					at.raise = raiseOf({ ...saved, limit: at.limit }, maxBytes);
+				} else raise.before = page.next;
+				return answer;
+			},
 		},
 		finish: async ({ at }) => {
 			at.done = pruned(at);
@@ -217,10 +318,10 @@ export async function collectAttachments(files: FilesContext): Promise<void> {
 function makeSender(
 	files: FilesContext,
 	upload: ReferenceBlobUploadFn,
+	maxBytes: number,
 	counts: Record<"failed" | "hydrated" | "missing" | "too_large", number>,
 ) {
 	const { ctx, phone, budget } = files;
-	const maxBytes = Math.min(files.maxBytes, MAX_PAGE_FILE_BYTES);
 	const range = ctx.requested.get("attachments")?.time_range;
 	const until = range?.until;
 	const since = range?.since === undefined ? null : Date.parse(range.since);
@@ -340,6 +441,47 @@ function makeSender(
 		return wanted;
 	}
 
+	/** Of a page looked at again: only the files that the old limit left out. */
+	function leftOutBySize(
+		conversation: Conversation<FilePosition>,
+		page: Page,
+		raise: Raise,
+	): Wanted[] {
+		const { at, thread } = conversation;
+		const seen = new Set(raise.seen);
+		return page.messages.flatMap(({ id: messageId, source }) => {
+			const { sentMs, status } = source;
+			if (
+				sentMs < (raise.floor ?? 0) ||
+				status === DRAFT_STATUS ||
+				isStillChanging(source, files.now())
+			)
+				return [];
+			return source.files.flatMap((part, index) => {
+				const id = attachmentId(messageId, index);
+				const size = part.sizeBytes;
+				if (seen.has(id) || size === null) return [];
+				if (size <= at.limit || size > raise.to) return [];
+				const file = {
+					id,
+					messageId,
+					conversationId: thread.id,
+					sentMs,
+					source: part,
+				};
+				const example = attachmentRecord(file, "missing");
+				if (
+					(range && isOutsideTimeRange(range, example.sent_at, "date-time")) ||
+					ctx.isRecordSelected?.("attachments", example) === false
+				) {
+					conversation.leftOut = true;
+					return [];
+				}
+				return [{ file, messageRowId: source.rowId }];
+			});
+		});
+	}
+
 	/** What failed and is no longer on the phone is not asked for again. */
 	function dropGone(at: FilePosition, page: Page, sentMs: number): void {
 		const there = new Set(
@@ -354,11 +496,14 @@ function makeSender(
 		conversation: Conversation<FilePosition>,
 		page: Page,
 		only: number | null,
+		raise: Raise | null = null,
 	): Promise<"cut" | "done"> => {
 		const { at } = conversation;
 		// Kept from the first read on: a later start date removes nothing.
 		if (conversation.saved.newest === null) at.since = since;
-		const wanted = await wantedOf(conversation, page, only);
+		const wanted = raise
+			? leftOutBySize(conversation, page, raise)
+			: await wantedOf(conversation, page, only);
 		if (only !== null && page.unreadable === 0) dropGone(at, page, only);
 		for (const [index, { file, messageRowId }] of wanted.entries()) {
 			if (asked > 0 && budget.shouldStop()) return "cut";
@@ -388,10 +533,18 @@ function makeSender(
 				});
 			const status = record.hydration_status as keyof typeof counts;
 			counts[status] += 1;
-			// Stored by an earlier place: only the file itself may replace that.
+			// Stored by an earlier place, or by this one before a second look: only
+			// the file itself may replace that.
 			const isStored = earlier
 				? earlier[3] === true
-				: at.stored !== null && wasSent(at.stored, sentMs);
+				: (raise !== null && (at.since === null || sentMs >= at.since)) ||
+					(at.stored !== null && wasSent(at.stored, sentMs));
+			if (raise) {
+				raise.seen.push(id);
+				conversation.lookedAgain = true;
+				// What fails now is asked again by the list of what failed.
+				at.done = at.done.filter(([known]) => known !== id);
+			}
 			if (isStored && status !== "hydrated") conversation.known(id);
 			else await conversation.take(record);
 			if (status !== "failed") at.done.push([id, sentMs]);
