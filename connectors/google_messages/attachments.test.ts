@@ -9,6 +9,7 @@ import {
 	ReferenceBlobUploadFailure,
 	type ReferenceBlobUploadFailureKind,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
+import { HOSTS } from "../_conformance/host-model/hosts.ts";
 import type { CollectDependencies } from "./collect.ts";
 import type { MemoryChat } from "./memory-phone.ts";
 import { A, ago, B, chat, msg, NOW, Run } from "./test-support.ts";
@@ -382,3 +383,35 @@ test("a failed file is still asked again after a full read", async () => {
 	await run.sync({}, ["attachments"]);
 	assert.equal(hydrated(run), 2);
 });
+
+for (const [status, file] of [
+	["missing", null],
+	["too_large", "x".repeat(200)],
+] as const)
+	test(`an older file than the start date gets its record when it is ${status}`, async () => {
+		const chats = [manyFiles(1, 10)];
+		chats[0]?.messages.push(msg("old", ago(60), { files: [file] }));
+		const run = new Run(chats);
+		const since = new Date(ago(50)).toISOString();
+		await run.sync({}, [{ name: "attachments", time_range: { since } }]);
+		await run.sync({}, ["attachments"]);
+		assert.equal(statusOf(run, "old"), status);
+	});
+
+for (const [status, lose] of [
+	["missing", [null]],
+	["too_large", ["x".repeat(200)]],
+] as const)
+	test(`a full refresh leaves a stored file that is now ${status}`, async () => {
+		for (const host of HOSTS) {
+			const chats = [manyFiles(1, 10)];
+			const run = new Run(chats);
+			await run.sync({}, ["attachments"], host);
+			const [first] = chats[0]?.messages ?? [];
+			if (first) first.files = [...lose];
+			await run.sync({}, ["attachments"], host, true);
+			// A host that sends no saved place cannot say what is stored.
+			if (host.fullRefreshGetsState)
+				assert.equal(statusOf(run, "f0"), "hydrated", host.name);
+		}
+	});

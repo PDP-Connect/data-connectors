@@ -74,9 +74,14 @@ interface FilePosition extends Position {
 	done: Entry[];
 	/** Files that failed. */
 	retry: Entry[];
+	/** The start date this place was read with, in milliseconds. */
+	since: number | null;
 	/** While a full read is under way: what the place before it had read. */
-	stored: Position | null;
+	stored: Read | null;
 }
+
+/** A place as far as it says which files were sent. */
+type Read = Position & { since: number | null };
 
 const entries = (value: unknown): Entry[] =>
 	Array.isArray(value)
@@ -88,28 +93,41 @@ const entries = (value: unknown): Entry[] =>
 			)
 		: [];
 
+const readOf = (value: unknown): Read | null => {
+	if (!value) return null;
+	const saved = value as Record<string, unknown>;
+	return {
+		...positionOf(saved),
+		since: typeof saved.since === "number" ? saved.since : null,
+	};
+};
+
 function filePosition(
 	saved: Record<string, unknown> | undefined,
 	last: Record<string, unknown> | undefined,
 ): FilePosition {
-	const before = (value: unknown) =>
-		value ? positionOf(value as Record<string, unknown>) : null;
 	if (saved)
 		return {
 			...positionOf(saved),
+			since: readOf(saved)?.since ?? null,
 			done: entries(saved.done),
 			retry: entries(saved.retry),
-			stored: before(saved.stored),
+			stored: readOf(saved.stored),
 		};
 	// A full read begins. What failed is not forgotten, and what the last place
 	// had read is stored.
 	return {
 		...positionOf(undefined),
+		since: null,
 		done: [],
 		retry: entries(last?.retry),
-		stored: before(last?.complete === true ? last : (last?.stored ?? last)),
+		stored: readOf(last?.complete === true ? last : (last?.stored ?? last)),
 	};
 }
+
+/** Whether a record of the file of this time was sent by that place. */
+const wasSent = (place: Read, sentMs: number): boolean =>
+	covers(place, sentMs) && (place.since === null || sentMs >= place.since);
 
 /**
  * A done file is remembered while it may be read again: in the last week, and
@@ -199,7 +217,9 @@ function makeSender(
 	counts: Record<"failed" | "hydrated" | "missing" | "too_large", number>,
 ) {
 	const { ctx, phone, budget, maxBytes } = files;
-	const until = ctx.requested.get("attachments")?.time_range?.until;
+	const range = ctx.requested.get("attachments")?.time_range;
+	const until = range?.until;
+	const since = range?.since === undefined ? null : Date.parse(range.since);
 	let asked = 0;
 	/** Files in a row that the phone did not answer. */
 	let silent = 0;
@@ -332,6 +352,8 @@ function makeSender(
 		only: number | null,
 	): Promise<"cut" | "done"> => {
 		const { at } = conversation;
+		// Kept from the first read on: a later start date removes nothing.
+		if (conversation.saved.newest === null) at.since = since;
 		const wanted = await wantedOf(conversation, page, only);
 		if (only !== null && page.unreadable === 0) dropGone(at, page, only);
 		for (const [index, { file, messageRowId }] of wanted.entries()) {
@@ -361,7 +383,7 @@ function makeSender(
 			// Stored by an earlier place: only the file itself may replace that.
 			const isStored = earlier
 				? earlier[3] === true
-				: at.stored !== null && covers(at.stored, sentMs);
+				: at.stored !== null && wasSent(at.stored, sentMs);
 			if (isStored && status !== "hydrated") conversation.known(id);
 			else await conversation.take(record);
 			if (status !== "failed") at.done.push([id, sentMs]);

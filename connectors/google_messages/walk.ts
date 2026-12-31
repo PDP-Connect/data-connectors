@@ -15,11 +15,15 @@
  * A read from the top goes on a few pages while the list waits for something.
  */
 
-import type { RecordData, StreamScope } from "@pdpp/connector-protocol";
+import type {
+	DetailCoverageMessage,
+	RecordData,
+	StreamScope,
+} from "@pdpp/connector-protocol";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
+	buildDetailCoverageMessage,
 	type CollectContext,
-	emitDetailCoverage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	openPlace,
@@ -123,6 +127,37 @@ export async function reportPhoneFailure(
 			message: FAILURE_WORDS[reason],
 			recovery_hint: retried,
 		});
+}
+
+const UNLISTED_WORDS =
+	"Some conversations could not be read. The next sync tries again.";
+
+/**
+ * Sends a list's coverage. Conversations that could not be listed make the list
+ * short of them. The phone host drops the saved place of a list with a short
+ * count, so there a skip that keeps the place says it.
+ */
+export async function emitListCoverage(
+	ctx: Pick<CollectContext, "emit"> & {
+		readonly collectionMode?: CollectContext["collectionMode"] | undefined;
+	},
+	coverage: DetailCoverageMessage,
+	unlisted: number,
+): Promise<void> {
+	if (unlisted === 0) return ctx.emit(coverage);
+	if (ctx.collectionMode !== undefined)
+		return ctx.emit({
+			...coverage,
+			considered: (coverage.considered ?? 0) + unlisted,
+		});
+	await ctx.emit(coverage);
+	await ctx.emit({
+		type: "SKIP_RESULT",
+		stream: coverage.stream,
+		reason: "unlisted_conversations_deferred",
+		message: UNLISTED_WORDS,
+		recovery_hint: retried,
+	});
 }
 
 /** One conversation in one walk. */
@@ -484,23 +519,25 @@ export async function walkConversations<P extends Position>(
 	const { ctx, stream, threads, unlisted } = options;
 	// No conversations: nothing to read, and no place to keep.
 	if (threads.length === 0) {
-		await emitDetailCoverage(ctx, {
-			stream,
-			stateStream: stream,
-			requiredKeys: [],
-			hydratedKeys: [],
-			considered: unlisted,
-			covered: 0,
-		});
+		await emitListCoverage(
+			ctx,
+			buildDetailCoverageMessage({
+				stream,
+				stateStream: stream,
+				requiredKeys: [],
+				hydratedKeys: [],
+				considered: 0,
+				covered: 0,
+			}),
+			unlisted,
+		);
 		return;
 	}
 	// The place knows the conversations listed; the coverage counts all.
 	const emit: PlaceContext["emit"] = (message) =>
-		ctx.emit(
-			message.type === "DETAIL_COVERAGE" && unlisted > 0
-				? { ...message, considered: (message.considered ?? 0) + unlisted }
-				: message,
-		);
+		message.type === "DETAIL_COVERAGE"
+			? emitListCoverage(ctx, message, unlisted)
+			: ctx.emit(message);
 	const place = openPlace(
 		{ ...ctx, emit },
 		{

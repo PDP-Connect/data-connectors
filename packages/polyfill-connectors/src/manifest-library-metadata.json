@@ -421,6 +421,7 @@
 				"messages_deferred": "More messages come with the next sync.",
 				"phone_not_answering": "Your phone does not answer: is it on and online?",
 				"sign_in_required": "The sign-in to Google Messages has ended.",
+				"unlisted_conversations_deferred": "Some conversations could not be read. The next sync tries again.",
 				"source_unavailable": "Google Messages could not be reached. The next sync tries again.",
 				"source_unreadable": "Google Messages answered in a form this connector does not know."
 			}

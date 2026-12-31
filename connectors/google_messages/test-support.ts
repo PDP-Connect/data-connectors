@@ -76,6 +76,7 @@ export class Run {
 		deps: Partial<CollectDependencies> = {},
 		streams: SyncPlan["streams"] = [...STREAMS],
 		host: Host = SERVER,
+		isFullRefresh = false,
 	) {
 		this.phone.requests = [];
 		const run = await runOnce(
@@ -95,6 +96,7 @@ export class Run {
 					}),
 			},
 			this.kept,
+			isFullRefresh,
 		);
 		// A saved place next to a plain skip would lose what was skipped.
 		const watch = watchConnectorRun();

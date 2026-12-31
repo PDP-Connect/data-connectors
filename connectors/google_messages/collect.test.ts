@@ -713,3 +713,21 @@ test("conversations that cannot be decoded do not end the walk", async () => {
 	await run.sync({}, ["messages"]);
 	assert.deepEqual(run.texts(), allTexts([chats[3] as MemoryChat]));
 });
+
+test("a reply above the place does not let those below it go without targets", async () => {
+	const messages = [
+		...days(30, 10),
+		msg("low", ago(29, 3600), { replyTo: "d39" }),
+	];
+	const run = new Run([{ address: A, messages }]);
+	const cut = async (requests: number) => {
+		let left = requests;
+		await run.sync({ budget: { shouldStop: () => --left <= 0 } }, ["messages"]);
+	};
+	await cut(1);
+	messages.push(msg("high", ago(9), { replyTo: "d38" }));
+	await cut(11);
+	assert.equal(stored(run, "text low"), undefined);
+	await run.sync({}, ["messages"]);
+	assert.ok(stored(run, "text low")?.reply_to_id);
+});

@@ -5785,3 +5785,50 @@ test("tiktok: a collection longer than one run keeps its checkpoint and the next
 	assert.ok(states["tiktok.collection_items"]);
 	assert.equal(states["tiktok.collection_items"].resume, undefined, `unfinished after ${runs} runs`);
 });
+
+test("google_messages: a conversation that cannot be listed costs no saved place on the phone", async () => {
+	const { collect, STREAMS } = await import("../../connectors/google_messages/collect.ts");
+	const { MemoryPhone } = await import("../../connectors/google_messages/memory-phone.ts");
+	const { CollectionOutcome } = await import("./collection-outcome.ts");
+	const DAY = 24 * 60 * 60_000;
+	const NOW = Date.parse("2026-06-01T00:00:00.000Z");
+	/** 15 messages a day apart, the newest `newestAgo` days old. */
+	const messages = (tag, newestAgo) =>
+		Array.from({ length: 15 }, (_, i) => ({
+			key: `${tag}${i}`,
+			ms: NOW - (newestAgo + i) * DAY,
+			text: `text ${tag}${i}`,
+			from: "+15555550101",
+		}));
+	const phone = new MemoryPhone([
+		{ address: "+15555550101", messages: messages("a", 10) },
+		{ group: { id: "g", members: ["+15555550101", "+15555550102"] }, messages: messages("g", 20) },
+	]);
+	phone.unlisted = 1;
+	const state = {};
+	const ids = new Set();
+	for (let run = 0; run < 15; run++) {
+		const outcome = new CollectionOutcome("google_messages.", STREAMS);
+		let left = 2;
+		await collect(
+			{
+				requested: new Map(STREAMS.map((name) => [name, { name }])),
+				state,
+				emit: async (message) => {
+					if (message.type === "STATE") outcome.checkpoint(message.stream, message.cursor);
+					if (message.type === "SKIP_RESULT") outcome.skip(message);
+					if (message.type === "DETAIL_COVERAGE") outcome.coverage(message);
+				},
+				emitRecord: async (stream, row) => {
+					outcome.record(stream);
+					if (stream === "messages") ids.add(row.id);
+				},
+			},
+			{ phone, upload: null, maxFileBytes: 1, now: () => NOW, budget: { shouldStop: () => --left <= 0 } },
+		);
+		for (const { stream, checkpoint } of outcome.finalize(new Set(), new Set()).streams)
+			if (checkpoint) state[stream] = checkpoint.cursor;
+	}
+	assert.equal(ids.size, 30);
+	assert.equal(Object.keys(state.conversations?.rows ?? {}).length, 2);
+});

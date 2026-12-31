@@ -9,8 +9,8 @@
 import type { RecordData } from "@pdpp/connector-protocol";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
+	buildDetailCoverageMessage,
 	type CollectContext,
-	emitDetailCoverage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { ReferenceBlobUploadFn } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
@@ -43,6 +43,7 @@ import {
 	type Budget,
 	type Conversation,
 	covers,
+	emitListCoverage,
 	type Position,
 	positionOf,
 	REREAD_MS,
@@ -164,14 +165,18 @@ export async function collect(
 	) => {
 		if (!ctx.requested.has(stream)) return;
 		for (const record of records) await emitRecord(stream, record);
-		await emitDetailCoverage(ctx, {
-			stream,
-			stateStream: stream,
-			requiredKeys: [],
-			hydratedKeys: [],
-			considered: records.length + missed,
-			covered: records.length,
-		});
+		await emitListCoverage(
+			ctx,
+			buildDetailCoverageMessage({
+				stream,
+				stateStream: stream,
+				requiredKeys: [],
+				hydratedKeys: [],
+				considered: records.length,
+				covered: records.length,
+			}),
+			missed,
+		);
 	};
 	await emitList(
 		"conversations",
@@ -298,19 +303,24 @@ async function collectMessages(
 		);
 	};
 	/**
-	 * The walk of this conversation ends here. Replies whose target is further
-	 * down stay back, and the place is saved above them all, so that the next
-	 * sync reads them again; unless that would not move the place.
+	 * The walk of this conversation ends here. Of the replies whose target is
+	 * further down, those below the saved place stay back, and the place is saved
+	 * above them, so that the next sync reads them again. One above it cannot be
+	 * held back: that would not move the place.
 	 */
 	const keptBack = (
 		{ at, saved }: Conversation<MessagePosition>,
 		waiting: readonly Read[],
-	): boolean => {
-		if (at.complete || waiting.length === 0) return false;
-		const above = Math.max(...waiting.map(({ source }) => source.sentMs)) + 1;
-		if (above >= (saved.oldest ?? (at.newest ?? 0) + 1)) return false;
-		at.oldest = above;
-		return true;
+	): ReadonlySet<Read> => {
+		const bound = saved.oldest ?? (at.newest ?? 0) + 1;
+		const back = new Set(
+			at.complete
+				? []
+				: waiting.filter(({ source }) => source.sentMs + 1 < bound),
+		);
+		if (back.size > 0)
+			at.oldest = Math.max(...[...back].map(({ source }) => source.sentMs)) + 1;
+		return back;
 	};
 	await walkConversations<MessagePosition>({
 		ctx,
@@ -374,12 +384,15 @@ async function collectMessages(
 			const { at } = conversation;
 			const state = repliesOf(conversation.thread);
 			const waiting = [...state.held, ...state.fresh];
+			const back = keptBack(conversation, waiting);
 			// A read from the top that was cut left `newest` where it was, so what is
 			// above it comes again without any change of the place.
-			if (!keptBack(conversation, waiting))
-				for (const read of waiting)
-					if (at.newest === null || read.source.sentMs <= at.newest)
-						await take(conversation, read);
+			for (const read of waiting)
+				if (
+					!back.has(read) &&
+					(at.newest === null || read.source.sentMs <= at.newest)
+				)
+					await take(conversation, read);
 			state.held = [];
 			state.fresh = [];
 			at.replies = recentReplies(conversation.position());
