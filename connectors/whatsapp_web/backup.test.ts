@@ -31,6 +31,7 @@ import { BackupImport, findBackup } from "./backup-import.ts";
 import { type BackupMark, type MediaMark, messageKey } from "./backup-mark.ts";
 import {
 	findMediaFolder,
+	isMediaTaken,
 	sendMedia,
 	takenUnder,
 	type Upload,
@@ -911,13 +912,8 @@ const openWithMedia = (
 	mark: BackupMark | null = null,
 	media: MediaMark | null = null,
 ) =>
-	BackupImport.open(
-		file,
-		KEY,
-		mark,
-		true,
-		(fingerprint) =>
-			takenUnder(fingerprint, { name: "attachments" }) === media?.taken,
+	BackupImport.open(file, KEY, mark, true, (fingerprint) =>
+		isMediaTaken(file, fingerprint, { name: "attachments" }, media),
 	);
 
 test("files of the backup are stored once, each with its message", async () => {
@@ -1093,6 +1089,72 @@ test("the same file chosen again, now with its Media folder, brings the files an
 	assert.equal(
 		await openWithMedia(phone.backup, second.cursor.backup, second.place),
 		null,
+	);
+});
+
+test("a fuller Media folder beside the same file brings what was missing", async () => {
+	const phone = await phoneFolder("media-fuller", [IMAGE]);
+	const world = browserOf({ [LID_CHAT]: { keys: MINE } });
+	const host = store();
+	const run = async (file: string, state: Record<string, unknown>) =>
+		sync(
+			world,
+			await openWithMedia(
+				file,
+				(state.chats as { backup?: BackupMark })?.backup ?? null,
+				(state.attachments as MediaMark) ?? null,
+			),
+			state,
+			ALL,
+			{},
+			false,
+			host.upload,
+		);
+	const names = (r: Awaited<ReturnType<typeof run>>) =>
+		r.records("attachments").map((f) => `${f.hydration_status} ${f.filename}`);
+	const isDone = async (file: string, r: Awaited<ReturnType<typeof run>>) =>
+		(await openWithMedia(file, first.cursor.backup, r.place)) === null;
+	const first = await run(phone.backup, {});
+	assert.deepEqual(names(first), [
+		"missing x.pdf",
+		"missing PTT-1.opus",
+		"hydrated IMG-1.jpg",
+	]);
+	assert.equal(await isDone(phone.backup, first), true);
+
+	// The next import has a folder of its own, with one file more.
+	const next = await phoneFolder("media-fuller-next", [IMAGE, VOICE]);
+	await writeFile(next.backup, readFileSync(phone.backup));
+	const second = await run(next.backup, withPlace(first));
+	assert.deepEqual(names(second), ["hydrated PTT-1.opus"]);
+	assert.equal(second.records("messages").length, MINE.length);
+	assert.equal(await isDone(next.backup, second), true);
+
+	// A file put into the same folder later counts as well.
+	await next.put(DOCUMENT);
+	const third = await run(next.backup, {
+		chats: first.cursor,
+		attachments: second.place,
+	});
+	assert.deepEqual(names(third), ["hydrated x.pdf"]);
+	assert.equal(host.kept.length, 3, "each file is sent once");
+	assert.equal(await isDone(next.backup, third), true);
+
+	// The file alone, or the first folder again, sends nothing.
+	const alone = await givenBackup("media-fuller-alone");
+	await writeFile(alone, readFileSync(phone.backup));
+	assert.equal(await isDone(alone, third), true);
+	const back = await run(phone.backup, {
+		chats: first.cursor,
+		attachments: third.place,
+	});
+	assert.deepEqual(names(back), []);
+	assert.equal(back.records("messages").length, MINE.length);
+	// A place from before folders were noted is looked through once more.
+	const old = { ...third, place: { ...third.place, folder: undefined } };
+	assert.equal(
+		await isDone(next.backup, old as unknown as typeof third),
+		false,
 	);
 });
 
@@ -1371,8 +1433,12 @@ test("with an end date the runtime saves the place of the files, and no other", 
 			null,
 			true,
 			(fingerprint) =>
-				takenUnder(fingerprint, scope) ===
-				(state.attachments as MediaMark | undefined)?.taken,
+				isMediaTaken(
+					phone.backup,
+					fingerprint,
+					scope,
+					(state.attachments as MediaMark | undefined) ?? null,
+				),
 		);
 		try {
 			await collectWith(

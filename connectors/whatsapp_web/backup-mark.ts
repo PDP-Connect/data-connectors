@@ -36,6 +36,8 @@ export interface MediaMark {
 	/** What was taken in full: a backup under one choice of records and one
 	 *  size limit. Null while some of its files are still to come. */
 	taken: string | null;
+	/** Which files its Media folder held then, as `mediaNames` says it. */
+	folder: string | null;
 	/** The stored files, and those named without their content: see `FileSet`. */
 	stored: string;
 	named: string;
@@ -49,6 +51,7 @@ export function parseMediaMark(cursor: unknown): MediaMark | null {
 		return null;
 	return {
 		taken: typeof mark.taken === "string" ? mark.taken : null,
+		folder: typeof mark.folder === "string" ? mark.folder : null,
 		stored: mark.stored,
 		named: mark.named,
 		refused: typeof mark.refused === "string" ? mark.refused : "",

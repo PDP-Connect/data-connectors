@@ -11,7 +11,7 @@
 
 import { createHash } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { realpath, stat } from "node:fs/promises";
+import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type {
 	RecordData,
@@ -143,6 +143,33 @@ export async function findMediaFolder(backup: string): Promise<string | null> {
 	}
 }
 
+/** Tells one content of a Media folder from another, by the names in it. Null
+ *  when it cannot be listed. */
+export async function mediaNames(folder: string): Promise<string | null> {
+	try {
+		const names = await readdir(folder, { recursive: true });
+		return createHash("sha256").update(names.sort().join("\0")).digest("hex");
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * An earlier run took all files this backup can give now. A Media folder with
+ * other files in it may have those that were missing; none at all has nothing.
+ */
+export async function isMediaTaken(
+	backup: string,
+	fingerprint: string,
+	scope: StreamScope | undefined,
+	prior: MediaMark | null,
+): Promise<boolean> {
+	if (prior?.taken !== takenUnder(fingerprint, scope)) return false;
+	const folder = await findMediaFolder(backup);
+	const names = folder === null ? null : await mediaNames(folder);
+	return names === null || names === prior.folder;
+}
+
 const IN_MEDIA = "Media/";
 
 /** The file inside the Media folder; null when it is not there or lies outside. */
@@ -235,6 +262,8 @@ export async function sendMedia(args: {
 	const named = new FileSet(args.prior?.named);
 	const refused = new FileSet(args.prior?.refused);
 	await args.progress("Looking for new files in your WhatsApp folder");
+	// Before the files are looked up: one that comes later is a change.
+	const names = await mediaNames(args.folder);
 	const waiting: Found[] = [];
 	let bytes = 0;
 	let files = 0;
@@ -359,6 +388,7 @@ export async function sendMedia(args: {
 		mark: {
 			// Else the same backup is opened again next time.
 			taken: owed ? null : args.taken,
+			folder: names,
 			stored: stored.toString(),
 			named: named.toString(),
 			refused: refused.toString(),
