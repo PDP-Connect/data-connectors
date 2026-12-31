@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test, { type TestContext } from "node:test";
 import {
+	namedRunStopMs,
 	RUN_WALL_CLOCK_BUDGET_MS,
 	startRunWallClockBudget,
 } from "./run-wall-clock-budget.ts";
@@ -55,6 +56,7 @@ for (const [duration, margin] of [
 		let now = START;
 		const budget = startRunWallClockBudget(() => now, START);
 		assert.equal(budget.remainingWallClockMs(), duration - margin);
+		assert.equal(namedRunStopMs(START), START + duration - margin);
 		if (duration > margin) {
 			now = START + duration - margin - 1;
 			assert.equal(budget.shouldStop(), false);
@@ -81,6 +83,7 @@ for (const [name, value] of [
 		setDeadline(t, value);
 		const budget = startRunWallClockBudget(() => START, START);
 		assert.equal(budget.remainingWallClockMs(), RUN_WALL_CLOCK_BUDGET_MS);
+		assert.equal(namedRunStopMs(START), null);
 	});
 }
 
@@ -91,8 +94,8 @@ test("setup consuming the available deadline budget stops new work immediately",
 	assert.equal(budget.remainingWallClockMs(), 0);
 });
 
-test("a deadline that has already passed when the helper is constructed falls back", (t) => {
+test("an end that passed while the run went on stops it at once", (t) => {
 	setDeadline(t, new Date(START + minute).toISOString());
 	const budget = startRunWallClockBudget(() => START + 2 * minute, START);
-	assert.equal(budget.remainingWallClockMs(), 16 * minute);
+	assert.equal(budget.shouldStop(), true);
 });

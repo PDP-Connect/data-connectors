@@ -287,7 +287,7 @@ async function scenario(stop: Stop): Promise<Outcome> {
 	}
 	const first = await sync(setup.state);
 	const held = new Set(first.ids);
-	let state = first.state;
+	const state = first.state;
 	let emitted = first.ids.length;
 	let syncs = 1;
 	if (stop === "killed") {
@@ -390,6 +390,28 @@ test("a long import finishes by itself however it is stopped", async () => {
 	await runAll(0);
 });
 
+test("new and direct messages stop before the end that the host names, and the next sync goes on", async () => {
+	const setup = await sync({});
+	server.group = messagesOf("g", NEW_GROUP + 1);
+	server.chat = messagesOf("d", DIRECT);
+	server.pages = { direct: 0, group: 0 };
+	server.clock = realNow();
+	Date.now = () => server.clock;
+	// 40 minutes, seven of them for saving; a page takes 25.
+	process.env.PDPP_RUN_ENDS_AT = new Date(
+		server.clock + 40 * 60_000,
+	).toISOString();
+	let first: Awaited<ReturnType<typeof sync>>;
+	try {
+		first = await sync(setup.state);
+	} finally {
+		delete process.env.PDPP_RUN_ENDS_AT;
+	}
+	assert.deepEqual(server.pages, { direct: 0, group: 2 });
+	const done = await finish(first.state, new Set(first.ids), 1, 0);
+	assert.equal(done.held.size, NEW_GROUP + DIRECT);
+});
+
 test("chats that are already read do not keep the others from their turn", async () => {
 	Date.now = () => server.clock;
 	server.chat = messagesOf("a", 150);
@@ -424,7 +446,9 @@ test("pictures that were saved stay known while new group messages are still to 
 	server.group = [...picture, ...messagesOf("g", NEW_GROUP, 1)];
 	Date.now = () => server.clock;
 	const cut = await sync(setup.state);
-	assert.ok(cut.said.some((t) => t.startsWith("New messages of 1 group are still")));
+	assert.ok(
+		cut.said.some((t) => t.startsWith("New messages of 1 group are still")),
+	);
 	assert.deepEqual(savedIn(cut.state), savedIn(setup.state));
 });
 
@@ -444,7 +468,9 @@ test("a chat whose saved place GroupMe no longer knows is read again from its ne
 	server.unknownPlace = left.before_id;
 	server.chat = server.chat.filter((m) => m.id !== left.before_id);
 	const next = await sync(cut.state);
-	const ids = new Set([...cut.ids, ...next.ids].filter((id) => id.startsWith("d-")));
+	const ids = new Set(
+		[...cut.ids, ...next.ids].filter((id) => id.startsWith("d-")),
+	);
 	assert.equal(ids.size, 450);
 	assert.ok(!next.said.some((t) => t.includes("still to be read")));
 });
@@ -573,7 +599,9 @@ test("a half-read chat that is then gone keeps its place, beside one that is unf
 		"user-2": { before_id: "d-1150" },
 		"user-3": { before_id: "b-1050" },
 	});
-	assert.ok(both.said.some((t) => t.startsWith("Direct messages of 1 chat are")));
+	assert.ok(
+		both.said.some((t) => t.startsWith("Direct messages of 1 chat are")),
+	);
 });
 
 test("messages that GroupMe counts but does not give are missing beside a gone chat", async () => {
