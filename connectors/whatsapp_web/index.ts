@@ -111,7 +111,7 @@ import { validateRecord } from "./schemas.ts";
 const WHATSAPP_ORIGIN = "https://web.whatsapp.com";
 const WHATSAPP_HOME_URL = `${WHATSAPP_ORIGIN}/`;
 export const WHATSAPP_LOGIN_MESSAGE =
-	"Scan the QR code with WhatsApp on your phone (Settings, Linked devices, Link a device), then continue. The import starts once WhatsApp Web has loaded.";
+	"Link WhatsApp here. The link brings your new messages; older ones come from a backup, if you add one. WhatsApp on this phone: choose to log in with your phone number on WhatsApp's page and enter your number. A code appears. In WhatsApp, tap the three dots (on an iPhone: Settings), then Linked devices > Link a device > Link with phone number instead, and type the code. WhatsApp on another phone: open Linked devices > Link a device there and scan the code. Then continue here.";
 
 const CHATS = "chats";
 const MESSAGES = "messages";
