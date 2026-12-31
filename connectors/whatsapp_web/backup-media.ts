@@ -10,13 +10,16 @@
  */
 
 import { createHash } from "node:crypto";
-import { createReadStream } from "node:fs";
 import { readdir, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import type {
 	RecordData,
 	StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	fileOfSize,
+	fileUploadFetch,
+} from "../../packages/polyfill-connectors/src/file-blob-upload.ts";
 import { contentTypeForFileName } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
 import {
 	makeReferenceBlobUploader,
@@ -33,7 +36,7 @@ const TIME_LIMIT_MS = 90 * 60_000;
 const REFUSALS_IN_A_ROW = 5;
 const PROGRESS_EVERY_MS = 10_000;
 
-/** The largest file the server takes in one piece: the only place that says it. */
+/** Earlier servers do not send a limit with the run. */
 const LARGEST_FILE_BYTES = 50 * 1024 * 1024;
 
 export function largestFileBytes(env: NodeJS.ProcessEnv = process.env): number {
@@ -104,6 +107,7 @@ class FileSet {
 export type Upload = (args: {
 	id: string;
 	filePath: string;
+	sizeBytes: number;
 	mimeType: string;
 }) => Promise<ReferenceBlobRef>;
 
@@ -115,19 +119,22 @@ export function hostUpload(
 	const rsUrl = env.PDPP_RS_URL || env.RS_URL;
 	const uploadToken = env.PDPP_BLOB_UPLOAD_TOKEN;
 	if (!rsUrl || !uploadToken) return null;
-	const upload = makeReferenceBlobUploader({
-		connectorInstanceId: env.PDPP_CONNECTOR_INSTANCE_ID || null,
-		uploadToken,
-		rsUrl,
-	});
-	return ({ id, filePath, mimeType }) =>
-		upload({
+	const connectorInstanceId = env.PDPP_CONNECTOR_INSTANCE_ID || null;
+	return ({ id, filePath, mimeType, sizeBytes }) => {
+		const upload = makeReferenceBlobUploader({
+			connectorInstanceId,
+			fetchFn: fileUploadFetch(sizeBytes),
+			uploadToken,
+			rsUrl,
+		});
+		return upload({
 			connectorId,
-			content: createReadStream(filePath),
+			content: fileOfSize(filePath, sizeBytes),
 			mimeType,
 			recordKey: id,
 			stream: "attachments",
 		});
+	};
 }
 
 /** The Media folder beside the backup, or null: it came without its files. */
@@ -337,6 +344,7 @@ export async function sendMedia(args: {
 			const blob = await args.upload({
 				id: item.id,
 				filePath: file.path,
+				sizeBytes: file.size,
 				mimeType,
 			});
 			await args.emitRecord(record(found, "hydrated", mimeType, blob));

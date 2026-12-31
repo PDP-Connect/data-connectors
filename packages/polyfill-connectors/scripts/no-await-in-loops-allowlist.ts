@@ -7721,14 +7721,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/whatsapp_web/backup-media.ts",
-			line: 327,
+			line: 334,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "Files go out one after another, so that the place names each one that is stored.",
 		},
 		{
 			path: "connectors/whatsapp_web/backup-media.ts",
-			line: 272,
+			line: 279,
 			column: 16,
 			category: "ordered_protocol_emission",
 			note: "The backup is read row by row, and each file is looked up as its row comes.",
