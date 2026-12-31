@@ -11,7 +11,7 @@ import {
 	manifestPath as MANIFESTS_DIR,
 } from "./connector-paths.ts";
 
-const KNOWN_EXTERNAL_TOOLS = ["slackdump", "gmcli"] as const;
+const KNOWN_EXTERNAL_TOOLS = ["slackdump"] as const;
 
 test("connectors that reference known external tools declare them in manifests", () => {
 	const missing: string[] = [];

@@ -20,7 +20,6 @@ import type { LocalCollectorDefinition } from "@pdpp/connector-protocol/collecto
 import { applePhotosCollectorDefinition } from "../../../connectors/apple_photos/collector-definition.ts";
 import { claudeCodeCollectorDefinition } from "../../../connectors/claude_code/collector-definition.ts";
 import { codexCollectorDefinition } from "../../../connectors/codex/collector-definition.ts";
-import { googleMessagesCollectorDefinition } from "../../../connectors/google_messages/collector-definition.ts";
 import { googleTakeoutCollectorDefinition } from "../../../connectors/google_takeout/collector-definition.ts";
 import { imessageCollectorDefinition } from "../../../connectors/imessage/collector-definition.ts";
 
@@ -32,25 +31,18 @@ export type {
 /**
  * Every connector definition the published local collector bundles, in the
  * supported public order on a fresh host: Claude Code, then Codex
- * transcripts, then Google Takeout, then iMessage, then Apple Photos, then
- * Google Messages.
+ * transcripts, then Google Takeout, then iMessage, then Apple Photos.
  *
  * iMessage reads chat.db via `node:sqlite` (built into Node.js, not a
  * native npm module), so it carries no native compiled dependency and can
  * ship in this bundle like any other filesystem-class connector. Apple
  * Photos carries no native compiled or external subprocess dependency.
- * Google Messages spawns the external `gmcli` binary
- * (github.com/johnlindquist/gmkit, AGPL-3.0) — not bundled/installed by
- * this package, a separate operator-installed prerequisite documented in
- * its manifest and surfaced by the guided setup flow, the same
- * arms-length-subprocess shape this repo's Slack connector already uses
- * for slackdump.
  *
  * Signal is intentionally NOT included here yet. Its connector source
  * lives at `../../../connectors/signal/`, imported into this canonical registry
  * from pdpp's history, but `data-connect`'s `packages/local-collector`
  * consumer does not vendor it yet (its committed
- * `collector-definitions.generated.ts` snapshot stops at Google Messages).
+ * `collector-definitions.generated.ts` snapshot has no Signal entry).
  * Adding Signal to this registry without a matching data-connect companion
  * change breaks the Cross-Repo Integrity Gate's collection-profile-pins
  * check, which requires a data-connect pin for every published connector. Per the Move A execution plan §3b, Signal is
@@ -71,7 +63,6 @@ export const LOCAL_COLLECTOR_DEFINITIONS: readonly LocalCollectorDefinition[] =
 		googleTakeoutCollectorDefinition,
 		imessageCollectorDefinition,
 		applePhotosCollectorDefinition,
-		googleMessagesCollectorDefinition,
 	]);
 
 /**

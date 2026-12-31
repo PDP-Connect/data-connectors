@@ -50,10 +50,6 @@ const PLATFORM_OPTION_KINDS: Readonly<Record<string, ConnectorOptionKinds>> =
 			CLAUDE_CODE_PROJECT_EXCLUDE: "collection_scope",
 			CLAUDE_CODE_PROJECT_INCLUDE: "collection_scope",
 		}),
-		google_messages: Object.freeze({
-			// Subprocess timeout for one helper invocation; changes no selection.
-			GMCLI_TIMEOUT_MS: "transport",
-		}),
 		slack: Object.freeze({
 			CHANNEL_ALLOWLIST: "collection_scope",
 			CHANNEL_TYPES: "collection_scope",

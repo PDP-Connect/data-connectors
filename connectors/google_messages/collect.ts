@@ -1,0 +1,357 @@
+// Copyright The PDP-Connect Contributors
+// SPDX-License-Identifier: Apache-2.0
+
+/**
+ * One sync, against the `Phone`: the conversations of all three folders, from
+ * them the participants and the account, then the messages, then their files.
+ */
+
+import type { RecordData } from "@pdpp/connector-protocol";
+import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
+import {
+	buildDetailCoverageMessage,
+	type CollectContext,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import type { ReferenceBlobUploadFn } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
+import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
+import { collectAttachments } from "./attachments.ts";
+import { assignIds, knownRows, type SavedRows } from "./identity.ts";
+import {
+	accountProfileRecord,
+	conversationRecord,
+	DRAFT_STATUS,
+	isStillChanging,
+	messageRecord,
+	participantRecord,
+	participantsById,
+} from "./records.ts";
+import { validateRecord } from "./schemas.ts";
+import { Pages, type Read, type Thread, threadsOf } from "./threads.ts";
+import {
+	type Folder,
+	type Phone,
+	PhoneFailure,
+	type SourceConversation,
+} from "./types.ts";
+import {
+	type Budget,
+	type Conversation,
+	type Position,
+	reportPhoneFailure,
+	walkConversations,
+} from "./walk.ts";
+
+export const STREAMS = [
+	"account_profile",
+	"participants",
+	"conversations",
+	"messages",
+	"attachments",
+] as const;
+
+const FOLDERS: readonly Folder[] = ["inbox", "archive", "spam_and_blocked"];
+
+export type GoogleMessagesContext = Pick<
+	CollectContext,
+	"emit" | "emitRecord" | "requested"
+> &
+	Partial<
+		Pick<
+			CollectContext,
+			"collectionMode" | "isRecordSelected" | "progress" | "state"
+		>
+	>;
+
+export interface CollectDependencies {
+	readonly phone: Phone;
+	readonly budget?: Budget;
+	readonly now?: () => number;
+	/** Null when the host gave no way to store files. */
+	readonly upload: ReferenceBlobUploadFn | null;
+	/** The largest file that the server takes. */
+	readonly maxFileBytes: number;
+}
+
+interface MessagePosition extends Position {
+	/** Whether a page so far held a file. */
+	files: boolean;
+	/** The phone itself said that there is nothing older, with no end date. */
+	fromStart: boolean;
+}
+
+function messagePosition(
+	saved: Record<string, unknown> | undefined,
+): MessagePosition {
+	const { fingerprint, newest, oldest, complete, files, fromStart } =
+		saved ?? {};
+	return {
+		fingerprint: typeof fingerprint === "string" ? fingerprint : null,
+		newest: typeof newest === "number" ? newest : null,
+		oldest: typeof oldest === "number" ? oldest : null,
+		complete: complete === true,
+		files: files === true,
+		fromStart: fromStart === true,
+	};
+}
+
+export async function collect(
+	ctx: GoogleMessagesContext,
+	dependencies: CollectDependencies,
+): Promise<void> {
+	if (!STREAMS.some((stream) => ctx.requested.has(stream))) return;
+	await ctx.progress?.("Reading your conversations");
+	const listed: SourceConversation[] = [];
+	let unreadable = 0;
+	try {
+		for (const folder of FOLDERS) {
+			const answer = await dependencies.phone.listConversations(folder);
+			listed.push(...answer.conversations);
+			unreadable += answer.unreadable;
+		}
+	} catch (error) {
+		if (!(error instanceof PhoneFailure) || error.reason === "sign_in_required")
+			throw error;
+		await reportPhoneFailure(ctx, STREAMS, error);
+		return;
+	}
+	const { phoneId } = dependencies.phone;
+	const rows = assignIds(listed, knownRows(ctx.state?.conversations, phoneId));
+	const threads = threadsOf(listed, rows);
+	let stored = 0;
+	const emitRecord: GoogleMessagesContext["emitRecord"] = async (
+		stream,
+		record,
+	) => {
+		stored += 1;
+		await ctx.emitRecord(stream, record);
+	};
+	const isAnythingRead = () => stored > 0;
+	const people = participantsById(threads.map((one) => one.conversation));
+	connectorDiagnostic("google_messages", "conversations", {
+		listed: listed.length,
+		stored: threads.length,
+		unreadable,
+	});
+
+	const emitList = async (
+		stream: string,
+		records: readonly RecordData[],
+		missed: number,
+	) => {
+		if (!ctx.requested.has(stream)) return;
+		for (const record of records) await emitRecord(stream, record);
+		await ctx.emit(
+			buildDetailCoverageMessage({
+				stream,
+				stateStream: stream,
+				requiredKeys: [],
+				hydratedKeys: [],
+				considered: records.length + missed,
+				covered: records.length,
+			}),
+		);
+	};
+	await emitList(
+		"conversations",
+		threads.map((one) => conversationRecord(one.id, one.conversation)),
+		unreadable,
+	);
+	if (ctx.requested.has("conversations")) {
+		const cursor: SavedRows = { v: 1, phone: phoneId, rows };
+		await ctx.emit({ type: "STATE", stream: "conversations", cursor });
+	}
+	await emitList(
+		"participants",
+		[...people.values()].map(participantRecord),
+		unreadable,
+	);
+	if (ctx.requested.has("account_profile"))
+		await emitRecord("account_profile", accountProfileRecord(people.values()));
+
+	const pages = new Pages(dependencies.phone);
+	const budget = dependencies.budget ?? startRunWallClockBudget();
+	const now = dependencies.now ?? Date.now;
+	/** What the messages walk now knows about each conversation. */
+	const known = new Map<string, MessagePosition>();
+	const context = { ...ctx, emitRecord, state: ctx.state ?? {} };
+	if (ctx.requested.has("messages")) {
+		await ctx.progress?.("Reading your messages");
+		await collectMessages(context, {
+			pages,
+			threads,
+			budget,
+			now,
+			known,
+			isAnythingRead,
+		});
+	}
+	if (ctx.requested.has("attachments")) {
+		await ctx.progress?.("Adding your photos, videos and files");
+		const saved = context.state.messages as
+			| Record<string, Record<string, unknown>>
+			| undefined;
+		// A date on the messages may have left a file unseen.
+		const isWholeRead = !ctx.requested.get("messages")?.time_range;
+		await collectAttachments({
+			ctx: context,
+			phone: dependencies.phone,
+			pages,
+			threads,
+			budget,
+			now,
+			isAnythingRead,
+			upload: dependencies.upload,
+			maxBytes: dependencies.maxFileBytes,
+			isEmpty: (thread) => {
+				const at = known.get(thread.id) ?? messagePosition(saved?.[thread.id]);
+				return (
+					isWholeRead &&
+					at.complete &&
+					at.fromStart &&
+					!at.files &&
+					at.fingerprint === thread.fingerprint
+				);
+			},
+		});
+	}
+	if (pages.collisions.size > 0)
+		connectorDiagnostic("google_messages", "messages_with_one_id", {
+			count: pages.collisions.size,
+		});
+}
+
+/** The replies of a conversation wait until the message they answer is seen. */
+interface Replies {
+	/** Record ids by the phone's row number. */
+	readonly ids: Map<string, string>;
+	/** Waiting replies of earlier pages, and of the last page. */
+	held: Read[];
+	fresh: Read[];
+}
+
+/** Whether an earlier sync read, and so stored, the message of this time. */
+const wasStored = (
+	{ newest, oldest, complete }: MessagePosition,
+	sentMs: number,
+) =>
+	newest !== null &&
+	sentMs <= newest &&
+	(complete || (oldest !== null && sentMs >= oldest));
+
+async function collectMessages(
+	ctx: GoogleMessagesContext & { state: Record<string, unknown> },
+	walk: {
+		readonly pages: Pages;
+		readonly threads: readonly Thread[];
+		readonly budget: Budget;
+		readonly now: () => number;
+		readonly known: Map<string, MessagePosition>;
+		readonly isAnythingRead: () => boolean;
+	},
+): Promise<void> {
+	const { pages, threads, budget, now, known, isAnythingRead } = walk;
+	const replies = new Map<string, Replies>();
+	const repliesOf = (thread: Thread): Replies => {
+		const found = replies.get(thread.id) ?? {
+			ids: new Map(),
+			held: [],
+			fresh: [],
+		};
+		replies.set(thread.id, found);
+		return found;
+	};
+	const take = async (
+		conversation: Conversation<MessagePosition>,
+		{ id, source }: Read,
+	) => {
+		const { ids } = repliesOf(conversation.thread);
+		const target = source.replyToRowId;
+		const replyTo = target === null ? null : (ids.get(target) ?? null);
+		// Stored with its target before; without it now, it would lose that.
+		if (
+			target !== null &&
+			replyTo === null &&
+			wasStored(conversation.saved, source.sentMs)
+		)
+			return;
+		await conversation.take(
+			messageRecord(id, replyTo, source, {
+				conversationId: conversation.thread.id,
+				participants: conversation.thread.participants,
+			}),
+		);
+	};
+	/**
+	 * The walk of this conversation ends here. Replies of the last page whose
+	 * target is on the next one stay back, and the place is saved above them, so
+	 * that the next sync reads them again; unless that would not move the place.
+	 */
+	const keptBack = (
+		{ at, saved }: Conversation<MessagePosition>,
+		waiting: readonly Read[],
+	): ReadonlySet<Read> => {
+		const unsent = waiting.filter(
+			({ source }) => !wasStored(saved, source.sentMs),
+		);
+		if (at.complete || unsent.length === 0) return new Set();
+		const above = Math.max(...unsent.map(({ source }) => source.sentMs)) + 1;
+		if (above >= (saved.oldest ?? (at.newest ?? 0) + 1)) return new Set();
+		at.oldest = above;
+		return new Set(unsent);
+	};
+	await walkConversations<MessagePosition>({
+		ctx,
+		stream: "messages",
+		names: { one: "message", many: "messages" },
+		moreWords: "More messages come with the next sync.",
+		validate: validateRecord,
+		budget,
+		threads,
+		isAnythingRead,
+		position: messagePosition,
+		read: (thread, beforeMs) => pages.read(thread, beforeMs),
+		handle: async (conversation, page) => {
+			const { at, thread } = conversation;
+			const state = repliesOf(thread);
+			for (const { id, source } of page.messages) {
+				state.ids.set(source.rowId, id);
+				at.files ||= source.files.length > 0;
+			}
+			if (page.next === null && !ctx.requested.get("messages")?.time_range)
+				at.fromStart = true;
+			const waiting = [...state.held, ...state.fresh];
+			state.held = [];
+			state.fresh = [];
+			const place = async (read: Read, wait: Read[]) => {
+				const { source } = read;
+				if (source.status === DRAFT_STATUS) return;
+				if (isStillChanging(source, now())) {
+					conversation.holdBefore(source.sentMs);
+					return;
+				}
+				const target = source.replyToRowId;
+				// The target is older: it may be on a page to come.
+				if (target !== null && !state.ids.has(target) && page.next !== null)
+					wait.push(read);
+				else await take(conversation, read);
+			};
+			for (const read of waiting) await place(read, state.held);
+			for (const read of page.messages) await place(read, state.fresh);
+			for (let index = 0; index < page.unreadable; index++)
+				conversation.unreadable(
+					`unreadable:${thread.id}:${page.next}:${index}`,
+				);
+			conversation.endPage();
+			return "done";
+		},
+		finish: async (conversation) => {
+			const state = repliesOf(conversation.thread);
+			const back = keptBack(conversation, state.fresh);
+			for (const read of [...state.held, ...state.fresh])
+				if (!back.has(read)) await take(conversation, read);
+			state.held = [];
+			state.fresh = [];
+			known.set(conversation.thread.id, conversation.position());
+		},
+	});
+}

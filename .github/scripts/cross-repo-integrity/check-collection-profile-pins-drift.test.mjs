@@ -112,7 +112,7 @@ function withFixtureCheckouts(editPins, run) {
 		mkdirSync(join(dataConnect, dirname(PINS_RELATIVE_PATH)), { recursive: true });
 		writeFileSync(join(dataConnect, PINS_RELATIVE_PATH), editedPins);
 
-		const ids = ["claude_code", "codex", "google_takeout", "imessage", "apple_photos", "google_messages"];
+		const ids = ["claude_code", "codex", "google_takeout", "imessage", "apple_photos", "signal"];
 		mkdirSync(join(dataConnectors, "packages/polyfill-connectors/src"), { recursive: true });
 		writeFileSync(
 			join(dataConnectors, "packages/polyfill-connectors/src/collector-registry.ts"),
@@ -122,7 +122,7 @@ function withFixtureCheckouts(editPins, run) {
 		const inventory = ids.map((manifest) => ({
 			manifest,
 			connectorKey: manifest.replaceAll("_", "-"),
-			exclusionReason: manifest === "google_messages" ? "No profile is published yet." : null,
+			exclusionReason: manifest === "signal" ? "No profile is published yet." : null,
 		}));
 		writeFileSync(
 			join(dataConnectors, "scripts/connector-publish-allowlist.mjs"),
@@ -142,7 +142,7 @@ function runCli(dataConnectDir, dataConnectorsDir) {
 test("CLI passes on the real pins file and notes the unpinned excluded connector", () => {
 	const { result } = withFixtureCheckouts((text) => text, runCli);
 	assert.equal(result.status, 0, result.stderr);
-	assert.match(result.stdout, /^NOTE: google_messages: excluded from publishing/m);
+	assert.match(result.stdout, /^NOTE: signal: excluded from publishing/m);
 	assert.match(result.stdout, /^OK: 5 Collection Profile pins match the 6 registry connectors/m);
 });
 

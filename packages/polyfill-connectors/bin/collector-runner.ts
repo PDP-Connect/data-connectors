@@ -173,7 +173,7 @@ const NON_LOCAL_DEVICE_CONNECTOR_DEFAULTS: Record<string, ConnectorDefaults> = {
  * `connectors/codex/collector-definition.ts`'s module doc) — this CLI had
  * drifted from that principle by re-declaring its own copy, which silently
  * omitted every connector added after `codex`/`claude_code`/`gmail`
- * (`google_takeout`, `imessage`, `apple_photos`, `google_messages`,
+ * (`google_takeout`, `imessage`, `apple_photos`,
  * `signal`). A connector missing from this table fails closed with
  * "run requires --streams" before any spawn — reproduced for `signal` prior
  * to this fix.
