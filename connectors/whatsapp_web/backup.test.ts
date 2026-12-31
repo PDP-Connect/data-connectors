@@ -1600,7 +1600,7 @@ test("the import page's words, its file and its folder point at what the sync re
 	);
 	assert.match(
 		key.help_text,
-		/^First check that WhatsApp on this phone shows your old chats\. If some are missing, don’t go on\. .* Turn it on\./,
+		/^First check that WhatsApp on this phone shows your old chats\. If some are missing, don’t go on\. .* Turn it on\./s,
 	);
 	for (const label of [
 		"I lost the 64-digit key",
