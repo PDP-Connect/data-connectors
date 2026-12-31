@@ -41,11 +41,14 @@ const NODE_ONLY = new Set([
 	"crypto",
 	"fs",
 	"fs/promises",
+	"http",
+	"https",
 	"os",
 	"patchright",
 	"readline",
-	// whatsapp_web loads its backup reader only when a backup folder is given.
+	// whatsapp_web loads its backup reader, with http and https, only when a backup folder is given.
 	"stream",
+	"stream/consumers",
 	"stream/promises",
 	"zlib",
 ]);
