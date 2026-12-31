@@ -389,8 +389,8 @@ test("the manifest declares the browser-session profile and its two streams", ()
 	// threads stream keeps no cursor; messages are remembered per thread.
 	assert.equal(manifest.streams[0]?.coverage_strategy, "full_inventory");
 	assert.equal(manifest.streams[0]?.cursor_field, undefined);
-	// Messages are remembered per thread, not behind a time cursor.
-	assert.equal(manifest.streams[1]?.cursor_field, undefined);
+	// The order of a list. What was read is remembered per thread, not by time.
+	assert.equal(manifest.streams[1]?.cursor_field, "create_time");
 	assert.equal(manifest.streams[0]?.incremental, false);
 	assert.equal(manifest.streams[1]?.semantics, "mutable_state");
 	assert.equal(

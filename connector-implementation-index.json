@@ -470,7 +470,7 @@
 				},
 				"connector_key": "anthropic",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic",
-				"version": "0.2.97",
+				"version": "0.2.98",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "Claude (Anthropic)",
 				"brand": {
@@ -868,6 +868,7 @@
 							"required": ["id", "conversation_id"]
 						},
 						"primary_key": ["id"],
+						"cursor_field": "create_time",
 						"consent_time_field": "create_time",
 						"selection": {
 							"fields": true,
@@ -1193,7 +1194,7 @@
 				},
 				"connector_key": "anthropic-live",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/anthropic-live",
-				"version": "0.4.15",
+				"version": "0.4.16",
 				"display_name": "Claude",
 				"brand": {
 					"icon": "icon.svg",
@@ -1421,6 +1422,7 @@
 							"required": ["id", "conversation_id"]
 						},
 						"primary_key": ["id"],
+						"cursor_field": "create_time",
 						"consent_time_field": "create_time",
 						"selection": {
 							"fields": true,
@@ -4183,7 +4185,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.31",
+				"version": "0.1.32",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -4377,6 +4379,7 @@
 							]
 						},
 						"primary_key": ["id"],
+						"cursor_field": "create_time",
 						"consent_time_field": "create_time",
 						"selection": {
 							"fields": true,
@@ -23117,7 +23120,7 @@
 				},
 				"connector_key": "perplexity",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-				"version": "0.1.32",
+				"version": "0.1.33",
 				"display_name": "Perplexity",
 				"brand": {
 					"icon": "icon.svg",
@@ -23311,6 +23314,7 @@
 							]
 						},
 						"primary_key": ["id"],
+						"cursor_field": "create_time",
 						"consent_time_field": "create_time",
 						"parent_streams": ["conversations"],
 						"selection": {
