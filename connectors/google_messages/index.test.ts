@@ -171,3 +171,23 @@ test("the runtime is told to sign in through the browser", () => {
 	assert.equal(CONNECTOR_CONFIG.name, "google_messages");
 	assert.equal(CONNECTOR_CONFIG.probeSessionIsAuthoritative, true);
 });
+
+test("a conversation can be read as a chat: its messages name their conversation, sender and words", () => {
+	const messages = MANIFEST.streams.find((one) => one.name === "messages") as
+		| {
+				relationships: { cardinality: string; foreign_key: string }[];
+				schema: { properties: Record<string, { x_pdpp_role?: string }> };
+		  }
+		| undefined;
+	const roleOf = (field: string) =>
+		messages?.schema.properties[field]?.x_pdpp_role;
+	assert.ok(
+		messages?.relationships.some(
+			(one) =>
+				one.cardinality === "has_one" && one.foreign_key === "conversation_id",
+		),
+	);
+	assert.equal(roleOf("sender_name"), "actor");
+	assert.equal(roleOf("text"), "primary-title");
+	assert.equal(roleOf("sent_at"), "event-time");
+});

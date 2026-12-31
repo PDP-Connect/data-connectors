@@ -16343,12 +16343,12 @@
 								},
 								"sender_id": {
 									"type": ["string", "null"],
-									"description": "The sender's number or address.",
-									"x_pdpp_role": "actor"
+									"description": "The sender's number or address."
 								},
 								"sender_name": {
 									"type": ["string", "null"],
-									"description": "The sender's name in your contacts."
+									"description": "The sender's name in your contacts.",
+									"x_pdpp_role": "actor"
 								},
 								"sent_at": {
 									"type": "string",
@@ -16508,6 +16508,12 @@
 						"cursor_field": "sent_at",
 						"consent_time_field": "sent_at",
 						"relationships": [
+							{
+								"name": "conversation",
+								"stream": "conversations",
+								"foreign_key": "conversation_id",
+								"cardinality": "has_one"
+							},
 							{
 								"name": "attachments",
 								"stream": "attachments",
