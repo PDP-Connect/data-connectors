@@ -134,6 +134,7 @@ test("connector runs attached to an external browser close only their own pages"
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-remote-ownership-"));
 	let remote: BrowserContext | null = null;
 	let userTabs = 0;
+	let providerRequests = 0;
 	const site = createHttpServer((req, res) => {
 		const path = new URL(req.url ?? "/", "http://localhost").pathname;
 		if (path === "/open-user-tab") {
@@ -156,9 +157,12 @@ test("connector runs attached to an external browser close only their own pages"
 			return;
 		}
 		if (path === "/provider") {
+			providerRequests += 1;
 			res
 				.writeHead(200, { "content-type": "text/html" })
-				.end("<html><body>provider sign-in</body></html>");
+				.end(
+					'<html><body><p id="provider-marker">fixture provider page</p></body></html>',
+				);
 			return;
 		}
 		res
@@ -212,6 +216,7 @@ test("connector runs attached to an external browser close only their own pages"
 		const storageStatePath = join(dir, `run-${String(index + 1)}-state.json`);
 		// Runs share one browser and must not overlap: each one asserts on the
 		// tabs the previous runs left behind.
+		const providerCountBefore = providerRequests;
 		const result = await runFixture({
 			...baseEnv,
 			...(run.fail ? { PDPP_OWNERSHIP_FIXTURE_FAIL: "1" } : {}),
@@ -260,9 +265,15 @@ test("connector runs attached to an external browser close only their own pages"
 				harUrls.includes(`${baseUrl}/run`),
 				`${run.label}: HAR must hold the run page request`,
 			);
+			const actualProviderRequests = providerRequests - providerCountBefore;
 			assert.ok(
-				harUrls.includes(`${baseUrl}/provider`),
-				`${run.label}: HAR must hold the popup request`,
+				actualProviderRequests > 0,
+				`${run.label}: fixture served the provider`,
+			);
+			assert.equal(
+				harUrls.filter((url) => url === `${baseUrl}/provider`).length,
+				actualProviderRequests,
+				`${run.label}: count of observed fixture requests must match the HAR`,
 			);
 			const state = JSON.parse(await readFile(storageStatePath, "utf8")) as {
 				cookies: { name: string; value: string }[];
@@ -291,6 +302,18 @@ test("connector runs attached to an external browser close only their own pages"
 		const page = await replay.newPage();
 		await page.goto(`${baseUrl}/run`);
 		assert.equal(await page.textContent("#marker"), "fixture run page");
+		// Replay only: the synthetic provider's body must be available offline.
+		// This does not remove the attached recorder's blank-popup workaround.
+		const [popup] = await Promise.all([
+			page.waitForEvent("popup"),
+			page.evaluate((url) => {
+				window.open(url, "fixture-replay");
+			}, `${baseUrl}/provider`),
+		]);
+		assert.equal(
+			await popup.locator("#provider-marker").textContent(),
+			"fixture provider page",
+		);
 		const cookies = await replay.cookies(baseUrl);
 		assert.ok(cookies.some((cookie) => cookie.name === "fixture_session"));
 	} finally {
