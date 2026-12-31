@@ -1593,7 +1593,29 @@ test("the import page's words, its file and its folder point at what the sync re
 		"Use a computer instead",
 	]);
 	// A new backup replaces the old one, which may be the only copy of old chats.
-	assert.doesNotMatch(JSON.stringify(manifest.setup), /off and on|turn it off/i);
+	// Turning it on, a new key and another lock each make one, so the warning
+	// comes first in each of them.
+	const key = capture.fields.find(
+		(field: { name: string }) => field.name === "backup_key",
+	);
+	assert.match(
+		key.help_text,
+		/^First check that WhatsApp on this phone shows your old chats\. If some are missing, don’t go on\. .* Turn it on\./,
+	);
+	for (const label of [
+		"I lost the 64-digit key",
+		"My backup has a password or a passkey",
+	])
+		assert.match(
+			upload.acquisition_methods.find(
+				(step: { label: string }) => step.label === label,
+			).detail,
+			/Do that only if this phone shows all your old chats\./,
+		);
+	assert.doesNotMatch(
+		JSON.stringify(manifest.setup),
+		/off and on|turn it off/i,
+	);
 	// The one text field that a chosen file fills in; a saved path stays valid.
 	assert.deepEqual(
 		capture.fields
