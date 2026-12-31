@@ -70,7 +70,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 	[
 		{
 			path: "connectors/google_messages/attachments.ts",
-			line: 511,
+			line: 514,
 			column: 5,
 			category: "provider_pacing_backpressure",
 			note: "The next files are asked for only when the ones before them are fetched.",
@@ -98,7 +98,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_messages/attachments.ts",
-			line: 437,
+			line: 440,
 			column: 6,
 			category: "ordered_protocol_emission",
 			note: "Records of a page are stored in order.",
@@ -231,7 +231,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_messages/random-syncs.test.ts",
-			line: 344,
+			line: 342,
 			column: 4,
 			category: "test_assertion_sequencing",
 			note: "Each seed is run and asserted on its own.",
@@ -245,7 +245,21 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_messages/attachments.test.ts",
-			line: 630,
+			line: 669,
+			column: 3,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync starts from the state the previous one saved.",
+		},
+		{
+			path: "connectors/google_messages/attachments.test.ts",
+			line: 652,
+			column: 39,
+			category: "test_assertion_sequencing",
+			note: "Each synthetic sync starts from the state the previous one saved.",
+		},
+		{
+			path: "connectors/google_messages/attachments.test.ts",
+			line: 623,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",
@@ -357,7 +371,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_messages/random-syncs.test.ts",
-			line: 243,
+			line: 241,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",

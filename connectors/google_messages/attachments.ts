@@ -85,7 +85,10 @@ interface FilePosition extends Position {
 	since: number | null;
 	/** While a full read is under way: what the place before it had read. */
 	stored: Read | null;
-	/** Files up to this size were asked for, in all that was read. */
+	/**
+	 * Files up to this size were asked for, in all that was read. A file that a
+	 * lower limit left out takes it below its own size, so it is owed again.
+	 */
 	limit: number;
 	raise: Raise | null;
 }
@@ -124,7 +127,7 @@ function raiseOf(
 	};
 }
 
-/** A lower limit is not noted: the place keeps the highest one. */
+/** A lower limit alone is not noted, only a file that it left out. */
 function limitOf(
 	saved: Record<string, unknown> | undefined,
 	maxBytes: number,
@@ -539,6 +542,16 @@ function makeSender(
 				? earlier[3] === true
 				: (raise !== null && (at.since === null || sentMs >= at.since)) ||
 					(at.stored !== null && wasSent(at.stored, sentMs));
+			const size = file.source.sizeBytes;
+			if (
+				size !== null &&
+				size > maxBytes &&
+				size <= Math.max(at.limit, at.raise?.to ?? 0)
+			) {
+				// A second look under way began below this file: it starts again.
+				at.limit = Math.min(at.limit, size - 1);
+				at.raise = null;
+			}
 			if (raise) {
 				raise.seen.push(id);
 				conversation.lookedAgain = true;

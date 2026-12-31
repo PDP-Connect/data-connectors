@@ -616,6 +616,45 @@ test("a lower limit changes nothing, and raising it back fetches nothing", async
 	assert.equal(statusOf(run, "big"), "hydrated");
 });
 
+test("a file that arrives under a lowered limit is fetched after the limit is back", async () => {
+	for (const host of HOSTS) {
+		const chats = oneBig();
+		const run = new Run(chats);
+		await run.sync(NEW, ["attachments"], host);
+		chats[0]?.messages.push(
+			msg("new", ago(5), { files: ["n".repeat(250)] }),
+			msg("none", ago(4)),
+		);
+		await run.sync(OLD, ["attachments"], host);
+		assert.equal(statusOf(run, "new"), "too_large", host.name);
+		assert.equal(statusOf(run, "big"), "hydrated", host.name);
+		await run.sync(NEW, ["attachments"], host);
+		// "big" is smaller than what was left out, so it is not asked for again.
+		assert.deepEqual(asked(run), ["new"], host.name);
+		assert.equal(statusOf(run, "new"), "hydrated", host.name);
+		await run.sync(NEW, ["attachments"], host);
+		assert.deepEqual(asked(run), [], host.name);
+	}
+});
+
+test("a file that arrives under a lowered limit during a second look is not lost", async () => {
+	const chats = [sixBig()];
+	const run = new Run(chats);
+	await run.sync(OLD, ["attachments"]);
+	await run.sync({ ...NEW, ...shortBudget() }, ["attachments"]);
+	assert.ok(hydrated(run) < 6);
+	chats[0]?.messages.push(
+		msg("new", ago(1), { files: ["n".repeat(250)] }),
+		msg("none", ago(0.5)),
+	);
+	await run.sync(OLD, ["attachments"]);
+	assert.equal(statusOf(run, "new"), "too_large");
+	for (let sync = 0; sync < 3; sync++) await run.sync(NEW, ["attachments"]);
+	assert.equal(hydrated(run), 7);
+	await run.sync(NEW, ["attachments"]);
+	assert.deepEqual(asked(run), []);
+});
+
 test("a limit raised twice, also while the second look is under way, loses nothing", async () => {
 	const chats = [sixBig()];
 	chats[0]?.messages.push(

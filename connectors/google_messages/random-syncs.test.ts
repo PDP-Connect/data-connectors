@@ -6,7 +6,7 @@
  * new messages, edits and reactions, replies, messages of one millisecond,
  * messages on the way, groups whose id changes or whose member leaves, and a
  * new phone that numbers every row anew, and a server that does not take a
- * file or whose limit for one is raised. At the end the stored records equal the
+ * file or whose limit for one changes. At the end the stored records equal the
  * phone, each once.
  */
 
@@ -154,7 +154,7 @@ async function journey(seed: number, host: Host): Promise<void> {
 	const files = memoryStore();
 	/** Of its own, so that the limit draws nothing from the phone's history. */
 	const limits = random(seed * 7919);
-	/** Some files are above it, until it is raised. */
+	/** Some files are above it, until it is raised for good. */
 	let maxFileBytes = limits(2) === 0 ? 1000 : 6 + limits(3);
 	const kept = { positions: {} as Record<string, unknown>, gaps: new Map() };
 	const rows = new Map<string, Map<string, RecordData>>();
@@ -232,9 +232,7 @@ async function journey(seed: number, host: Host): Promise<void> {
 
 	for (let step = 0; step < 7; step++) {
 		if (step > 0) change();
-		// Never lowered: a file read under a lower limit is not looked at again.
-		if (limits(4) === 0)
-			maxFileBytes = Math.min(1000, maxFileBytes + limits(3));
+		if (limits(3) === 0) maxFileBytes = limits(4) === 0 ? 1000 : 6 + limits(6);
 		if (rng(4) === 0 && canMovePhones()) phone.renumber();
 		if (rng(3) === 0) {
 			const chat = rng(chats.length);
