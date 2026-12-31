@@ -21,6 +21,7 @@ test("PageShim eligibility follows declared runtime binding requirements", () =>
 		"facebook",
 		"github_browser",
 		"goodreads",
+		"google_messages",
 		"icloud_notes",
 		"instinct",
 		"linkedin",
@@ -39,7 +40,7 @@ test("PageShim eligibility follows declared runtime binding requirements", () =>
 		"x_browser",
 		"youtube",
 	]);
-	for (const name of ["strava_browser", "github_browser", "goodreads", "icloud_notes", "oura_browser", "character_ai", "chatgpt", "anthropic", "anthropic_live", "x_browser", "discord_browser", "facebook", "meta", "mountain_project", "muse", "spotify", "youtube", "linkedin", "tiktok", "whatsapp_web", "perplexity", "instinct", "polar_flow", "slack_browser", "reddit"]) {
+	for (const name of ["strava_browser", "github_browser", "goodreads", "icloud_notes", "oura_browser", "character_ai", "chatgpt", "anthropic", "anthropic_live", "x_browser", "discord_browser", "facebook", "meta", "mountain_project", "muse", "spotify", "youtube", "linkedin", "tiktok", "whatsapp_web", "perplexity", "instinct", "polar_flow", "slack_browser", "reddit", "google_messages"]) {
 		const connector = manifest(name);
 		assert.equal(isPageShimCapable(connector), true, name);
 		assert.equal(connector.mobile.pageshim.enabled, undefined, `${name} must not declare eligibility`);
@@ -236,6 +237,10 @@ test("every declared mobile connector remains PageShim eligible", () => {
 		goodreads: {
 			network: ["same_origin_page_fetch"],
 			browser: ["page_navigation", "page_script_evaluation"],
+		},
+		google_messages: {
+			network: ["same_origin_page_fetch"],
+			browser: ["page_navigation", "page_script_evaluation", "page_condition_wait"],
 		},
 		polar_flow: {
 			network: ["same_origin_page_fetch"],

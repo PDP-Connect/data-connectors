@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { MemoryChat } from "./memory-phone.ts";
-import { A, ago, B, chat, msg, NOW, Run } from "./test-run.ts";
+import { A, ago, B, chat, msg, NOW, Run } from "./test-support.ts";
 
 const withFiles = (): MemoryChat[] => [
 	{

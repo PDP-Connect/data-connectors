@@ -99,6 +99,8 @@ export function installPageClient(wire: PageWire): void {
 		closed: boolean;
 		device: unknown;
 		encKey: CryptoKey;
+		/** Elements the listening streams brought. */
+		heard: number;
 		hmacKey: CryptoKey;
 		/** The status the listening stream was last refused with. */
 		listenStatus: number | null;
@@ -111,10 +113,16 @@ export function installPageClient(wire: PageWire): void {
 
 	let session: Session | undefined;
 	let file: { handle: string; bytes: Uint8Array } | undefined;
-	const waiting = new Map<
-		string,
-		(result: PageResult<{ data: string }>) => void
-	>();
+	type Answer = PageResult<{ data: string }>;
+	/** One request, under the ids of all the times it was asked. */
+	interface Asked {
+		readonly ids: Set<string>;
+		/** An answer that came while nobody waited, before the next ask. */
+		arrived?: Answer;
+		wake?: ((result: Answer) => void) | undefined;
+	}
+	/** By action and payload: the answer to any ask of an equal request does. */
+	const asked = new Map<string, Asked>();
 
 	const failed = (failure: PageFailure) => ({ ok: false as const, failure });
 	const http = (status: number) => failed({ kind: "http", status });
@@ -182,7 +190,10 @@ export function installPageClient(wire: PageWire): void {
 		type: number,
 		ttl: number | null,
 	): Promise<Response> => {
-		const envelope = new Array<unknown>(wire.send.length).fill(null);
+		const envelope: unknown[] = Array.from(
+			{ length: wire.send.length },
+			() => null,
+		);
 		envelope[wire.send.id] = id;
 		envelope[wire.send.kind] = wire.send.kindValue;
 		envelope[wire.send.body] = toBase64(
@@ -213,10 +224,8 @@ export function installPageClient(wire: PageWire): void {
 
 	// ─── the listening stream ─────────────────────────────────────────────
 
-	const settle = (id: string, result: PageResult<{ data: string }>) => {
-		const answer = waiting.get(id);
-		waiting.delete(id);
-		answer?.(result);
+	const wakeAll = (result: Answer) => {
+		for (const one of asked.values()) one.wake?.(result);
 	};
 
 	/** One element of the stream. What nobody waits for is only acknowledged. */
@@ -227,25 +236,29 @@ export function installPageClient(wire: PageWire): void {
 		if (typeof ackId === "string") current.acks.push(ackId);
 		const body = data[wire.incoming.body];
 		if (typeof body !== "string") return;
-		let id = "";
+		let one: Asked | undefined;
+		let answer: Answer;
 		try {
 			const fields = fieldsOf(fromBase64(body));
-			id = new TextDecoder().decode(fields.get(wire.incoming.requestId));
+			const id = new TextDecoder().decode(fields.get(wire.incoming.requestId));
 			const sealed = fields.get(wire.incoming.payload);
-			if (!waiting.has(id)) return;
+			one = [...asked.values()].find((each) => each.ids.has(id));
+			if (!one) return;
 			// An empty answer, such as a folder with nothing, has no payload.
 			const plain = sealed ? await unseal(current, sealed) : new Uint8Array();
-			settle(id, { ok: true, data: toBase64(plain) });
+			answer = { ok: true, data: toBase64(plain) };
 		} catch {
-			settle(id, failed({ kind: "bad_answer" }));
+			answer = failed({ kind: "bad_answer" });
 		}
+		if (one?.wake) one.wake(answer);
+		else if (one) one.arrived = answer;
 	};
 
-	/** Reads one stream to its end and returns how many elements it brought. */
+	/** Reads one stream to its end. */
 	const readStream = async (
 		current: Session,
 		stream: AbortController,
-	): Promise<number> => {
+	): Promise<void> => {
 		const response = await rpc(
 			"Messaging/ReceiveMessages",
 			[auth(current, crypto.randomUUID()), null, null, []],
@@ -253,18 +266,17 @@ export function installPageClient(wire: PageWire): void {
 		);
 		if (!(response.ok && response.body)) {
 			current.listenStatus = response.status;
-			return 0;
+			return;
 		}
 		current.listenStatus = null;
 		const reader = response.body.getReader();
 		const decoder = new TextDecoder();
 		const cut = elementCutter();
-		let count = 0;
 		for (;;) {
 			const { done: ended, value } = await reader.read();
-			if (ended) return count;
+			if (ended) return;
 			for (const element of cut(decoder.decode(value, { stream: true }))) {
-				count++;
+				current.heard++;
 				await deliver(current, element);
 			}
 		}
@@ -275,19 +287,21 @@ export function installPageClient(wire: PageWire): void {
 		while (!current.closed) {
 			const stream = new AbortController();
 			current.stream = stream;
-			let count = 0;
+			const opened = Date.now();
 			try {
-				count = await readStream(current, stream);
+				await readStream(current, stream);
 			} catch {
 				// A broken stream is opened again.
 			}
 			const status = current.listenStatus;
 			if (status === 401 || status === 403) {
-				for (const id of [...waiting.keys()]) settle(id, http(status));
+				wakeAll(http(status));
 				return;
 			}
-			if (count === 0 && !current.closed) {
-				await sleep(current.timings.reconnectMs);
+			// After the usual end of some minutes the next one opens at once.
+			const { reconnectMs } = current.timings;
+			if (!current.closed && Date.now() - opened < reconnectMs) {
+				await sleep(reconnectMs);
 			}
 		}
 	};
@@ -320,9 +334,8 @@ export function installPageClient(wire: PageWire): void {
 		current.closed = true;
 		clearInterval(current.ackTimer);
 		current.stream?.abort();
-		for (const id of [...waiting.keys()]) {
-			settle(id, failed({ kind: "network" }));
-		}
+		wakeAll(failed({ kind: "network" }));
+		asked.clear();
 		await acknowledge(current);
 	};
 
@@ -400,6 +413,7 @@ export function installPageClient(wire: PageWire): void {
 						"encrypt",
 						"decrypt",
 					]),
+					heard: 0,
 					hmacKey: await importKey(
 						stored.hmacKey,
 						{ name: "HMAC", hash: "SHA-256" },
@@ -437,32 +451,46 @@ export function installPageClient(wire: PageWire): void {
 			if (!current) return failed({ kind: "network" });
 			const refused = current.listenStatus;
 			if (refused === 401 || refused === 403) return http(refused);
-			const id = crypto.randomUUID();
-			const answer = new Promise<PageResult<{ data: string }>>((resolve) => {
-				waiting.set(id, resolve);
+			const key = `${action}:${payload}`;
+			const one: Asked = asked.get(key) ?? { ids: new Set() };
+			asked.set(key, one);
+			let timer: ReturnType<typeof setTimeout> | undefined;
+			const answer = new Promise<Answer>((resolve) => {
+				one.wake = resolve;
+				if (one.arrived) resolve(one.arrived);
 			});
-			const timer = setTimeout(() => {
-				const status = current.listenStatus;
-				settle(id, status ? http(status) : failed({ kind: "timeout" }));
-				// A stream that went silent is replaced.
-				current.stream?.abort();
-			}, current.timings.requestTimeoutMs);
-			try {
-				const response = await send(
-					current,
-					id,
-					action,
-					await seal(current, fromBase64(payload)),
-					firstList ? wire.send.typeFirstList : wire.send.typeNormal,
-					wire.send.ttlMicros,
-				);
-				if (!response.ok) settle(id, http(response.status));
-			} catch {
-				settle(id, failed({ kind: "network" }));
+			if (!one.arrived) {
+				const id = crypto.randomUUID();
+				one.ids.add(id);
+				const heard = current.heard;
+				timer = setTimeout(() => {
+					const status = current.listenStatus;
+					one.wake?.(status ? http(status) : failed({ kind: "timeout" }));
+					// A stream that brought nothing since the ask is replaced.
+					if (current.heard === heard) current.stream?.abort();
+				}, current.timings.requestTimeoutMs);
+				try {
+					const response = await send(
+						current,
+						id,
+						action,
+						await seal(current, fromBase64(payload)),
+						firstList ? wire.send.typeFirstList : wire.send.typeNormal,
+						wire.send.ttlMicros,
+					);
+					if (!response.ok) one.wake?.(http(response.status));
+				} catch {
+					one.wake?.(failed({ kind: "network" }));
+				}
 			}
 			try {
-				return await answer;
+				const result = await answer;
+				if (result.ok || result.failure.kind === "bad_answer") {
+					asked.delete(key);
+				}
+				return result;
 			} finally {
+				one.wake = undefined;
 				clearTimeout(timer);
 			}
 		},

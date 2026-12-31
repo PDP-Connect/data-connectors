@@ -12,7 +12,7 @@ import { collect, STREAMS } from "./collect.ts";
 import { ME, type MemoryChat, MemoryPhone } from "./memory-phone.ts";
 import { messageId } from "./records.ts";
 import { validateRecord } from "./schemas.ts";
-import { A, ago, B, chat, MANIFEST, msg, NOW, Run } from "./test-run.ts";
+import { A, ago, B, chat, MANIFEST, msg, NOW, Run } from "./test-support.ts";
 
 const allTexts = (chats: MemoryChat[]) =>
 	chats.flatMap((one) => one.messages.map((m) => `text ${m.key}`)).sort();

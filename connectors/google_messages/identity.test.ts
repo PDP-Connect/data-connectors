@@ -6,7 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ME, type MemoryChat } from "./memory-phone.ts";
-import { A, ago, B, chat, msg, NOW, Run } from "./test-run.ts";
+import { A, ago, B, chat, msg, NOW, Run } from "./test-support.ts";
 
 const C = "+15555550103";
 const UUID = "1".repeat(32);

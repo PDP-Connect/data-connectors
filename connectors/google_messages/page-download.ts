@@ -33,6 +33,49 @@ export function installPageDownload(): void {
 	const failed = (failure: PageFailure) => ({ ok: false as const, failure });
 	const http = (status: number) => failed({ kind: "http", status });
 
+	// Byte 0 is a version, byte 1 the chunk size as a power of two; each chunk
+	// is a nonce, the ciphertext and its tag.
+	const chunkSizeOf = (byte: number | undefined) => 2 ** (byte ?? 0);
+	const chunksIn = (length: number, chunkSize: number) =>
+		Math.ceil((length - 2) / chunkSize);
+
+	/**
+	 * The body, or the size of the file when the announced length already shows
+	 * it larger than `maxBytes`; then the rest is not read.
+	 */
+	const readBody = async (
+		response: Response,
+		maxBytes: number,
+	): Promise<Uint8Array | number> => {
+		const length = Number(response.headers.get("content-length"));
+		const reader = (response.body as ReadableStream<Uint8Array>).getReader();
+		const head: number[] = [];
+		const pieces: Uint8Array[] = [];
+		let read = 0;
+		for (;;) {
+			const { done, value } = await reader.read();
+			if (done) break;
+			pieces.push(value);
+			read += value.length;
+			if (head.length === 2) continue;
+			head.push(...value.subarray(0, 2 - head.length));
+			const chunkSize = chunkSizeOf(head[1]);
+			if (head.length < 2 || chunkSize <= 28 || !(length > 0)) continue;
+			const size = length - 2 - chunksIn(length, chunkSize) * 28;
+			if (size > maxBytes) {
+				await reader.cancel();
+				return size;
+			}
+		}
+		const body = new Uint8Array(read);
+		let at = 0;
+		for (const piece of pieces) {
+			body.set(piece, at);
+			at += piece.length;
+		}
+		return body;
+	};
+
 	const fetchFile: FetchFile = async (
 		wire,
 		token,
@@ -68,18 +111,20 @@ export function installPageDownload(): void {
 				signal: AbortSignal.timeout(timeoutMs),
 			});
 			if (!response.ok) return http(response.status);
-			body = new Uint8Array(await response.arrayBuffer());
+			const read = await readBody(response, maxBytes);
+			if (typeof read === "number") {
+				return { ok: true, bytes: null, sizeBytes: read };
+			}
+			body = read;
 		} catch {
 			return failed({ kind: "network" });
 		}
 		try {
-			// Byte 0 is a version, byte 1 the chunk size as a power of two; each
-			// chunk is a nonce, the ciphertext and its tag.
-			const chunkSize = 2 ** (body[1] ?? 0);
+			const chunkSize = chunkSizeOf(body[1]);
 			if (body[0] !== 0 || chunkSize <= 28) throw new Error("unknown form");
-			const chunks = Math.ceil((body.length - 2) / chunkSize);
+			const chunks = chunksIn(body.length, chunkSize);
 			const sizeBytes = body.length - 2 - chunks * 28;
-			if (sizeBytes < 0) throw new Error("cut off");
+			if (sizeBytes < 0 || chunks === 0) throw new Error("cut off");
 			if (sizeBytes > maxBytes) {
 				return { ok: true, bytes: null, sizeBytes };
 			}

@@ -89,6 +89,9 @@ const PARTIAL_FIXTURE_SCOPES = {
 	// Only a backup folder gives these, which a phone has not: see "whatsapp_web:
 	// a phone says that attachments need a backup" below.
 	whatsapp_web: ["whatsapp_web.attachments"],
+	// A phone host has no file store: see "a phone says why attachments are
+	// left out" below.
+	google_messages: ["google_messages.attachments"],
 };
 
 function assertCleanRun(run) {
@@ -380,36 +383,33 @@ for (const name of pageShimConnectors(
 	});
 }
 
-test("whatsapp_web: a phone says that attachments need a backup", {
-	timeout: 60_000,
-}, async () => {
-	const { pageshimCase: c } = await import("./fixtures/whatsapp_web.mjs");
-	const built = await buildPageshim({
-		connector: "whatsapp_web",
-		outfile: join(out, "whatsapp_web-attachments.js"),
+// Lists that a phone cannot fill are left out of the result, and say why.
+for (const [connector, code, title] of [
+	["whatsapp_web", "backup_deferred", "a phone says that attachments need a backup"],
+	["google_messages", "file_store_unavailable", "a phone says that it cannot store attachments"],
+])
+	test(`${connector}: ${title}`, { timeout: 60_000 }, async () => {
+		const { pageshimCase: c } = await import(`./fixtures/${connector}.mjs`);
+		const built = await buildPageshim({
+			connector,
+			outfile: join(out, `${connector}-attachments.js`),
+		});
+		const r = await runHarness({
+			bundle: built.outfile,
+			fixtures: c.fixtures,
+			scopes: manifestScopes(connector),
+		});
+		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+		assertCleanRun(r);
+		assert.equal(r.data.error, undefined);
+		assert.deepEqual(
+			r.result.errors.map(({ scope, code, disposition }) => ({ scope, code, disposition })),
+			[{ scope: `${connector}.attachments`, code, disposition: "omitted" }],
+		);
+		// The other lists are whole.
+		assert.deepEqual(r.result.exportSummary, c.exportSummary);
+		for (const scope of c.scopes) assert.ok(r.result[scope], `missing ${scope}`);
 	});
-	const r = await runHarness({
-		bundle: built.outfile,
-		fixtures: c.fixtures,
-		scopes: manifestScopes("whatsapp_web"),
-	});
-	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-	assertCleanRun(r);
-	assert.equal(r.data.error, undefined);
-	assert.deepEqual(
-		r.result.errors.map(({ scope, code, disposition }) => ({ scope, code, disposition })),
-		[
-			{
-				scope: "whatsapp_web.attachments",
-				code: "backup_deferred",
-				disposition: "omitted",
-			},
-		],
-	);
-	// The other lists are whole.
-	assert.deepEqual(r.result.exportSummary, c.exportSummary);
-	for (const scope of c.scopes) assert.ok(r.result[scope], `missing ${scope}`);
-});
 
 test("oura_browser: a sign-in after 45 s outlives the 30 s bridge-call timeout", {
 	timeout: 180_000,

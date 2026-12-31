@@ -7,13 +7,13 @@ import {
 	createFakeMessagesWeb,
 	type FakeMessagesWeb,
 } from "./fake-messages-web.ts";
+import { QUIET_URL, SIGN_IN_URL } from "./session.ts";
 import {
+	createPhoneHostProbe,
 	ensureSession,
 	probeSession,
-	QUIET_URL,
 	SIGN_IN_MESSAGE,
-	SIGN_IN_URL,
-} from "./session.ts";
+} from "./sign-in.ts";
 
 const fakes: FakeMessagesWeb[] = [];
 afterEach(() => {
@@ -39,20 +39,24 @@ function hooks(fake: FakeMessagesWeb, onAsk: () => void) {
 		capture: null,
 		completeAssistance: () => Promise.resolve(),
 		page: fake.page,
+		phoneOptions: fake.phoneOptions,
 		sendInteraction: () => Promise.reject(new Error("not used")),
 	} as unknown as Args;
 	return { args, asked };
 }
 
-test("the probe reads the pairing on the quiet page and loads no app", async () => {
+const probe = (fake: FakeMessagesWeb) =>
+	probeSession({ page: fake.page, phoneOptions: fake.phoneOptions });
+
+test("the probe opens a session on the quiet page and loads no app", async () => {
 	const fake = web();
-	assert.equal(await probeSession({ page: fake.page }), true);
+	assert.equal(await probe(fake), true);
 	assert.equal(fake.page.url(), QUIET_URL);
 	fake.unpair();
-	assert.equal(await probeSession({ page: fake.page }), false);
+	assert.equal(await probe(fake), false);
 	fake.pair();
 	fake.signOut();
-	assert.equal(await probeSession({ page: fake.page }), false);
+	assert.equal(await probe(fake), false);
 	assert.equal(fake.appLoads, 0);
 });
 
@@ -90,4 +94,42 @@ test("a person who does not pair ends the sync as not signed in", async () => {
 		} as unknown as typeof args),
 		{ code: "google_messages_session_missing" },
 	);
+});
+
+test("a session Google refuses is not signed in, any other failure is", async () => {
+	const failing = web();
+	failing.fail("500", { action: "session_start", times: Infinity });
+	assert.equal(await probe(failing), true);
+	const refused = web();
+	refused.fail("401", { action: "session_start", times: Infinity });
+	assert.equal(await probe(refused), false);
+});
+
+test("after a refused session the person is asked, until the pairing differs", async () => {
+	const fake = web();
+	fake.fail("401", { action: "session_start", times: 2 });
+	// Loading the app does not renew this pairing: only the person can.
+	fake.renews = false;
+	let ready = false;
+	const { args, asked } = hooks(fake, () => {
+		setTimeout(() => {
+			ready = true;
+			fake.expireToken(48 * 60 * 60 * 1000);
+		}, 50);
+	});
+	await ensureSession(args);
+	assert.deepEqual(asked, [SIGN_IN_MESSAGE]);
+	assert.equal(ready, true);
+});
+
+test("the phone host's probe leaves the sign-in page alone", async () => {
+	const fake = web();
+	fake.unpair();
+	const probeOnPhone = createPhoneHostProbe(fake.phoneOptions);
+	assert.equal(await probeOnPhone(fake.page), false);
+	await fake.page.goto(SIGN_IN_URL);
+	assert.equal(await probeOnPhone(fake.page), false);
+	fake.pair();
+	assert.equal(await probeOnPhone(fake.page), true);
+	assert.equal(fake.page.url(), SIGN_IN_URL);
 });

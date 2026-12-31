@@ -78,8 +78,11 @@ export const PAGE_WIRE = {
 
 export type PageWire = typeof PAGE_WIRE;
 
-/** The page sizes: the phone gives at most 100 messages. */
-const CONVERSATION_PAGE = 200;
+/**
+ * The page sizes. The phone gives at most 100 messages. It takes about 0.11 s
+ * for each conversation of a page: 50 stay well under a request's time limit.
+ */
+const CONVERSATION_PAGE = 50;
 const MESSAGE_PAGE = 100;
 
 const FOLDER_CODE: Record<Folder, number> = {
@@ -152,19 +155,18 @@ export function decodeMessages(
 	const edge = answer.has(5) ? answer.message(5).int(2) : null;
 	if (edge !== null && edge <= 0)
 		throw new WireError("a cursor without a time");
+	const isWhole = edge === null || items.every((one) => one.sentMs === edge);
+	const beforeMs = edge === null || isWhole ? edge : edge + 1;
 	// A page that does not go back in time would be asked for without end.
 	if (
 		askedMs !== null &&
-		((edge !== null && edge >= askedMs) ||
+		((beforeMs !== null && beforeMs >= askedMs) ||
 			items.some((one) => one.sentMs >= askedMs))
 	)
 		throw new WireError("a page that does not go back in time");
-	if (edge === null) return { beforeMs: null, messages: items, unreadable };
-	if (items.every((one) => one.sentMs === edge))
-		return { beforeMs: edge, messages: items, unreadable };
 	return {
-		beforeMs: edge + 1,
-		messages: items.filter((one) => one.sentMs !== edge),
+		beforeMs,
+		messages: isWhole ? items : items.filter((one) => one.sentMs !== edge),
 		unreadable,
 	};
 }
@@ -313,8 +315,13 @@ function reaction(entry: Message): SourceReaction | null {
 	return emoji === null ? null : { emoji, participantRowIds: entry.texts(2) };
 }
 
+/** The last millisecond a `Date` holds. */
+const LAST_DATE_MS = 8_640_000_000_000_000;
+
 function microsToMs(micros: number): number | null {
-	return micros > 0 ? Math.floor(micros / 1000) : null;
+	const ms = Math.floor(micros / 1000);
+	if (ms > LAST_DATE_MS) throw new WireError("a time no date can hold");
+	return micros > 0 ? ms : null;
 }
 
 function positive(value: number): number | null {

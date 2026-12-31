@@ -513,3 +513,121 @@ test("keeps the token and keys in the page", async () => {
 		assert.equal(crossed.join("").includes(secret), false);
 	}
 });
+
+test("cursors that read alike as text are still different cursors", async () => {
+	const { phone } = await connect(
+		web({
+			conversationPageSize: 1,
+			conversations: Array.from({ length: 131 }, (_, i) =>
+				conversation(String(i)),
+			),
+		}),
+	);
+	const inbox = await phone.listConversations("inbox");
+	assert.equal(inbox.conversations.length, 131);
+});
+
+const pause = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+test("a stream that ends at once is not reopened without a wait", async () => {
+	const fake = web();
+	fake.briefStreams = true;
+	const options = fake.phoneOptions;
+	const phone = await openPhone(fake.page, {
+		...options,
+		timings: { ...options.timings, reconnectMs: 100 },
+	});
+	opened.push({ fake, phone });
+	await pause(150);
+	assert.ok(fake.listens < 5, `${fake.listens} streams`);
+	assert.equal((await phone.listMessages("7", null)).messages.length, 1);
+});
+
+test("the late answer to an earlier ask answers the ask that follows", async () => {
+	const { fake, phone } = await connect();
+	fake.fail("late", { action: "list_messages" });
+	fake.fail("timeout", { action: "list_messages" });
+	assert.equal((await phone.listMessages("7", null)).messages.length, 1);
+	assert.equal(count(fake, "list_messages"), 2);
+});
+
+test("an answer that arrives in the pause before the retry is taken", async () => {
+	const fake = web();
+	const phone = await openPhone(fake.page, {
+		...fake.phoneOptions,
+		sleep: async () => {
+			fake.deliverLate();
+			await pause(30);
+		},
+	});
+	opened.push({ fake, phone });
+	fake.fail("late", { action: "list_messages" });
+	assert.equal((await phone.listMessages("7", null)).messages.length, 1);
+	assert.equal(count(fake, "list_messages"), 1);
+});
+
+test("a time-out keeps a stream that still brings something", async () => {
+	const { fake, phone } = await connect();
+	fake.fail("timeout", { action: "list_messages" });
+	const before = fake.listens;
+	const page = phone.listMessages("7", null);
+	await pause(100);
+	fake.push();
+	await page;
+	assert.equal(fake.listens, before || 1);
+});
+
+test("a page that was loaded again gets its client back", async () => {
+	const { fake, phone } = await connect();
+	await phone.listMessages("7", null);
+	fake.reload();
+	assert.equal((await phone.listMessages("7", null)).messages.length, 1);
+});
+
+test("returns to the quiet page also when loading the app fails", async () => {
+	const fake = web();
+	fake.appFails = true;
+	fake.expireToken(1000);
+	await assert.rejects(
+		openPhone(fake.page, fake.phoneOptions),
+		failsWith("source_unavailable"),
+	);
+	assert.equal(fake.page.url(), QUIET_URL);
+});
+
+test("a file not there right after its media id is asked for again later", async () => {
+	const { fake, phone } = await connect(withFile({ bytes: new Uint8Array(3) }));
+	fake.fileStatus = 404;
+	assert.deepEqual(await phone.fetchOriginal("5", "p", 100), {
+		kind: "not_ready",
+	});
+});
+
+test("a file host that keeps saying 401 fails the file, not the sign-in", async () => {
+	const { fake, phone } = await connect(withFile({ bytes: new Uint8Array(3) }));
+	fake.fileStatus = 401;
+	await assert.rejects(
+		phone.fetchOriginal("5", "p", 100),
+		failsWith("source_unavailable"),
+	);
+	assert.equal((await phone.listMessages("5", null)).unreadable, 0);
+});
+
+test("a download with no chunk is no file", async () => {
+	const { phone } = await connect(withFile({ bytes: new Uint8Array() }));
+	await assert.rejects(
+		phone.fetchOriginal("5", "p", 100),
+		failsWith("source_unreadable"),
+	);
+});
+
+test("a file that its length shows too large is not read", async () => {
+	const { fake, phone } = await connect(
+		withFile({ bytes: new Uint8Array(3_000_000), sizeBytes: 10 }),
+	);
+	assert.deepEqual(await phone.fetchOriginal("5", "p", 100), {
+		kind: "too_large",
+		sizeBytes: 3_000_000,
+	});
+	assert.ok(fake.fileBytesSent < 200_000, `${fake.fileBytesSent} bytes`);
+});

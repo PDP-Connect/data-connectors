@@ -8,9 +8,9 @@
  * record carries such a number: ids come from addresses and times.
  */
 
-import { createHash } from "node:crypto";
 import { safeTextPreview } from "@pdpp/connector-protocol/safe-text-preview";
 import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 import type {
 	SourceConversation,
 	SourceFile,
@@ -21,8 +21,9 @@ import type {
 export const TEXT_MAX_UNITS = 2_000_000;
 export const SHORT_TEXT_MAX_UNITS = 10_000;
 
+// Through a module whose hashing also works on the phone host.
 const digest = (text: string, length: number): string =>
-	createHash("sha256").update(text).digest("hex").slice(0, length);
+	recordFingerprint({ text }).slice(0, length);
 
 /** Text that cannot be stored becomes null. */
 export function text(

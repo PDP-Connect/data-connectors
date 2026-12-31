@@ -57,6 +57,13 @@ import { APP_URL, type MessagesPage, SIGN_IN_URL } from "./session.ts";
  *   fake.expireToken(ms) the token now ends `ms` from now.
  *   fake.renews          false: loading the app does not renew the token.
  *   fake.settle()        closes what is still open (for afterEach).
+ *   fake.listens         how often a listening stream was opened.
+ *   fake.briefStreams    every stream ends after its first element.
+ *   fake.deliverLate()   sends the answers a "late" fault held back.
+ *   fake.reload()        the page loads again and loses what was put in it.
+ *   fake.appFails        loading the web app fails.
+ *   fake.fileStatus      the file host answers with this status.
+ *   fake.fileBytesSent   bytes of file bodies that were read.
  *
  * A file of a message has `bytes`; `bytes: null` is a file the phone no longer
  * has (it answers without ever handing it over). By default a file is ready
@@ -76,7 +83,14 @@ export type {
 
 export interface FakeMessagesWeb {
 	readonly acked: string[];
+	appFails: boolean;
 	readonly appLoads: number;
+	briefStreams: boolean;
+	deliverLate(): void;
+	readonly fileBytesSent: number;
+	fileStatus: number | null;
+	readonly listens: number;
+	reload(): void;
 	readonly conversations: FakeConversation[];
 	expireToken(msFromNow: number): void;
 	fail(
@@ -87,7 +101,7 @@ export interface FakeMessagesWeb {
 			times?: number;
 		},
 	): void;
-	readonly page: MessagesPage;
+	readonly page: MessagesPage & { url(): string };
 	pair(): void;
 	readonly phoneOptions: PhoneOptions;
 	push(count?: number): void;
@@ -136,6 +150,11 @@ class Fake implements FakeMessagesWeb {
 	readonly requests: FakeRequest[] = [];
 	readonly slept: number[] = [];
 	renews = true;
+	appFails = false;
+	briefStreams = false;
+	fileBytesSent = 0;
+	fileStatus: number | null = null;
+	listens = 0;
 
 	readonly #conversationPageSize: number;
 	readonly #messagePageSize: number;
@@ -196,10 +215,12 @@ class Fake implements FakeMessagesWeb {
 			this.#url = url;
 			if (url === APP_URL) this.#loadApp();
 			this.#realm = this.#newRealm();
-			return Promise.resolve(null);
+			return this.appFails && url === APP_URL
+				? Promise.reject(new Error("the app did not load"))
+				: Promise.resolve(null);
 		},
 		url: () => this.#url,
-	} as unknown as MessagesPage;
+	} as unknown as FakeMessagesWeb["page"];
 
 	fail(
 		fault: Fault,
@@ -222,6 +243,16 @@ class Fake implements FakeMessagesWeb {
 			this.#mailbox.push(this.#element(randomUUID(), 1, encode({ 1: "new" })));
 		}
 		this.#flush();
+	}
+
+	deliverLate(): void {
+		this.#mailbox.push(...this.#late.splice(0));
+		this.#flush();
+	}
+
+	reload(): void {
+		this.#unload();
+		this.#realm = this.#newRealm();
 	}
 
 	unpair(): void {
@@ -305,6 +336,7 @@ class Fake implements FakeMessagesWeb {
 				name === DB && this.#paired ? this.#rows() : {},
 			),
 			location: {
+				href: url,
 				origin: url.startsWith("http") ? new URL(url).origin : "null",
 			},
 			setInterval: timer(setInterval),
@@ -382,6 +414,9 @@ class Fake implements FakeMessagesWeb {
 				// A heartbeat whose text holds brackets and quotes.
 				this.#write('[[[null,null,"]] [ \\" ["]');
 				this.#flush();
+				this.listens++;
+				// Ends for good after a while, so that a busy loop can be seen.
+				if (this.briefStreams && this.listens <= 50) this.#endStream();
 			},
 		});
 		return new Response(stream);
@@ -466,7 +501,10 @@ class Fake implements FakeMessagesWeb {
 			if (ttl !== null || sealed) return new Response("", { status: 400 });
 			return Response.json([]);
 		}
-		if (rule === "timeout") return Response.json([]);
+		if (rule === "timeout") {
+			this.deliverLate();
+			return Response.json([]);
+		}
 		const plain = this.#answer(request, asked);
 		// An empty answer comes without its field.
 		const answer = plain.length
@@ -575,7 +613,26 @@ class Fake implements FakeMessagesWeb {
 			return new Response("", { status: 401 });
 		}
 		const media = this.#media.get(metadata.message(1).text(1) ?? "");
+		if (this.fileStatus) {
+			return new Response("", { status: this.fileStatus });
+		}
 		if (!media) return new Response("", { status: 404 });
-		return new Response(encryptFile(media.bytes, media.key));
+		const sealed = encryptFile(media.bytes, media.key);
+		let at = 0;
+		const body = new ReadableStream<Uint8Array>(
+			{
+				pull: (controller) => {
+					const piece = sealed.subarray(at, at + (1 << 16));
+					at += piece.length;
+					this.fileBytesSent += piece.length;
+					if (piece.length) controller.enqueue(new Uint8Array(piece));
+					else controller.close();
+				},
+			},
+			{ highWaterMark: 0 },
+		);
+		return new Response(body, {
+			headers: { "content-length": String(sealed.length) },
+		});
 	}
 }

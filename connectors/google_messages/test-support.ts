@@ -11,6 +11,7 @@ import {
 	consentTimeFieldResolver,
 	type RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import {
 	runOnce,
@@ -95,6 +96,9 @@ export class Run {
 			},
 			this.kept,
 		);
+		// A saved place next to a plain skip would lose what was skipped.
+		const watch = watchConnectorRun();
+		for (const message of run.messages) watch(message);
 		this.messages = run.messages;
 		this.error = run.error;
 		const decision = host.decide(run);

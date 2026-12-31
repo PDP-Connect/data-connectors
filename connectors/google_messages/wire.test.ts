@@ -17,7 +17,7 @@ test("asks for folders by their codes and sends a cursor back as it came", () =>
 	const asked = Message.decode(
 		listConversationsPayload("spam_and_blocked", cursor),
 	);
-	assert.equal(asked.int(2), 200);
+	assert.equal(asked.int(2), 50);
 	assert.equal(asked.int(4), 5);
 	assert.deepEqual(asked.bytes(5), cursor);
 	assert.equal(
@@ -101,4 +101,27 @@ test("reads a group id with dashes or without, as one form", () => {
 	assert.equal(groupIdOf(`x${plain.toUpperCase()}y`), plain);
 	assert.equal(groupIdOf("01234567-89ab-cdef-0123-456789abcdef"), plain);
 	assert.equal(groupIdOf("no id"), null);
+});
+
+test("the position to go on from must itself be older than the one asked", () => {
+	const asked = 5000;
+	const older = { 5: (asked - 2) * 1000, 24: { 1: "1" } };
+	assert.throws(
+		() => decodeMessages(encode({ 2: older, 5: { 2: asked - 1 } }), asked),
+		WireError,
+	);
+});
+
+test("a time that no date can hold spoils its entry only", () => {
+	const page = decodeMessages(
+		encode({
+			2: [
+				{ 5: 8_700_000_000_000_000_000, 24: { 1: "1" } },
+				{ 5: 2000, 24: { 1: "2" } },
+			],
+		}),
+		null,
+	);
+	assert.equal(page.unreadable, 1);
+	assert.equal(page.messages.length, 1);
 });

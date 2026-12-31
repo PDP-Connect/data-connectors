@@ -10,7 +10,7 @@
 	},
 	"connector_key": "google-messages",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-	"version": "0.2.0",
+	"version": "1.0.0",
 	"display_name": "Google Messages",
 	"brand": {
 		"icon": "icon.svg",
@@ -37,6 +37,8 @@
 		"refresh_policy": {
 			"recommended_mode": "manual",
 			"minimum_interval_seconds": 3600,
+			"recommended_interval_seconds": 86400,
+			"maximum_staleness_seconds": 604800,
 			"interaction_posture": "manual_action_likely",
 			"rate_limit_sensitivity": "medium",
 			"bot_detection_sensitivity": "medium",
@@ -172,7 +174,7 @@
 				"properties": {
 					"id": {
 						"type": "string",
-						"description": "Made from the other person's address or the group, so it stays the same on a new phone."
+						"description": "Made from the other person's address or a group's people. It stays the same on a new phone; a group's only while it has the same people."
 					},
 					"name": {
 						"type": ["string", "null"],
@@ -282,7 +284,7 @@
 				"properties": {
 					"id": {
 						"type": "string",
-						"description": "Made from the conversation, the time and the sender, so it stays the same on a new phone."
+						"description": "Made from the conversation, the time and the sender. It stays the same on a new phone while its conversation's id does."
 					},
 					"conversation_id": {
 						"type": "string",
@@ -330,7 +332,7 @@
 					},
 					"text": {
 						"type": ["string", "null"],
-						"description": "The words of the message.",
+						"description": "The words of the message. Null when it has none, or they cannot be stored as text.",
 						"x_pdpp_role": "primary-title"
 					},
 					"subject": {
@@ -613,5 +615,19 @@
 		"sign_in_required": "The sign-in to Google Messages has ended.",
 		"source_unavailable": "Google Messages could not be reached. The next sync tries again.",
 		"source_unreadable": "Google Messages answered in a form this connector does not know."
+	},
+	"mobile": {
+		"pageshim": {
+			"scope_prefix": "google_messages",
+			"login_url": "https://messages.google.com/web/authentication",
+			"login_message": "Sign in with the Google account that your phone's Messages app uses, then confirm the emoji on your phone (Messages, your picture, Device pairing). The import starts when your conversations show.",
+			"collect_export": "collectWithPhone",
+			"probe_export": "probeOnPhone",
+			"summary": {
+				"stream": "messages",
+				"singular": "message",
+				"plural": "messages"
+			}
+		}
 	}
 }

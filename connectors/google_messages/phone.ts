@@ -22,7 +22,6 @@ import { WireError } from "./protobuf.ts";
 import {
 	APP_URL,
 	callClient,
-	installClient,
 	type MessagesPage,
 	openQuietPage,
 	readPairing,
@@ -72,7 +71,9 @@ const DEFAULT_TIMINGS: PhoneTimings = {
 	ackEveryMs: 5000,
 	reconnectMs: 1000,
 	renewWaitMs: 60_000,
-	requestTimeoutMs: 30_000,
+	// Under the 30 s that the phone host gives one call into the page. A slower
+	// answer is taken by the ask that follows.
+	requestTimeoutMs: 25_000,
 };
 
 export interface PhoneOptions {
@@ -168,7 +169,7 @@ class WebPhone implements Phone {
 				unreadable += answer.unreadable;
 				cursor = answer.cursor;
 				if (cursor) {
-					const seen = cursor.toString();
+					const seen = toBase64(cursor);
 					if (cursors.has(seen)) {
 						throw new PhoneFailure(
 							"source_unreadable",
@@ -265,8 +266,16 @@ class WebPhone implements Phone {
 				mediaId,
 			}),
 		);
-		if (!got.ok && got.failure.kind === "http" && got.failure.status === 404) {
-			return { kind: "missing" };
+		if (!got.ok && got.failure.kind === "http") {
+			// The phone just gave the media id: the file is not there yet.
+			if (got.failure.status === 404) return { kind: "not_ready" };
+			// A new token was refused too: this file, not the sign-in.
+			if (got.failure.status === 401) {
+				throw new PhoneFailure(
+					"source_unavailable",
+					"the file host refuses the token",
+				);
+			}
 		}
 		const file = unwrap(got);
 		if (file.tooLarge) {
@@ -296,7 +305,7 @@ class WebPhone implements Phone {
 						),
 					),
 				);
-				yield Buffer.from(slice.data, "base64");
+				yield fromBase64(slice.data);
 			}
 		} finally {
 			await callClient(this.#page, "release", handle).catch(() => null);
@@ -311,7 +320,7 @@ class WebPhone implements Phone {
 				payload: toBase64(payload),
 			}),
 		);
-		return Buffer.from(unwrap(result).data, "base64");
+		return fromBase64(unwrap(result).data);
 	}
 
 	#start() {
@@ -327,9 +336,19 @@ class WebPhone implements Phone {
 		if (!isUnauthorized(first)) return first;
 		await this.#renew();
 		unwrap(await this.#governed(() => this.#start()));
-		const second = await this.#governed(call);
-		if (isUnauthorized(second)) throw signInRequired();
-		return second;
+		return this.#governed(call);
+	}
+
+	/** A page that was loaded again has no client: it gets one, once. */
+	async #onPage<T>(
+		call: () => Promise<PageResult<T> | null>,
+	): Promise<PageResult<T> | null> {
+		const result = await call();
+		if (result !== null) return result;
+		await openQuietPage(this.#page);
+		const started = await this.#start();
+		if (started && !started.ok) return started;
+		return call();
 	}
 
 	/** Paced, and retried on a time-out, a 429 and a 5xx. */
@@ -338,7 +357,7 @@ class WebPhone implements Phone {
 	): Promise<PageResult<T>> {
 		const response = await this.#governor.request(
 			async () => {
-				const result = answered(await call());
+				const result = answered(await this.#onPage(call));
 				if (!result.ok && result.failure.kind === "network") {
 					throw new Error("Google could not be reached");
 				}
@@ -357,25 +376,35 @@ class WebPhone implements Phone {
 		await this.close();
 		await openQuietPage(this.#page);
 		const before = (await readPairing(this.#page))?.expiresAtMs ?? 0;
-		await this.#page.goto(APP_URL, { waitUntil: "domcontentloaded" });
-		for (
-			let waited = 0;
-			waited < this.#timings.renewWaitMs;
-			waited += RENEW_POLL_MS
-		) {
-			const now = (await readPairing(this.#page))?.expiresAtMs ?? 0;
-			if (now > before) break;
-			await this.#sleep(RENEW_POLL_MS);
+		try {
+			await this.#page.goto(APP_URL, { waitUntil: "domcontentloaded" });
+			for (
+				let waited = 0;
+				waited < this.#timings.renewWaitMs;
+				waited += RENEW_POLL_MS
+			) {
+				const now = (await readPairing(this.#page))?.expiresAtMs ?? 0;
+				if (now > before) break;
+				await this.#sleep(RENEW_POLL_MS);
+			}
+		} finally {
+			await openQuietPage(this.#page);
 		}
-		await openQuietPage(this.#page);
-		await installClient(this.#page);
 		const pairing = await readPairing(this.#page);
 		if (!(pairing?.paired && pairing.signedIn)) throw signInRequired();
 	}
 }
 
+// `atob` and `btoa`, not `Buffer`: the phone host has no `Buffer`.
 function toBase64(bytes: Uint8Array): string {
-	return Buffer.from(bytes).toString("base64");
+	return btoa(Array.from(bytes, (byte) => String.fromCharCode(byte)).join(""));
+}
+
+function fromBase64(text: string): Uint8Array {
+	const binary = atob(text);
+	const bytes = new Uint8Array(binary.length);
+	for (let at = 0; at < binary.length; at++) bytes[at] = binary.charCodeAt(at);
+	return bytes;
 }
 
 function answered<T>(result: T | null): T {

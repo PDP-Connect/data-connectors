@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * PDPP Google Messages connector (v0.2.0).
+ * PDPP Google Messages connector (v1.0.0).
  *
  * Copies the person's SMS, MMS and RCS conversations, messages and files from
  * their Android phone, through Google's own "Messages for web" in their signed-in
@@ -36,7 +36,11 @@ import {
 import { collect, STREAMS } from "./collect.ts";
 import { openPhone, type PhoneOptions } from "./phone.ts";
 import { validateRecord } from "./schemas.ts";
-import { ensureSession, probeSession } from "./session.ts";
+import {
+	createPhoneHostProbe,
+	ensureSession,
+	probeSession,
+} from "./sign-in.ts";
 import { PhoneFailure } from "./types.ts";
 import { reportPhoneFailure } from "./walk.ts";
 
@@ -101,6 +105,9 @@ export async function collectWithPhone(
 		await reportPhoneFailure(ctx, STREAMS, error);
 	}
 }
+
+/** The phone host's probe (manifest `mobile.pageshim`). */
+export const probeOnPhone = createPhoneHostProbe();
 
 export const CONNECTOR_CONFIG = {
 	name: "google_messages",
