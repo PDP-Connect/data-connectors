@@ -9,7 +9,7 @@ import { manifestFileNames, manifestPath } from "./connector-paths.ts";
 interface Field {
 	type?: string | string[];
 	format?: string;
-	x_pdpp_role?: string;
+	x_pdpp_role?: string | undefined;
 }
 
 interface Stream {
@@ -17,12 +17,14 @@ interface Stream {
 	primary_key?: string[];
 	cursor_field?: string;
 	schema?: { properties?: Record<string, Field> };
-	relationships?: {
-		name: string;
-		stream: string;
-		foreign_key: string;
-		cardinality: string;
-	}[];
+	relationships?:
+		| {
+				name: string;
+				stream: string;
+				foreign_key: string;
+				cardinality: string;
+		  }[]
+		| undefined;
 	query?: { range_filters?: Record<string, string[]> };
 }
 
