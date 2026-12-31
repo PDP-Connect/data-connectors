@@ -691,6 +691,8 @@ test("scenario-record --record-har: says plainly that a recording is incomplete"
 			result.stdout,
 			/THIS RECORDING IS INCOMPLETE[^\n]*\n {4}https:\/\/provider\.example\.test\/sign-in\n/,
 		);
+		assert.match(result.stdout, /THIS RECORDING COULD NOT BE CHECKED/);
+		assert.match(result.stdout, /Recording again can miss it again/);
 	} finally {
 		await provider.close();
 		rmSync(tmpDir, { recursive: true, force: true });

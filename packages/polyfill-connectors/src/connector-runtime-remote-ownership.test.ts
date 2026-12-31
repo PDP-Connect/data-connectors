@@ -177,7 +177,7 @@ test("connector runs attached to an external browser close only their own pages"
 				"set-cookie": "fixture_session=run-cookie; Path=/",
 			})
 			.end(
-				'<html><body><p id="marker">fixture run page</p><button id="provider" onclick="window.open(\'/provider\', \'provider\')">Sign in</button></body></html>',
+				'<html><body><p id="marker">fixture run page</p><button id="provider" onclick="window.open(\'about:blank\', \'provider\')">Sign in</button></body></html>',
 			);
 	});
 	await new Promise<void>((resolve) => {
@@ -261,13 +261,20 @@ test("connector runs attached to an external browser close only their own pages"
 		);
 
 		if (run.record) {
+			// The popup opens blank because an attached recorder can miss a
+			// popup's first page (#523); the last test in this file forces that.
 			const har = JSON.parse(await readFile(harPath, "utf8")) as {
 				log: {
 					_pdppMissedRequests?: string[];
+					_pdppNotChecked?: boolean;
 					entries: { request: { url: string } }[];
 				};
 			};
-			assert.equal(har.log._pdppMissedRequests, undefined, run.label);
+			assert.deepEqual(
+				[har.log._pdppMissedRequests, har.log._pdppNotChecked],
+				[undefined, undefined],
+				`${run.label}: nothing was missed, so the recording says nothing`,
+			);
 			const harUrls = har.log.entries.map((entry) => entry.request.url);
 			assert.ok(
 				harUrls.includes(`${baseUrl}/run`),
@@ -310,9 +317,13 @@ test("connector runs attached to an external browser close only their own pages"
 		const page = await replay.newPage();
 		await page.goto(`${baseUrl}/run`);
 		assert.equal(await page.textContent("#marker"), "fixture run page");
+		// Replay only: the synthetic provider's body must be available offline.
+		// This does not remove the attached recorder's blank-popup workaround.
 		const [popup] = await Promise.all([
 			page.waitForEvent("popup"),
-			page.click("#provider"),
+			page.evaluate((url) => {
+				window.open(url, "fixture-replay");
+			}, `${baseUrl}/provider`),
 		]);
 		assert.equal(
 			await popup.locator("#provider-marker").textContent(),
@@ -338,7 +349,7 @@ test("consecutive runs in an external browser use fresh pages and leave owner ta
 		res
 			.writeHead(200, { "content-type": "text/html" })
 			.end(
-				'<html><body><p id="marker">fixture run page</p><button id="provider" onclick="window.open(\'/provider\', \'provider\')">Sign in</button></body></html>',
+				'<html><body><p id="marker">fixture run page</p><button id="provider" onclick="window.open(\'about:blank\', \'provider\')">Sign in</button></body></html>',
 			);
 	});
 	await new Promise<void>((resolve) => {
@@ -420,7 +431,7 @@ test("a download on a fresh run page is recorded into the HAR before recording r
 		res
 			.writeHead(200, { "content-type": "text/html" })
 			.end(
-				"<html><body><button id=\"provider\" onclick=\"window.open('/provider', 'provider')\">Sign in</button></body></html>",
+				"<html><body><button id=\"provider\" onclick=\"window.open('about:blank', 'provider')\">Sign in</button></body></html>",
 			);
 	});
 	await new Promise<void>((resolve) => {
@@ -544,20 +555,20 @@ async function delayingCdpProxy(
 	};
 }
 
-test("a popup's first page that the recorder missed is still recorded and replays", async (t) => {
+test("a popup's first page that the recorder missed is listed, not added", async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-remote-popup-miss-"));
 	let slowDown = (): void => undefined;
 	const served: string[] = [];
 	const bodies: Record<string, [string, string]> = {
 		"/run": [
 			"text/html",
-			"<button id=\"provider\" onclick=\"window.open('/start', 'provider')\">Sign in</button>",
+			"<button id=\"provider\" onclick=\"window.open('/start?token=1', 'provider')\">Sign in</button>",
 		],
 		"/provider": [
 			"text/html",
-			'<link rel="stylesheet" href="/provider.css"><script src="/provider.js"></script><p id="provider-marker">fixture provider page</p>',
+			'<link rel="stylesheet" href="/provider.css"><script src="/provider.js"></script><p>provider</p>',
 		],
-		"/provider.css": ["text/css", "#provider-marker { color: rgb(255, 0, 0) }"],
+		"/provider.css": ["text/css", "p { color: red }"],
 		"/provider.js": ["text/javascript", "window.providerScriptRan = true;"],
 	};
 	const site = createHttpServer((req, res) => {
@@ -574,7 +585,9 @@ test("a popup's first page that the recorder missed is still recorded and replay
 			return;
 		}
 		const [type, body] = bodies[path] ?? ["text/plain", ""];
-		res.writeHead(200, { "content-type": type }).end(body);
+		res
+			.writeHead(200, { "content-type": type, "cache-control": "no-store" })
+			.end(body);
 	});
 	await new Promise<void>((resolve) => {
 		site.listen(0, "127.0.0.1", resolve);
@@ -610,51 +623,22 @@ test("a popup's first page that the recorder missed is still recorded and replay
 	const har = JSON.parse(await readFile(harPath, "utf8")) as {
 		log: {
 			_pdppMissedRequests?: string[];
-			entries: { comment?: string; request: { url: string } }[];
+			entries: { request: { url: string } }[];
 		};
 	};
-	assert.equal(har.log._pdppMissedRequests, undefined, result.output);
-	for (const path of ["/start", "/provider", "/provider.css", "/provider.js"]) {
-		const entries = har.log.entries.filter(
-			(e) => e.request.url === `${baseUrl}${path}`,
-		).length;
-		// Reading a window back can make Chromium ask for its style sheet again.
-		const requests =
-			path === "/provider.css" ? 1 : served.filter((p) => p === path).length;
-		assert.equal(entries, requests, `${path}\n${result.output}`);
-	}
 	assert.ok(
-		har.log.entries.find((e) => e.request.url === `${baseUrl}/provider`)
-			?.comment,
-		"the delay must make the recorder miss the popup's first page, or this test proves nothing",
+		!har.log.entries.some((e) => e.request.url === `${baseUrl}/provider`),
+		"the delay makes the recorder miss the popup's first page, and it is not added",
 	);
-
-	await new Promise<void>((resolve) => {
-		site.close(() => resolve());
-	});
-	const replayBrowser = await chromium.launch();
-	try {
-		const replay = await replayBrowser.newContext();
-		await replay.routeFromHAR(harPath, { notFound: "abort" });
-		const page = await replay.newPage();
-		await page.goto(`${baseUrl}/run`);
-		const [popup] = await Promise.all([
-			page.waitForEvent("popup"),
-			page.click("#provider"),
-		]);
-		await popup.waitForURL(`${baseUrl}/provider`);
-		assert.equal(
-			await popup.locator("#provider-marker").textContent(),
-			"fixture provider page",
-		);
-		assert.equal(
-			await popup
-				.locator("#provider-marker")
-				.evaluate((node) => getComputedStyle(node).color),
-			"rgb(255, 0, 0)",
-		);
-		assert.equal(await popup.evaluate("window.providerScriptRan"), true);
-	} finally {
-		await replayBrowser.close();
-	}
+	const paths = ["/start", "/provider", "/provider.css", "/provider.js"];
+	assert.deepEqual(
+		har.log._pdppMissedRequests?.toSorted(),
+		paths.map((path) => `${baseUrl}${path}`).toSorted(),
+		result.output,
+	);
+	assert.deepEqual(
+		paths.map((path) => served.filter((hit) => hit === path).length),
+		[1, 1, 1, 1],
+		"checking the window sends the site nothing",
+	);
 });

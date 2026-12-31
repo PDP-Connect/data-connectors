@@ -289,8 +289,8 @@ import {
 	readExcludedComparisonFields,
 } from "../src/scenario/record-comparison-fields.ts";
 import {
-	missedRequestsInHar,
 	POPUP_HAR_PRELOAD,
+	popupCheckInHar,
 } from "../src/scenario/remote-popup-har.ts";
 import {
 	cleanupScenarioEvidenceWorkspace,
@@ -3223,16 +3223,27 @@ function printRawObservationSummary(summary: RawObservationSummary): void {
 	}
 }
 
-/** Says when a recording lacks requests of a popup window. */
+/** Says when a recording lacks, or may lack, requests of a popup window. */
 function printMissedRequests(harPath: string): void {
-	const missed = missedRequestsInHar(readFileSync(harPath, "utf8"));
-	if (missed.length === 0) {
+	const { missed, notChecked } = popupCheckInHar(readFileSync(harPath, "utf8"));
+	if (missed.length === 0 && !notChecked) {
 		return;
 	}
+	if (missed.length > 0) {
+		process.stdout.write(
+			"  THIS RECORDING IS INCOMPLETE. A window that the site opened asked for these, and the recording does not hold them. " +
+				"A replay that needs them will fail. The window can have asked for more than these.\n" +
+				missed.map((url) => `    ${url}\n`).join(""),
+		);
+	}
+	if (notChecked) {
+		process.stdout.write(
+			"  THIS RECORDING COULD NOT BE CHECKED for all requests of windows that the site opened. It may be incomplete.\n",
+		);
+	}
 	process.stdout.write(
-		"  THIS RECORDING IS INCOMPLETE: a window that the site opened loaded these before the recorder could see them, " +
-			"and they could not be read back. A replay that needs them will fail. Record again.\n" +
-			missed.map((url) => `    ${url}\n`).join(""),
+		"  Why: another program is attached to the same browser and can let a window go on before the recorder is ready. " +
+			"Recording again can miss it again.\n",
 	);
 }
 

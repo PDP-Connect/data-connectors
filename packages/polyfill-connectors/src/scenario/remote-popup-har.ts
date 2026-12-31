@@ -2,35 +2,38 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * A sign-in window's first page in a remote-CDP HAR recording (issue #523).
+ * Says which requests of a popup window a remote-CDP HAR recording lacks
+ * (issue #523). Without this, such a recording looks complete and cannot be
+ * replayed.
  *
  * In an attached browser the owner's client lets a new window run as soon as
  * it is ready. Our recorder's request to watch its network can arrive after
- * that, and then the window's first requests are never reported to it: the
- * HAR looks complete and cannot be replayed. Nothing can be asked of the
- * browser beforehand, so this module reads the window after it has loaded, the
- * bodies of requests the recorder did not report, and adds what the HAR lacks.
- * What it cannot add, it lists as missed. (Chromium may request a window's
- * style sheets once more while a body is read, so nothing is read from a
- * window that has no miss.)
+ * that, and then the window's first requests are never reported to it.
+ * Nothing can be asked of the browser beforehand.
  *
- * It reads response bodies back from the browser. A recording that misses
- * nothing already holds exactly these bodies (`updateContent: "embed"`), so
- * nothing is collected beyond what the recorder normally stores, and only
- * from windows that the run itself opened.
+ * Nothing is added to the recording but the list, because a missed body cannot
+ * be read back (measured with patchright 1.63.0 and its Chromium):
+ * - a page sent with `Cache-Control: no-store`, as sign-in pages are, gives
+ *   "Content unavailable. Resource was not cached";
+ * - reading any body (page, script, image, font) makes Chromium request again
+ *   every style sheet without a cache lifetime, and the web app manifest.
  *
- * It never pauses, navigates or closes a window.
+ * A recorder is only ever late at the start of a window: what it reports once,
+ * it goes on reporting. So a window whose first request had been reported when
+ * the window showed it has nothing missing, and only the others are asked what
+ * they loaded (their own timing list, which sends no request).
+ *
+ * A listed window's list can be short, since the timing list only has what
+ * has finished (measured: a `fetch` answer the page never read, under
+ * `no-store`, stays out). Requests made inside a frame of another site are
+ * not listed either.
  *
  * It runs only in a `scenario-record` connector process, loaded there by
  * `remote-popup-har-preload.ts`, so no connector package holds it.
- *
- * Known limits, neither listed as missed: requests made inside a frame of
- * another site, and requests past the window's timing buffer (250 by
- * default) that are not in its resource tree.
  */
 
-import { chmod, readFile, writeFile } from "node:fs/promises";
-import type { BrowserContext, CDPSession, Page } from "playwright";
+import { readFile, writeFile } from "node:fs/promises";
+import type { BrowserContext, Page, Request } from "playwright";
 
 /** What `scenario-record` puts in the connector's `NODE_OPTIONS --import`. */
 export const POPUP_HAR_PRELOAD = new URL(
@@ -38,39 +41,26 @@ export const POPUP_HAR_PRELOAD = new URL(
 	import.meta.url,
 ).href;
 
-/** What one window shows it loaded, in the order it was read. */
-export interface RecoveredResponse {
-	base64: boolean;
-	mimeType: string;
-	startedDateTime: string;
-	status: number;
-	text: string;
-	url: string;
+/** How long closing may wait for windows to be checked, over all of them. */
+const CHECK_LIMIT_MS = 5000;
+/** A window's resource timing list holds this many; past it, some are gone. */
+const TIMING_LIST_SIZE = 250;
+
+export interface PopupCheck {
+	/** Addresses the recording lacks, without query and fragment. */
+	missed: string[];
+	/** Some window's requests are unknown, so `missed` may be short. */
+	notChecked: boolean;
 }
 
-export interface PopupReading {
-	/** Addresses run-owned pages asked a new window to open. */
-	asked: string[];
-	/** Asked through a POST form: the request cannot be rebuilt. */
-	posted: string[];
-	/** Server redirects: first address asked for, then where it ended. */
-	redirects: { from: string; to: string }[];
-	responses: RecoveredResponse[];
-	/** Every address a window shows it requested, readable or not. */
-	loaded: string[];
+interface PopupWindow {
+	/** Whether its first request had been reported when it first showed it. */
+	complete?: boolean;
+	/** A look at what it loaded succeeded. */
+	looked: boolean;
+	/** Addresses it showed or says it loaded. */
+	shown: Set<string>;
 }
-
-export interface PopupCaptureOptions {
-	/** Most body bytes read from one window. */
-	maxBytes?: number;
-	/** Longest one window is read, its wait for `load` included. */
-	windowMs?: number;
-}
-
-const POPUP_READ_WINDOW_MS = 30_000;
-const POPUP_MAX_BYTES = 10 * 1024 * 1024;
-const HAR_COMMENT =
-	"Added from the open window: the recorder missed this request, so its headers were not recorded.";
 
 /** A request URL as the HAR writes it, or null for data:, about: and such. */
 function requestUrl(raw: string): string | null {
@@ -85,459 +75,335 @@ function requestUrl(raw: string): string | null {
 	}
 }
 
-type FrameTree = Awaited<ReturnType<typeof getResourceTree>>["frameTree"];
-
-function getResourceTree(session: CDPSession) {
-	return session.send("Page.getResourceTree");
-}
-
-function frameResources(
-	tree: FrameTree,
-): { frameId: string; mimeType: string; url: string }[] {
-	const frameId = tree.frame.id;
-	return [
-		{ frameId, mimeType: tree.frame.mimeType, url: tree.frame.url },
-		...tree.resources
-			.filter((resource) => !(resource.failed || resource.canceled))
-			.map(({ mimeType, url }) => ({ frameId, mimeType, url })),
-		...(tree.childFrames ?? []).flatMap(frameResources),
-	];
-}
-
-/**
- * Fills `reading` as it goes, so what was read before a failure is kept. The
- * window may go on to another page at any moment, so reads run side by side.
- */
-async function readWindow(
-	context: Pick<BrowserContext, "newCDPSession">,
-	popup: Page,
-	seen: ReadonlySet<string | null>,
-	reading: PopupReading,
-	{ maxBytes, windowMs }: Required<PopupCaptureOptions>,
-): Promise<void> {
-	// Before `load` a body may be cut short.
-	await popup.waitForLoadState("load", { timeout: windowMs });
-	const session = await context.newCDPSession(popup);
-	await session.send("Page.enable");
-	const [history, timeline, { frameTree }] = await Promise.all([
-		session.send("Page.getNavigationHistory"),
-		popup.evaluate(() =>
-			[
-				...performance.getEntriesByType("navigation"),
-				...performance.getEntriesByType("resource"),
-			].map((entry) => ({
-				startedDateTime: new Date(
-					performance.timeOrigin + entry.startTime,
-				).toISOString(),
-				// 0 for a cross-origin resource that hides its status.
-				status: (entry as PerformanceResourceTiming).responseStatus || 200,
-				url: entry.name,
-			})),
-		),
-		getResourceTree(session),
-	]);
-	const current = history.entries[history.currentIndex];
-	const from = requestUrl(current?.userTypedURL ?? "");
-	const to = requestUrl(current?.url ?? "");
-	if (from && to && from !== to) {
-		reading.redirects.push({ from, to });
-	}
-	const resources = frameResources(frameTree);
-	for (const { url } of [...timeline, ...resources]) {
-		const loaded = requestUrl(url);
-		if (loaded) {
-			reading.loaded.push(loaded);
-		}
-	}
-	const timed = new Map(
-		timeline.map((entry) => [requestUrl(entry.url), entry]),
-	);
-	let bytes = 0;
-	await Promise.all(
-		resources.map(async (resource) => {
-			const url = requestUrl(resource.url);
-			if (!url || seen.has(url)) {
-				return;
-			}
-			const body = await session
-				.send("Page.getResourceContent", {
-					frameId: resource.frameId,
-					url: resource.url,
-				})
-				.catch(() => null);
-			if (!body) {
-				return;
-			}
-			const size = Buffer.byteLength(
-				body.content,
-				body.base64Encoded ? "base64" : "utf8",
-			);
-			if (bytes + size > maxBytes) {
-				return;
-			}
-			bytes += size;
-			const timing = timed.get(url);
-			reading.responses.push({
-				base64: body.base64Encoded,
-				mimeType: resource.mimeType,
-				startedDateTime: timing?.startedDateTime ?? new Date(0).toISOString(),
-				status: timing?.status ?? 200,
-				text: body.content,
-				url,
-			});
-		}),
-	);
-}
-
-/**
- * Whether a POST form on `page` targets `url`. A window's history does not
- * say how its page was asked for, so ask the page that opened it.
- */
-function postsTo(page: Page, url: string): Promise<boolean> {
-	return page
-		.evaluate(
-			(target) =>
-				[...document.forms].some((form) =>
-					[form, ...form.elements].some((element) => {
-						const control = element as HTMLButtonElement;
-						const method =
-							control.getAttribute("formmethod") ?? form.getAttribute("method");
-						const action =
-							control.getAttribute("formaction") ?? form.getAttribute("action");
-						return (
-							method?.toLowerCase() === "post" &&
-							new URL(action ?? "", document.baseURI).href === target
-						);
-					}),
-				),
-			url,
-		)
-		.catch(() => false);
-}
-
-export interface RunOwnedPopups {
-	/** Waits for the windows being read, each within its own time limit. */
-	finish: () => Promise<PopupReading>;
-	/**
-	 * Call for every page the run drives, and for no other page. The windows
-	 * it opens are watched too. A watched page's `close()` first waits for its
-	 * reading.
-	 */
-	watch: (page: Page) => void;
-}
-
-export function trackRunOwnedPopups(
-	context: Pick<BrowserContext, "newCDPSession" | "on">,
-	{
-		maxBytes = POPUP_MAX_BYTES,
-		windowMs = POPUP_READ_WINDOW_MS,
-	}: PopupCaptureOptions = {},
-): RunOwnedPopups {
-	const reading: PopupReading = {
-		asked: [],
-		loaded: [],
-		posted: [],
-		redirects: [],
-		responses: [],
-	};
-	// Each page's reads still running or done.
-	const reads = new Map<Page, Promise<unknown>[]>();
-	// Requests the recorder's connection has reported, in any page.
-	const seen = new Set<string | null>();
-	context.on("request", (request) => {
-		seen.add(requestUrl(request.url()));
-	});
-	let finished = false;
-
-	const bounded = (page: Page, work: Promise<unknown>): void => {
-		let timer: ReturnType<typeof setTimeout> | undefined;
-		// A closed window or a lost connection ends the reading quietly; what
-		// it left unread shows up as missed.
-		reads.get(page)?.push(
-			Promise.race([
-				work.catch(() => undefined),
-				new Promise<void>((resolve) => {
-					timer = setTimeout(resolve, windowMs);
-				}),
-			]).finally(() => clearTimeout(timer)),
-		);
-	};
-
-	// The address a window was asked for is all that is left of a window that
-	// moved on or closed before it could be read.
-	const noteAsked = async (page: Page): Promise<void> => {
-		const session = await context.newCDPSession(page);
-		session.on("Page.windowOpen", ({ url }) => {
-			const asked = requestUrl(url);
-			if (!asked) {
-				return;
-			}
-			reading.asked.push(asked);
-			bounded(
-				page,
-				postsTo(page, asked).then((post) => {
-					if (post) {
-						reading.posted.push(asked);
-					}
-				}),
-			);
-		});
-		await session.send("Page.enable");
-	};
-
-	const watch = (page: Page): void => {
-		if (reads.has(page)) {
-			return;
-		}
-		reads.set(page, []);
-		const close = page.close.bind(page);
-		page.close = async (...args) => {
-			await Promise.all(reads.get(page) ?? []);
-			await close(...args);
-		};
-		noteAsked(page).catch(() => undefined);
-		page.on("popup", (popup) => {
-			if (!finished) {
-				watch(popup);
-				bounded(
-					popup,
-					readWindow(context, popup, seen, reading, { maxBytes, windowMs }),
-				);
-			}
-		});
-	};
-
-	return {
-		finish: async () => {
-			finished = true;
-			await Promise.all([...reads.values()].flat());
-			return reading;
-		},
-		watch,
-	};
-}
-
-/**
- * Makes `context.routeFromHAR(path, { update: true })` also record what the
- * recorder misses of popup windows, and `context.close()` put it into the HAR
- * it writes. The run's pages are those this client opens with `newPage()` or
- * drives with `goto()` (a run may reuse an open tab), and their popups. Call
- * before either is used.
- */
-export function completePopupRecording(
-	context: BrowserContext,
-	options: PopupCaptureOptions = {},
-): void {
-	let recording: { path: string; popups: RunOwnedPopups } | undefined;
-
-	const watchOnGoto = (page: Page): void => {
-		const goto = page.goto.bind(page);
-		page.goto = (...args) => {
-			recording?.popups.watch(page);
-			return goto(...args);
-		};
-	};
-	for (const page of context.pages()) {
-		watchOnGoto(page);
-	}
-	context.on("page", watchOnGoto);
-
-	const newPage = context.newPage.bind(context);
-	context.newPage = async () => {
-		const page = await newPage();
-		recording?.popups.watch(page);
-		return page;
-	};
-
-	const routeFromHAR = context.routeFromHAR.bind(context);
-	context.routeFromHAR = async (path, harOptions) => {
-		await routeFromHAR(path, harOptions);
-		if (harOptions?.update) {
-			recording = { path, popups: trackRunOwnedPopups(context, options) };
-		}
-	};
-
-	const close = context.close.bind(context);
-	context.close = async (...args) => {
-		// While the windows are open.
-		const reading = await recording?.popups.finish();
-		// Writes the HAR.
-		await close(...args);
-		if (recording && reading) {
-			await completePopupHarFile(recording.path, reading).catch(
-				(error: unknown) => {
-					process.stderr.write(
-						`[remote-popup-har] could not complete the HAR: ${String(error)}\n`,
-					);
-				},
-			);
-		}
-	};
-}
-
-interface HarEntry {
-	request?: { url?: string };
-}
-
-interface Har {
-	log?: { _pdppMissedRequests?: string[]; entries?: HarEntry[] };
-}
-
-function harEntry(
-	url: string,
-	startedDateTime: string,
-	response: {
-		content: {
-			encoding?: "base64";
-			mimeType: string;
-			size: number;
-			text?: string;
-		};
-		headers: { name: string; value: string }[];
-		redirectURL: string;
-		status: number;
-	},
-) {
-	return {
-		cache: {},
-		comment: HAR_COMMENT,
-		request: {
-			bodySize: 0,
-			cookies: [],
-			headers: [],
-			headersSize: -1,
-			httpVersion: "HTTP/1.1",
-			method: "GET",
-			queryString: [...new URL(url).searchParams].map(([name, value]) => ({
-				name,
-				value,
-			})),
-			url,
-		},
-		response: {
-			...response,
-			bodySize: -1,
-			cookies: [],
-			headersSize: -1,
-			httpVersion: "HTTP/1.1",
-			statusText: "",
-		},
-		startedDateTime,
-		time: 0,
-		timings: { receive: 0, send: 0, wait: 0 },
-	};
-}
-
 /** Scheme, host and path only: a query string can carry a token. */
 function withoutQuery(url: string): string {
 	const { origin, pathname } = new URL(url);
 	return `${origin}${pathname}`;
 }
 
-/**
- * Adds an entry for each read response and redirect whose URL has none, so no
- * request is in the HAR twice. Returns what the windows asked for or loaded
- * that still has no entry. Mutates `har`.
- */
-export function completePopupHar(har: Har, reading: PopupReading): string[] {
-	const entries = har.log?.entries;
-	if (!entries) {
-		return [];
+/** Null for the first request of a window that Playwright has not made yet. */
+function pageOf(request: Request): Page | null {
+	try {
+		return request.frame().page();
+	} catch {
+		return null;
 	}
-	const recorded = new Set(
-		entries.map((entry) => requestUrl(entry.request?.url ?? "")),
-	);
-	const posted = new Set(reading.posted);
-	// A GET entry would not answer a replayed POST.
-	const lost = (url: string): boolean => posted.has(url);
-	for (const response of reading.responses) {
-		if (recorded.has(response.url) || lost(response.url)) {
-			continue;
+}
+
+export function trackRunOwnedPopups(
+	context: Pick<BrowserContext, "newCDPSession" | "on">,
+	limitMs = CHECK_LIMIT_MS,
+) {
+	const reported = new Map<Page | null, Set<string>>();
+	// Navigations reported for new windows, and addresses asked of them.
+	const opened = new Map<string, number>();
+	const asked = new Map<string, number>();
+	const windows = new Map<Page, PopupWindow>();
+	const watched = new Map<Page, Promise<void>>();
+	const looks = new Set<Promise<void>>();
+	let notChecked = false;
+	let spentMs = 0;
+
+	const count = (counts: Map<string, number>, url: string): void => {
+		counts.set(url, (counts.get(url) ?? 0) + 1);
+	};
+	const wasReported = (page: Page, url: string): boolean =>
+		Boolean(reported.get(page)?.has(url) || reported.get(null)?.has(url));
+
+	context.on("request", (request) => {
+		const url = requestUrl(request.url());
+		if (!url) {
+			return;
 		}
-		recorded.add(response.url);
-		entries.push(
-			harEntry(response.url, response.startedDateTime, {
-				content: {
-					...(response.base64 ? { encoding: "base64" as const } : {}),
-					mimeType: response.mimeType,
-					size: Buffer.byteLength(
-						response.text,
-						response.base64 ? "base64" : "utf8",
-					),
-					text: response.text,
+		const page = pageOf(request);
+		reported.set(page, (reported.get(page) ?? new Set()).add(url));
+		if (request.isNavigationRequest() && (!page || windows.has(page))) {
+			count(opened, url);
+		}
+	});
+
+	/** Waits for `work`, out of the one time limit all waits share. */
+	const within = async (work: Promise<unknown>): Promise<void> => {
+		let timer: ReturnType<typeof setTimeout> | undefined;
+		const started = performance.now();
+		const late = await Promise.race([
+			work.then(
+				() => false,
+				() => false,
+			),
+			new Promise<boolean>((resolve) => {
+				timer = setTimeout(resolve, Math.max(0, limitMs - spentMs), true);
+			}),
+		]);
+		clearTimeout(timer);
+		spentMs += performance.now() - started;
+		notChecked ||= late;
+	};
+
+	const look = (popup: Page): void => {
+		const state = windows.get(popup);
+		if (!state || state.complete) {
+			return;
+		}
+		const work = popup
+			.waitForLoadState("load")
+			.then(() =>
+				popup.evaluate(() =>
+					[
+						...performance.getEntriesByType("navigation"),
+						...performance.getEntriesByType("resource"),
+					].map((entry) => entry.name),
+				),
+			)
+			.then(
+				(names) => {
+					state.looked = true;
+					notChecked ||= names.length > TIMING_LIST_SIZE;
+					for (const name of names) {
+						const url = requestUrl(name);
+						if (url) {
+							state.shown.add(url);
+						}
+					}
 				},
-				headers: [
-					{
-						name: "content-type",
-						// The browser hands text back decoded.
-						value: response.base64
-							? response.mimeType
-							: `${response.mimeType}; charset=utf-8`,
-					},
-				],
-				redirectURL: "",
-				status: response.status,
-			}),
-		);
-	}
-	for (const { from, to } of reading.redirects) {
-		if (recorded.has(from) || lost(from) || !recorded.has(to)) {
-			continue;
+				// Closed or gone: `looked` stays false.
+				() => undefined,
+			);
+		looks.add(work);
+	};
+
+	const show = (popup: Page, state: PopupWindow, raw: string): void => {
+		const url = requestUrl(raw);
+		if (url) {
+			state.complete ??= wasReported(popup, url);
+			state.shown.add(url);
 		}
-		recorded.add(from);
-		const target = reading.responses.find((response) => response.url === to);
-		entries.push(
-			harEntry(from, target?.startedDateTime ?? new Date(0).toISOString(), {
-				content: { mimeType: "x-unknown", size: 0 },
-				headers: [{ name: "location", value: to }],
-				redirectURL: to,
-				status: 302,
-			}),
-		);
-	}
-	const missed = [...reading.asked, ...reading.loaded].filter(
-		(url) => !recorded.has(url),
-	);
-	return [...new Set(missed.map(withoutQuery))];
+	};
+
+	const watchPopup = (popup: Page): void => {
+		const state: PopupWindow = { looked: false, shown: new Set() };
+		windows.set(popup, state);
+		show(popup, state, popup.url());
+		popup.on("framenavigated", (frame) => {
+			if (frame === popup.mainFrame()) {
+				show(popup, state, frame.url());
+			}
+		});
+		popup.on("load", () => look(popup));
+		const close = popup.close.bind(popup);
+		popup.close = async (...args) => {
+			look(popup);
+			await within(Promise.all(looks));
+			await close(...args);
+		};
+		look(popup);
+		watch(popup);
+	};
+
+	/**
+	 * Call for every page the run drives, and for no other page. The windows
+	 * it opens are watched too.
+	 */
+	const watch = (page: Page): Promise<void> => {
+		let attached = watched.get(page);
+		if (attached) {
+			return attached;
+		}
+		page.on("popup", watchPopup);
+		// The address a window was asked for is all that is left of one that
+		// closed or moved on at once.
+		attached = context
+			.newCDPSession(page)
+			.then(async (session) => {
+				session.on("Page.windowOpen", (event) => {
+					const url = requestUrl(event.url);
+					if (url) {
+						count(asked, url);
+					}
+				});
+				await session.send("Page.enable");
+			})
+			.catch(() => {
+				notChecked = true;
+			});
+		watched.set(page, attached);
+		return attached;
+	};
+
+	/** Looks at the windows still open, then compares with what `held` has. */
+	const finish = async (): Promise<(held: Set<string>) => PopupCheck> => {
+		for (const popup of windows.keys()) {
+			if (!popup.isClosed()) {
+				look(popup);
+			}
+		}
+		await within(Promise.all(looks));
+		return (held) => {
+			const missed = [...asked]
+				.filter(
+					([url, times]) => !held.has(url) || times > (opened.get(url) ?? 0),
+				)
+				.map(([url]) => url);
+			let unknown = notChecked;
+			for (const [popup, state] of windows) {
+				if (state.complete) {
+					continue;
+				}
+				unknown ||= !state.looked;
+				for (const url of state.shown) {
+					if (!(held.has(url) && wasReported(popup, url))) {
+						missed.push(url);
+					}
+				}
+			}
+			return {
+				missed: [...new Set(missed.map(withoutQuery))],
+				notChecked: unknown,
+			};
+		};
+	};
+
+	return { finish, watch };
+}
+
+interface Har {
+	log?: {
+		_pdppMissedRequests?: string[];
+		_pdppNotChecked?: boolean;
+		entries?: { request?: { url?: string } }[];
+	};
 }
 
 /**
- * `completePopupHar` on the HAR file at `path`, written back 0600 with the
- * missed list in it, so the recording itself says it is incomplete. A missing
- * or unparseable HAR is left alone.
+ * Puts the outcome of the check into the HAR at `path`, so the recording
+ * itself says it is incomplete. A file with nothing to say is not written.
  */
-export async function completePopupHarFile(
+export async function writeCheckToHarFile(
 	path: string,
-	reading: PopupReading,
-): Promise<string[]> {
+	check: (held: Set<string>) => PopupCheck,
+): Promise<void> {
 	let har: Har;
 	try {
 		har = JSON.parse(await readFile(path, "utf8")) as Har;
-	} catch {
-		return [];
+	} catch (error) {
+		process.stderr.write(
+			`[remote-popup-har] the recording is incomplete: it cannot be read (${String(error)})\n`,
+		);
+		return;
 	}
-	const before = har.log?.entries?.length ?? 0;
-	const missed = completePopupHar(har, reading);
-	const added = (har.log?.entries?.length ?? 0) - before;
-	if (!(har.log && (added > 0 || missed.length > 0))) {
-		return missed;
+	const { log } = har;
+	if (!log?.entries) {
+		process.stderr.write(
+			"[remote-popup-har] the recording is incomplete: it has no entries\n",
+		);
+		return;
 	}
-	if (missed.length > 0) {
-		har.log._pdppMissedRequests = missed;
-	}
-	await writeFile(path, JSON.stringify(har), "utf8");
-	await chmod(path, 0o600);
-	process.stderr.write(
-		`[remote-popup-har] added ${String(added)} request(s) from popup windows; ${String(missed.length)} missed${missed.length > 0 ? ` (recording is incomplete): ${missed.join(", ")}` : ""}\n`,
+	const { missed, notChecked } = check(
+		new Set(
+			log.entries.map((entry) => requestUrl(entry.request?.url ?? "") ?? ""),
+		),
 	);
-	return missed;
+	const stale = "_pdppMissedRequests" in log || "_pdppNotChecked" in log;
+	if (!(stale || notChecked || missed.length > 0)) {
+		return;
+	}
+	const {
+		_pdppMissedRequests: _oldList,
+		_pdppNotChecked: _oldFlag,
+		...rest
+	} = log;
+	har.log = {
+		...rest,
+		...(missed.length > 0 ? { _pdppMissedRequests: missed } : {}),
+		...(notChecked ? { _pdppNotChecked: true } : {}),
+	};
+	await writeFile(path, JSON.stringify(har), "utf8");
+	if (missed.length > 0 || notChecked) {
+		process.stderr.write(
+			`[remote-popup-har] the recording is incomplete: ${String(missed.length)} missed${notChecked ? ", and not every window could be checked" : ""}${missed.length > 0 ? `: ${missed.join(", ")}` : ""}\n`,
+		);
+	}
 }
 
-/** The missed list a recording carries; empty when it has none. */
-export function missedRequestsInHar(text: string): string[] {
+/**
+ * Makes a HAR recording of `context` say what it lacks of popup windows. It
+ * acts only on the recorder's own kind of recording, `routeFromHAR(path,
+ * { update: true, updateContent: "embed", updateMode: "full" })`, and writes
+ * when `context.close()` has written the HAR. The run's pages are those this
+ * client opens with `newPage()` or drives with `goto()` (a run may reuse an
+ * open tab), and their popups.
+ */
+export function checkPopupRecording(
+	context: BrowserContext,
+	limitMs?: number,
+): void {
+	const routeFromHAR = context.routeFromHAR.bind(context);
+	let recording = false;
+	context.routeFromHAR = async (path, options) => {
+		await routeFromHAR(path, options);
+		if (
+			recording ||
+			!(
+				options?.update === true &&
+				options.updateContent === "embed" &&
+				options.updateMode === "full"
+			)
+		) {
+			return;
+		}
+		recording = true;
+		const popups = trackRunOwnedPopups(context, limitMs);
+
+		const watchOnGoto = (page: Page): void => {
+			const goto = page.goto.bind(page);
+			page.goto = async (...args) => {
+				await popups.watch(page);
+				return goto(...args);
+			};
+		};
+		for (const page of context.pages()) {
+			watchOnGoto(page);
+		}
+		context.on("page", watchOnGoto);
+
+		const newPage = context.newPage.bind(context);
+		context.newPage = async () => {
+			const page = await newPage();
+			await popups.watch(page);
+			return page;
+		};
+
+		const close = context.close.bind(context);
+		context.close = async (...args) => {
+			// While the windows are open.
+			const check = await popups.finish();
+			try {
+				// Writes the HAR.
+				await close(...args);
+			} catch (error) {
+				process.stderr.write(
+					"[remote-popup-har] the recording is incomplete: closing it failed\n",
+				);
+				throw error;
+			}
+			await writeCheckToHarFile(path, check).catch((error: unknown) => {
+				process.stderr.write(
+					`[remote-popup-har] the recording is incomplete: the check could not be written (${String(error)})\n`,
+				);
+			});
+		};
+	};
+}
+
+/** What a recording says about itself. */
+export function popupCheckInHar(text: string): PopupCheck {
 	try {
-		return (JSON.parse(text) as Har).log?._pdppMissedRequests ?? [];
+		const { log } = JSON.parse(text) as Har;
+		return {
+			missed: log?._pdppMissedRequests ?? [],
+			notChecked: Boolean(log?._pdppNotChecked),
+		};
 	} catch {
-		return [];
+		return { missed: [], notChecked: true };
 	}
 }

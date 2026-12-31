@@ -5,8 +5,10 @@
  * Real-browser fixture for `connector-runtime-remote-ownership.test.ts`. It
  * runs through `runConnector` against a browser attached with
  * `PDPP_REMOTE_OWNERSHIP_FIXTURE_REMOTE_CDP_URL`, and does what a connector
- * does in someone else's browser: load a page, make a request, and open a
- * provider popup from its own page. The connector then finishes or fails.
+ * does in someone else's browser: load a page, make a request, open a blank
+ * popup from its own page, then navigate it after the popup event, so that
+ * attached-CDP HAR records the request (issue #523). The connector then
+ * finishes or fails.
  *
  * `PDPP_OWNERSHIP_FIXTURE_BASE_URL` points at the test's loopback server.
  * `/open-user-tab` makes the test open a tab in the same browser through its
@@ -50,7 +52,10 @@ async function collectOnFreshPage(
 		page.waitForEvent("popup"),
 		page.click("#provider"),
 	]);
-	await popup.waitForURL("**/provider", { waitUntil: "load" });
+	// Navigate after the popup event (issue #523).
+	await popup.goto(new URL("/provider", baseUrl).toString(), {
+		waitUntil: "load",
+	});
 	if (process.env.PDPP_OWNERSHIP_FIXTURE_DOWNLOAD === "1") {
 		// A download on the fresh run page belongs to this run's recording.
 		const download = page.waitForEvent("download");
@@ -87,7 +92,14 @@ runConnector({
 			page.waitForEvent("popup"),
 			page.click("#provider"),
 		]);
-		await popup.waitForURL("**/provider", { waitUntil: "load" });
+		// Navigate after the popup event (issue #523).
+		if (popup.url() === "about:blank") {
+			await popup.goto(new URL("/provider", baseUrl).toString(), {
+				waitUntil: "load",
+			});
+		} else {
+			await popup.waitForURL("**/provider", { waitUntil: "load" });
+		}
 		await emitRecord("items", { id: userTab });
 		if (process.env.PDPP_OWNERSHIP_FIXTURE_FAIL === "1") {
 			throw new Error("ownership fixture: deliberate collect failure");
