@@ -757,7 +757,8 @@ async function emitParticipantRows({
 	return emitted;
 }
 
-function queryChatRows(db: DatabaseSync): IterableIterator<ChatRow> {
+/** Every row of the chat table. A column that is missing here reads as null. */
+function readChatRows(db: DatabaseSync): ChatRow[] {
 	const columns = tableColumns(db, "chat");
 	const column = (name: string) => (columns.has(name) ? `c.${name}` : "NULL");
 	return db
@@ -771,24 +772,21 @@ function queryChatRows(db: DatabaseSync): IterableIterator<ChatRow> {
         ORDER BY c.ROWID ASC
       `,
 		)
-		.iterate() as IterableIterator<ChatRow>;
+		.all() as unknown as ChatRow[];
 }
 
-function* chatParticipantHandles(
-	db: DatabaseSync,
-): IterableIterator<{ chat_id: number; handles: string[] }> {
+/** The other people in each chat, sorted, each once. */
+function readChatHandles(db: DatabaseSync): Map<number, Set<string>> {
+	const handles = new Map<number, Set<string>>();
 	if (!(tableExists(db, "chat_handle_join") && tableExists(db, "handle"))) {
-		return;
+		return handles;
 	}
-	let current: { chat_id: number; handles: string[] } | undefined;
-	for (const row of queryParticipantRows(db)) {
-		if (!current || current.chat_id !== row.chat_id) {
-			if (current) yield current;
-			current = { chat_id: row.chat_id, handles: [] };
-		}
-		if (row.handle) current.handles.push(row.handle);
+	for (const { chat_id, handle } of queryParticipantRows(db)) {
+		if (!handle) continue;
+		const chat = handles.get(chat_id) ?? new Set();
+		handles.set(chat_id, chat.add(handle));
 	}
-	if (current) yield current;
+	return handles;
 }
 
 // SQLite can hold any type in a column, whatever its declared type is.
@@ -796,48 +794,40 @@ function nonEmpty(value: unknown): string | null {
 	return typeof value === "string" && value.trim() ? value : null;
 }
 
-async function emitChatRows({
-	db,
+function chatRecords(db: DatabaseSync): (RecordData & { id: string })[] {
+	const handles = readChatHandles(db);
+	return readChatRows(db).map((row) => ({
+		id: String(row.id),
+		title:
+			nonEmpty(row.display_name) ??
+			nonEmpty([...(handles.get(row.id) ?? [])].join(", ")) ??
+			nonEmpty(row.chat_identifier),
+		service: nonEmpty(row.service_name),
+		is_group: row.style === 43 ? true : row.style === 45 ? false : null,
+	}));
+}
+
+async function emitChatRecords({
+	chats,
 	emitRecord,
 	isRecordSelected,
 	uploads,
 }: {
-	db: DatabaseSync;
+	chats: (RecordData & { id: string })[];
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
 	isRecordSelected: ((stream: string, data: RecordData) => boolean) | undefined;
 	uploads: UnchangedUploads;
-}): Promise<number> {
-	const groups = chatParticipantHandles(db);
-	let group = groups.next();
-	let seen = 0;
-	for (const row of queryChatRows(db)) {
-		seen += 1;
-		while (!group.done && group.value.chat_id < row.id) {
-			group = groups.next();
-		}
-		const handles =
-			!group.done && group.value.chat_id === row.id ? group.value.handles : [];
-		const id = String(row.id);
-		const record: RecordData = {
-			id,
-			title:
-				nonEmpty(row.display_name) ??
-				(handles.length
-					? [...new Set(handles)].join(", ")
-					: nonEmpty(row.chat_identifier)),
-			service: nonEmpty(row.service_name),
-			is_group: row.style === 43 ? true : row.style === 45 ? false : null,
-		};
-		if (uploads.isUnchanged(id, record)) continue;
-		await emitRecord("chats", record);
+}): Promise<void> {
+	for (const chat of chats) {
+		if (uploads.isUnchanged(chat.id, chat)) continue;
+		await emitRecord("chats", chat);
 		if (
-			isRecordSelected?.("chats", record) !== false &&
-			validateRecord("chats", record).ok
+			isRecordSelected?.("chats", chat) !== false &&
+			validateRecord("chats", chat).ok
 		) {
-			uploads.remember(id, record);
+			uploads.remember(chat.id, chat);
 		}
 	}
-	return seen;
 }
 
 // Keyed by `attachment.ROWID` alone (not message/chat context): the `id`
@@ -1405,13 +1395,23 @@ if (isMainModule(import.meta.url)) {
 					detail: "querying rows",
 				});
 				await progress("Reading your iMessage chats", { stream: "chats" });
-				if (!tableExists(db, "chat")) {
+				let chats: ReturnType<typeof chatRecords> | undefined;
+				const hasTable = tableExists(db, "chat");
+				if (hasTable) {
+					try {
+						chats = chatRecords(db);
+					} catch {
+						// The list is only a view of the messages. It never stops them.
+					}
+				}
+				if (!chats) {
 					await emit({
 						type: "SKIP_RESULT",
 						stream: "chats",
-						reason: "chat_table_missing",
-						message:
-							"This chat.db does not expose a chat table; conversation modeling is unavailable on this schema version.",
+						reason: hasTable ? "chat_table_unreadable" : "chat_table_missing",
+						message: hasTable
+							? "The list of conversations could not be read from this chat.db. The other kinds of data are not affected."
+							: "This chat.db does not expose a chat table; conversation modeling is unavailable on this schema version.",
 					});
 				} else {
 					const saved = state.chats as { fingerprints?: unknown } | undefined;
@@ -1419,7 +1419,12 @@ if (isMainModule(import.meta.url)) {
 						saved?.fingerprints,
 						collectionMode,
 					);
-					await emitChatRows({ db, emitRecord, isRecordSelected, uploads });
+					await emitChatRecords({
+						chats,
+						emitRecord,
+						isRecordSelected,
+						uploads,
+					});
 					await emit({
 						type: "STATE",
 						stream: "chats",

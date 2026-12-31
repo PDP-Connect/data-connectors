@@ -49,7 +49,7 @@ export interface FixtureChat {
 	displayName?: string | Uint8Array | null;
 	rowid: number;
 	serviceName?: string | null;
-	style?: number | null;
+	style?: number | bigint | null;
 }
 
 export interface FixtureMessage {
@@ -196,12 +196,13 @@ function insertChats(db: Database.Database, opts: ChatDbFixtureOptions): void {
 	const chats: FixtureChat[] =
 		opts.chats ?? (opts.chatIds ?? []).map((rowid) => ({ rowid }));
 	for (const chat of chats) {
-		const values: Record<string, string | number | Uint8Array | null> = {
-			chat_identifier: chat.chatIdentifier ?? null,
-			display_name: chat.displayName ?? null,
-			service_name: chat.serviceName ?? null,
-			style: chat.style ?? null,
-		};
+		const values: Record<string, string | number | bigint | Uint8Array | null> =
+			{
+				chat_identifier: chat.chatIdentifier ?? null,
+				display_name: chat.displayName ?? null,
+				service_name: chat.serviceName ?? null,
+				style: chat.style ?? null,
+			};
 		insertChat.run(
 			chat.rowid,
 			`chat-guid-${chat.rowid}`,

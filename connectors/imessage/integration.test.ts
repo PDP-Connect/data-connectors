@@ -2431,6 +2431,32 @@ test("iMessage chats: a name that is not text is passed over and the run goes on
 	}
 });
 
+test("iMessage chats: a list that cannot be read is skipped and the messages still arrive", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			chats: [
+				{ displayName: "First", rowid: 8 },
+				// More than a JavaScript number can hold: the query itself fails.
+				{ displayName: "Second", rowid: 9, style: 9_007_199_254_740_993n },
+			],
+			messages: [chatFixtureMessage(9)],
+		});
+		const result = await runImessage(dbPath, ["messages", "chats"]);
+		assert.equal(records(result.messages, "messages").length, 1);
+		assert.deepEqual(records(result.messages, "chats"), []);
+		const skip = skips(result.messages).find((s) => s.stream === "chats");
+		assert.equal(skip?.reason, "chat_table_unreadable");
+		assert.equal(
+			result.messages.some((m) => m.type === "STATE" && m.stream === "chats"),
+			false,
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
 test("iMessage chats: a missing chat table is a labelled skip, not a failed run", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
 	const dbPath = join(dir, "chat.db");
