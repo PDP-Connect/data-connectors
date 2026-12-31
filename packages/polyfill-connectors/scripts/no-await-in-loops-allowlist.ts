@@ -14056,7 +14056,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/_conformance/host-model/run-syncs.test.ts",
-			line: 552,
+			line: 589,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "Each synthetic sync starts from the state the previous one saved.",
