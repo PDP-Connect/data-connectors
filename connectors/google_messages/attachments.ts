@@ -4,7 +4,8 @@
 /**
  * The photos, videos and files of the messages: a walk of its own over the same
  * pages, with its own place. For each file the phone is asked to upload the
- * original, which is downloaded, decrypted and stored as it streams.
+ * original. It is held whole in the page while it is decrypted, then stored in
+ * pieces.
  */
 
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
@@ -28,7 +29,9 @@ import {
 	type Budget,
 	type Conversation,
 	FAILURES_IN_A_ROW,
+	FileStoreRefusal,
 	type Position,
+	positionOf,
 	REREAD_MS,
 	walkConversations,
 } from "./walk.ts";
@@ -48,10 +51,14 @@ function wasRead(
 /** So many files are asked for ahead of their fetch. */
 const ASKED_AHEAD = 8;
 
-/** So many failed files of one conversation are tried again. */
-const RETRIES_KEPT = 200;
+/** A server that did not take so many files in a row may take none now. */
+const REFUSALS_IN_A_ROW = 5;
 
-type Entry = readonly [id: string, sentMs: number];
+/** So many syncs ask for a file that the phone does not hand over. */
+const NOT_READY_TRIES = 3;
+
+/** `tries`: syncs in a row without the file from the phone; absent is one. */
+type Entry = readonly [id: string, sentMs: number, tries?: number];
 
 interface FilePosition extends Position {
 	/** Files that are not to be asked for again. */
@@ -73,14 +80,10 @@ const entries = (value: unknown): Entry[] =>
 function filePosition(
 	saved: Record<string, unknown> | undefined,
 ): FilePosition {
-	const { fingerprint, newest, oldest, complete, done, retry } = saved ?? {};
 	return {
-		fingerprint: typeof fingerprint === "string" ? fingerprint : null,
-		newest: typeof newest === "number" ? newest : null,
-		oldest: typeof oldest === "number" ? oldest : null,
-		complete: complete === true,
-		done: entries(done),
-		retry: entries(retry),
+		...positionOf(saved),
+		done: entries(saved?.done),
+		retry: entries(saved?.retry),
 	};
 }
 
@@ -129,7 +132,7 @@ export async function collectAttachments(files: FilesContext): Promise<void> {
 			stream,
 			reason: "file_store_unavailable",
 			message:
-				"This server gave the sync no way to store files, so photos, videos and files are not here yet.",
+				"This server has no place to store files, so your photos, videos and files are not here yet.",
 			recovery_hint: { action: "not_retriable", retryable: false },
 		});
 		return;
@@ -143,12 +146,13 @@ export async function collectAttachments(files: FilesContext): Promise<void> {
 		moreWords: "More photos, videos and files come with the next sync.",
 		validate: validateRecord,
 		budget: files.budget,
+		now: files.now,
 		threads: files.threads,
 		isAnythingRead: files.isAnythingRead,
 		position: filePosition,
 		isEmpty: files.isEmpty,
 		read: async (thread, beforeMs) =>
-			pages.cached(thread, beforeMs) ?? (await pages.read(thread, beforeMs)),
+			pages.filePage(thread, beforeMs) ?? (await pages.read(thread, beforeMs)),
 		retries: ({ at }) => [...new Set(at.retry.map(([, sentMs]) => sentMs))],
 		handle: async (conversation, page, only) => {
 			const answer = await sender(conversation, page, only);
@@ -172,6 +176,8 @@ function makeSender(
 	let asked = 0;
 	/** Files in a row that the phone did not answer. */
 	let silent = 0;
+	/** Files in a row that the server did not take. */
+	let refused = 0;
 
 	/** Throws only what ends the conversation. */
 	async function fetch(
@@ -186,17 +192,15 @@ function makeSender(
 				file.source.partRowId,
 				maxBytes,
 			);
+			silent = 0;
 			if (original.kind === "missing") {
-				silent = 0;
 				return attachmentRecord(file, "missing");
 			}
 			// Not final: a later sync asks again.
 			if (original.kind === "not_ready") {
-				silent = 0;
 				return attachmentRecord(file, "failed", { error: "not_ready" });
 			}
 			if (original.kind === "too_large") {
-				silent = 0;
 				return attachmentRecord(file, "too_large", {
 					sizeBytes: original.sizeBytes,
 				});
@@ -208,13 +212,15 @@ function makeSender(
 				recordKey: file.id,
 				stream: "attachments",
 			});
-			silent = 0;
+			refused = 0;
 			return attachmentRecord(file, "hydrated", { blob });
 		} catch (error) {
 			const cause =
 				error instanceof ReferenceBlobUploadFailure ? error.cause : error;
 			if (!(cause instanceof PhoneFailure)) {
 				if (!(error instanceof ReferenceBlobUploadFailure)) throw error;
+				// A file that the phone gave wrong says nothing about the server.
+				if (error.kind !== "source_content_failed") refused += 1;
 				return attachmentRecord(file, "failed", {
 					error: `upload_${error.kind}`,
 				});
@@ -224,7 +230,7 @@ function makeSender(
 				cause.reason === "rate_limited"
 			)
 				throw cause;
-			if (cause.reason === "phone_not_answering") silent += 1;
+			silent = cause.reason === "phone_not_answering" ? silent + 1 : 0;
 			if (silent >= FAILURES_IN_A_ROW) {
 				conversation.stopped = true;
 				throw cause;
@@ -256,8 +262,9 @@ function makeSender(
 			}
 			for (const [index, part] of source.files.entries()) {
 				const id = attachmentId(messageId, index);
+				// What failed is read by its own time, after all else, and only that.
 				const isRetry = at.retry.some(([known]) => known === id);
-				if (done.has(id) || (only !== null && !isRetry)) continue;
+				if (done.has(id) || isRetry !== (only !== null)) continue;
 				// A page reaches below what is read again: those files were seen.
 				if (!isRetry && wasRead(conversation.saved, source.sentMs)) continue;
 				const file = {
@@ -268,6 +275,8 @@ function makeSender(
 					source: part,
 				};
 				const example = attachmentRecord(file, "missing");
+				// A host may give no isRecordSelected, and nothing at or past the
+				// end date is to be fetched: so until is asked first.
 				if (
 					(until !== undefined &&
 						isOutsideTimeRange({ until }, example.sent_at, "date-time")) ||
@@ -297,15 +306,27 @@ function makeSender(
 					})),
 				);
 			asked += 1;
-			const record = await fetch(conversation, file, messageRowId);
+			let record = await fetch(conversation, file, messageRowId);
+			const { id, sentMs } = file;
+			// One that fails again goes to the end, so others are tried first.
+			const before = at.retry.findIndex(([known]) => known === id);
+			const [earlier] = before === -1 ? [] : at.retry.splice(before, 1);
+			// Only "not ready" is counted: an upload or a network heals.
+			const tries =
+				record.hydration_error === "not_ready"
+					? (earlier ? (earlier[2] ?? 1) : 0) + 1
+					: 0;
+			if (tries >= NOT_READY_TRIES)
+				record = attachmentRecord(file, "missing", { error: "not_ready" });
 			await conversation.take(record);
 			const status = record.hydration_status as keyof typeof counts;
 			counts[status] += 1;
-			const { id, sentMs } = file;
-			at.retry = at.retry.filter(([known]) => known !== id);
-			if (status === "failed")
-				at.retry = [...at.retry, [id, sentMs] as const].slice(-RETRIES_KEPT);
-			else at.done = [...at.done, [id, sentMs] as const];
+			if (status === "failed") at.retry.push([id, sentMs, tries]);
+			else at.done.push([id, sentMs]);
+			if (refused >= REFUSALS_IN_A_ROW) {
+				conversation.stopped = true;
+				throw new FileStoreRefusal();
+			}
 		}
 		return "done";
 	};

@@ -7,7 +7,7 @@
  * record id per message.
  */
 
-import { messageId, senderKey, senderOf } from "./records.ts";
+import { contentTypeOf, messageId, senderKey, senderOf } from "./records.ts";
 import type {
 	Phone,
 	SourceConversation,
@@ -26,6 +26,13 @@ export interface Thread {
 	readonly fingerprint: string;
 }
 
+export const newestFirst = (
+	conversations: readonly SourceConversation[],
+): SourceConversation[] =>
+	[...conversations].sort(
+		(a, b) => (b.lastMessageMs ?? 0) - (a.lastMessageMs ?? 0),
+	);
+
 /** Newest first. Two conversations of the phone with one id are one. */
 export function threadsOf(
 	conversations: readonly SourceConversation[],
@@ -33,10 +40,7 @@ export function threadsOf(
 	ids: Readonly<Record<string, string>>,
 ): Thread[] {
 	const byId = new Map<string, SourceConversation[]>();
-	const newestFirst = [...conversations].sort(
-		(a, b) => (b.lastMessageMs ?? 0) - (a.lastMessageMs ?? 0),
-	);
-	for (const conversation of newestFirst) {
+	for (const conversation of newestFirst(conversations)) {
 		const id = ids[conversation.rowId];
 		if (id === undefined) continue;
 		byId.set(id, [...(byId.get(id) ?? []), conversation]);
@@ -49,10 +53,13 @@ export function threadsOf(
 				id,
 				conversation,
 				rowIds: same.map((one) => one.rowId),
+				// The last entry of a row wins, so the newest comes last.
 				participants: new Map(
-					same.flatMap((one) =>
-						one.participants.map((person) => [person.rowId, person] as const),
-					),
+					[...same]
+						.reverse()
+						.flatMap((one) =>
+							one.participants.map((person) => [person.rowId, person] as const),
+						),
 				),
 				fingerprint: same
 					.map((one) => `${one.lastMessageMs}:${one.latestMessageRowId}`)
@@ -75,9 +82,12 @@ export interface Page {
 	readonly unreadable: number;
 }
 
+/** A page with only the messages that have a file. */
+export type FilePage = Page;
+
 export class Pages {
-	/** The messages with a file of each page read, so none is read twice. */
-	private readonly withFiles = new Map<string, Page>();
+	/** Kept of each page read, so that the files need no second read. */
+	private readonly filePages = new Map<string, FilePage>();
 	private readonly phone: Pick<Phone, "listMessages">;
 	/** Messages that share an id with another one. */
 	readonly collisions = new Set<string>();
@@ -86,9 +96,9 @@ export class Pages {
 		this.phone = phone;
 	}
 
-	/** A page that was read in this sync, with the messages that have a file. */
-	cached(thread: Thread, beforeMs: number | null): Page | undefined {
-		return this.withFiles.get(`${thread.id}:${beforeMs}`);
+	/** Of a page that was read in this sync. */
+	filePage(thread: Thread, beforeMs: number | null): FilePage | undefined {
+		return this.filePages.get(`${thread.id}:${beforeMs}`);
 	}
 
 	async read(thread: Thread, beforeMs: number | null): Promise<Page> {
@@ -108,7 +118,7 @@ export class Pages {
 			messages: this.identify(thread, messages),
 			unreadable: answers.reduce((sum, one) => sum + one.unreadable, 0),
 		};
-		this.withFiles.set(`${thread.id}:${beforeMs}`, {
+		this.filePages.set(`${thread.id}:${beforeMs}`, {
 			...page,
 			messages: page.messages.filter((one) => one.source.files.length > 0),
 		});
@@ -150,6 +160,12 @@ const plain = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
 const fileNames = (one: SourceMessage) =>
 	one.files.map((file) => file.filename ?? "").join("\n");
 
-/** By text, then by the files' names. */
+const fileTypes = (one: SourceMessage) =>
+	one.files.map(contentTypeOf).join("\n");
+
+/** Only by what cannot change later: text, subject, the files' names and types. */
 const byContent = (a: SourceMessage, b: SourceMessage) =>
-	plain(a.text ?? "", b.text ?? "") || plain(fileNames(a), fileNames(b));
+	plain(a.text ?? "", b.text ?? "") ||
+	plain(a.subject ?? "", b.subject ?? "") ||
+	plain(fileNames(a), fileNames(b)) ||
+	plain(fileTypes(a), fileTypes(b));

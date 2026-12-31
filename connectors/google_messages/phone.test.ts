@@ -601,6 +601,8 @@ test("a file not there right after its media id is asked for again later", async
 	assert.deepEqual(await phone.fetchOriginal("5", "p", 100), {
 		kind: "not_ready",
 	});
+	fake.fileStatus = null;
+	assert.equal((await phone.fetchOriginal("5", "p", 100)).kind, "found");
 });
 
 test("a file host that keeps saying 401 fails the file, not the sign-in", async () => {

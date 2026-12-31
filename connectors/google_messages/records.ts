@@ -11,6 +11,7 @@
 import { safeTextPreview } from "@pdpp/connector-protocol/safe-text-preview";
 import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { recordFingerprint } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { contentTypeForFileName } from "../../packages/polyfill-connectors/src/local-media-blob-hydration.ts";
 import type {
 	SourceConversation,
 	SourceFile,
@@ -233,6 +234,8 @@ export function accountProfileRecord(
 export function conversationRecord(
 	id: string,
 	conversation: SourceConversation,
+	/** Of all the phone's conversations with this id. */
+	participants: Iterable<SourceParticipant>,
 ): RecordData {
 	return {
 		id,
@@ -240,7 +243,7 @@ export function conversationRecord(
 		kind: conversation.isGroup ? "group" : "one_to_one",
 		transport: conversation.transport,
 		participant_ids: sortedUnique(
-			conversation.participants.map((one) => one.address).filter(Boolean),
+			[...participants].map((one) => one.address).filter(Boolean),
 		),
 		last_message_at:
 			conversation.lastMessageMs === null
@@ -329,9 +332,11 @@ export function messageRecord(
 
 const MIME = /^[\w.+-]+\/[\w.+-]+$/u;
 
-export function contentTypeOf({ contentType }: SourceFile): string {
+export function contentTypeOf({ contentType, filename }: SourceFile): string {
 	const given = contentType?.split(";")[0]?.trim() ?? "";
-	return MIME.test(given) ? given.slice(0, 200) : "application/octet-stream";
+	return MIME.test(given)
+		? given.slice(0, 200)
+		: contentTypeForFileName(filename ?? "");
 }
 
 export const attachmentId = (message: string, index: number): string =>

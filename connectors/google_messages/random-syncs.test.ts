@@ -5,7 +5,8 @@
  * Random series of syncs: time running out, conversations that do not answer,
  * new messages, edits and reactions, replies, messages of one millisecond,
  * messages on the way, groups whose id changes or whose member leaves, and a
- * new phone that numbers every row anew. At the end the stored records equal the
+ * new phone that numbers every row anew, and a server that does not take a
+ * file. At the end the stored records equal the
  * phone, each once.
  */
 
@@ -16,6 +17,10 @@ import {
 	consentTimeFieldResolver,
 	type RecordData,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	ReferenceBlobUploadFailure,
+	type ReferenceBlobUploadFn,
+} from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
 import {
 	runOnce,
@@ -146,7 +151,17 @@ async function journey(seed: number, host: Host): Promise<void> {
 	const kept = { positions: {} as Record<string, unknown>, gaps: new Map() };
 	const rows = new Map<string, Map<string, RecordData>>();
 
-	const sync = async (requests: number) => {
+	/** The server takes every file, or now and then none. */
+	const flaky: ReferenceBlobUploadFn = async (args) => {
+		if (rng(4) === 0)
+			throw new ReferenceBlobUploadFailure(
+				(["http_4xx", "http_5xx", "transport"] as const)[rng(3)] ?? "transport",
+				"made-up refusal",
+			);
+		return await files.upload(args);
+	};
+
+	const sync = async (requests: number, upload = files.upload) => {
 		let left = requests;
 		const run = await runOnce(
 			{
@@ -158,7 +173,7 @@ async function journey(seed: number, host: Host): Promise<void> {
 				collect: (ctx) =>
 					collect(ctx, {
 						phone,
-						upload: files.upload,
+						upload,
 						maxFileBytes: 1000,
 						now,
 						budget: { shouldStop: () => left-- <= 0 },
@@ -192,7 +207,10 @@ async function journey(seed: number, host: Host): Promise<void> {
 			const chat = rng(chats.length);
 			phone.fail("phone_not_answering", 1 + rng(2), (one) => one.chat === chat);
 		}
-		await sync(rng(2) === 0 ? rng(6) : Number.POSITIVE_INFINITY);
+		await sync(
+			rng(2) === 0 ? rng(6) : Number.POSITIVE_INFINITY,
+			rng(3) === 0 ? flaky : files.upload,
+		);
 		phone.heal();
 	}
 	// Two quiet syncs after a last change.
@@ -240,13 +258,47 @@ async function journey(seed: number, host: Host): Promise<void> {
 			);
 		}
 	}
-	const expectedFiles = source.flatMap((one) => one.files ?? []).sort();
+	const expectedFiles = source
+		.flatMap((one) => {
+			const message = conversationOf.get(one.text);
+			return (one.files ?? []).map((bytes, index) => {
+				const id = `${message?.id}_${index + 1}`;
+				const blob = {
+					blob_id: `blob-${id}`,
+					mime_type: "image/jpeg",
+					sha256: "a".repeat(64),
+					size_bytes: String(bytes).length,
+				};
+				return {
+					id,
+					message_id: message?.id,
+					conversation_id: message?.conversation_id,
+					filename: `${one.key}-${index}.jpg`,
+					content_type: blob.mime_type,
+					size_bytes: blob.size_bytes,
+					width: 10,
+					height: 10,
+					sent_at: new Date(one.ms).toISOString(),
+					content_sha256: blob.sha256,
+					hydration_status: "hydrated",
+					hydration_error: null,
+					blob_ref: blob,
+				};
+			});
+		})
+		.sort((a, b) => a.id.localeCompare(b.id));
+	assert.deepEqual(
+		[...(rows.get("attachments")?.values() ?? [])].sort((a, b) =>
+			String(a.id).localeCompare(String(b.id)),
+		),
+		expectedFiles,
+		"attachments",
+	);
 	assert.deepEqual(
 		[...files.files.values()].sort(),
-		expectedFiles,
+		source.flatMap((one) => one.files ?? []).sort(),
 		"files stored",
 	);
-	assert.equal(rows.get("attachments")?.size ?? 0, expectedFiles.length);
 }
 
 test("random series of syncs end with every message and file once", async () => {

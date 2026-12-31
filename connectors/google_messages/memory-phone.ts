@@ -38,6 +38,8 @@ export interface MemoryMessage {
 export interface MemoryChat {
 	/** The other side of a one-to-one, or the group's id. */
 	address?: string;
+	/** More people in the list of a one-to-one. */
+	also?: string[];
 	group?: { id: string; members: string[] };
 	folder?: Folder;
 	transport?: "rcs" | "sms";
@@ -113,7 +115,10 @@ export class MemoryPhone implements Phone {
 	}
 
 	private conversation(chat: MemoryChat, index: number): SourceConversation {
-		const members = chat.group?.members ?? [chat.address ?? ME];
+		const members = chat.group?.members ?? [
+			chat.address ?? ME,
+			...(chat.also ?? []),
+		];
 		const latest = [...chat.messages].sort((a, b) => b.ms - a.ms)[0];
 		return {
 			folder: chat.folder ?? "inbox",

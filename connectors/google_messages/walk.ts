@@ -6,17 +6,19 @@
  * place. `messages` and `attachments` each have one.
  *
  * Each conversation saves how far it was read, as times: the newest and oldest
- * millisecond, and whether the phone said that there is no more. A changed
- * conversation is read from the top until a week below the newest, so that
- * edits and reactions arrive; an unfinished one goes on below the oldest.
- * Changed ones come first, so new messages never wait for old ones.
+ * millisecond, and whether the phone said that there is no more. The order:
+ * conversations with an added message, from the top until a week below the
+ * newest; then the history of unfinished ones; then what failed in an earlier
+ * sync; then, as far as the time lasts, from the top again every conversation
+ * whose newest message is younger than a week, for read receipts, reactions,
+ * edits and late downloads. An older one that has no new message is not read.
  */
 
 import type { RecordData, StreamScope } from "@pdpp/connector-protocol";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
-	buildDetailCoverageMessage,
 	type CollectContext,
+	emitDetailCoverage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import {
 	openPlace,
@@ -24,10 +26,11 @@ import {
 	type PlacePart,
 } from "../../packages/polyfill-connectors/src/keep-the-place.ts";
 import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
+import { parseIsoInstant } from "../../packages/polyfill-connectors/src/time-range.ts";
 import type { Page, Thread } from "./threads.ts";
 import { PhoneFailure, type PhoneFailureReason } from "./types.ts";
 
-/** Edits, late reactions, status changes and late downloads of the last week. */
+/** How far back, and for how long, what can still change is read again. */
 export const REREAD_MS = 7 * 24 * 60 * 60_000;
 /** So many conversations in a row without an answer end the sync. */
 export const FAILURES_IN_A_ROW = 3;
@@ -42,7 +45,27 @@ export interface Position {
 	complete: boolean;
 }
 
-export const FAILURE_WORDS: Record<PhoneFailureReason, string> = {
+export function positionOf(
+	saved: Record<string, unknown> | undefined,
+): Position {
+	const { fingerprint, newest, oldest, complete } = saved ?? {};
+	return {
+		fingerprint: typeof fingerprint === "string" ? fingerprint : null,
+		newest: typeof newest === "number" ? newest : null,
+		oldest: typeof oldest === "number" ? oldest : null,
+		complete: complete === true,
+	};
+}
+
+/** Why the walk of a conversation ended early. */
+export type StopReason = PhoneFailureReason | "file_store_refused";
+
+/** The server does not take files now. */
+export class FileStoreRefusal extends Error {}
+
+export const FAILURE_WORDS: Record<StopReason, string> = {
+	file_store_refused:
+		"The server did not take the last files. The next sync tries again.",
 	phone_not_answering: "Your phone does not answer: is it on and online?",
 	rate_limited:
 		"Google Messages asked to slow down. The next sync goes on from here.",
@@ -54,7 +77,8 @@ export const FAILURE_WORDS: Record<PhoneFailureReason, string> = {
 };
 
 /** Spelled out, so each reason the connector sends can be found. */
-const FAILURE_REASONS: Record<PhoneFailureReason, PhoneFailureReason> = {
+const FAILURE_REASONS: Record<StopReason, StopReason> = {
+	file_store_refused: "file_store_refused",
 	phone_not_answering: "phone_not_answering",
 	rate_limited: "rate_limited",
 	sign_in_required: "sign_in_required",
@@ -105,7 +129,7 @@ export class Conversation<P extends Position> {
 	leftOut = false;
 	/** The time was up part way through it. */
 	cut = false;
-	failure: PhoneFailureReason | null = null;
+	failure: StopReason | null = null;
 	stopped = false;
 
 	constructor(thread: Thread, part: PlacePart, at: P) {
@@ -167,6 +191,7 @@ export interface WalkOptions<P extends Position> {
 		record: RecordData,
 	) => { readonly ok: boolean };
 	readonly budget: Budget;
+	readonly now: () => number;
 	readonly threads: readonly Thread[];
 	/** The saved fields, or those of a conversation not read yet. */
 	readonly position: (saved: Record<string, unknown> | undefined) => P;
@@ -184,7 +209,7 @@ export interface WalkOptions<P extends Position> {
 	readonly finish?: (conversation: Conversation<P>) => Promise<void>;
 	/** What one more sync brings: "More messages come with the next sync." */
 	readonly moreWords: string;
-	/** Times to read again for something that failed before. */
+	/** Times to read again for something that failed in an earlier sync. */
 	readonly retries?: (conversation: Conversation<P>) => readonly number[];
 	/** Whether the sync has a record already, so that a failure keeps something. */
 	readonly isAnythingRead: () => boolean;
@@ -192,8 +217,13 @@ export interface WalkOptions<P extends Position> {
 	readonly isEmpty?: (thread: Thread) => boolean;
 }
 
-const bound = (value: string | undefined): number | null =>
-	value === undefined ? null : Date.parse(value);
+/** A date of the scope, in milliseconds. */
+function bound(value: string | undefined): number | null {
+	const instant = parseIsoInstant(value);
+	return instant
+		? instant.second + Number(instant.fraction.slice(0, 3).padEnd(3, "0"))
+		: null;
+}
 
 class Walk<P extends Position> {
 	private readonly options: WalkOptions<P>;
@@ -309,20 +339,23 @@ class Walk<P extends Position> {
 		try {
 			await step();
 		} catch (error) {
-			if (!(error instanceof PhoneFailure)) throw error;
+			let reason: StopReason;
+			if (error instanceof PhoneFailure) reason = error.reason;
+			else if (error instanceof FileStoreRefusal) reason = "file_store_refused";
+			else throw error;
 			// An ended sign-in with nothing read is an auth failure; after that it
 			// ends the walk, and what was read stays.
-			const signedOut = error.reason === "sign_in_required";
+			const signedOut = reason === "sign_in_required";
 			if (signedOut && !this.options.isAnythingRead()) throw error;
-			conversation.failure = error.reason;
+			conversation.failure = reason;
 			this.inARow += 1;
 			connectorDiagnostic("google_messages", "conversation_failed", {
 				stream: this.options.stream,
-				reason: error.reason,
+				reason,
 			});
 			if (
 				this.inARow >= FAILURES_IN_A_ROW ||
-				error.reason === "rate_limited" ||
+				reason === "rate_limited" ||
 				signedOut ||
 				conversation.stopped
 			) {
@@ -403,16 +436,14 @@ export async function walkConversations<P extends Position>(
 	const { ctx, stream, threads } = options;
 	// No conversations: nothing to read, and no place to keep.
 	if (threads.length === 0) {
-		await ctx.emit(
-			buildDetailCoverageMessage({
-				stream,
-				stateStream: stream,
-				requiredKeys: [],
-				hydratedKeys: [],
-				considered: 0,
-				covered: 0,
-			}),
-		);
+		await emitDetailCoverage(ctx, {
+			stream,
+			stateStream: stream,
+			requiredKeys: [],
+			hydratedKeys: [],
+			considered: 0,
+			covered: 0,
+		});
 		return;
 	}
 	const place = openPlace(ctx, {
@@ -440,6 +471,8 @@ export async function walkConversations<P extends Position>(
 	);
 	const walk = new Walk(options, ctx.requested.get(stream));
 	const opened: Conversation<P>[] = [];
+	const failedBefore: [Conversation<P>, readonly number[]][] = [];
+	const recent: Conversation<P>[] = [];
 	for (const thread of ordered) {
 		if (walk.isTimeUp()) walk.cut = true;
 		if (walk.isOver) break;
@@ -450,6 +483,7 @@ export async function walkConversations<P extends Position>(
 			options.position(part.needsFullRead ? undefined : part.at),
 		);
 		opened.push(conversation);
+		failedBefore.push([conversation, options.retries?.(conversation) ?? []]);
 		const { at } = conversation;
 		if (options.isEmpty?.(thread)) {
 			at.newest = thread.conversation.lastMessageMs;
@@ -462,12 +496,13 @@ export async function walkConversations<P extends Position>(
 			(at.newest === null && !at.complete)
 		)
 			await walk.attempt(conversation, () => walk.top(conversation));
+		else if (
+			at.newest !== null &&
+			options.now() - (thread.conversation.lastMessageMs ?? 0) < REREAD_MS
+		)
+			recent.push(conversation);
 	}
 	for (const conversation of opened) {
-		for (const sentMs of options.retries?.(conversation) ?? []) {
-			if (walk.isOver || conversation.failure) break;
-			await walk.attempt(conversation, () => walk.again(conversation, sentMs));
-		}
 		while (
 			!(walk.isOver || conversation.failure) &&
 			!conversation.at.complete &&
@@ -475,6 +510,17 @@ export async function walkConversations<P extends Position>(
 			conversation.at.oldest !== null
 		)
 			await walk.attempt(conversation, () => walk.history(conversation));
+	}
+	for (const [conversation, times] of failedBefore)
+		for (const sentMs of times) {
+			if (walk.isOver || conversation.failure) break;
+			await walk.attempt(conversation, () => walk.again(conversation, sentMs));
+		}
+	for (const conversation of recent) {
+		// All is read already: a time that is up here leaves nothing owed.
+		if (walk.isOver || walk.isTimeUp()) break;
+		if (!conversation.failure)
+			await walk.attempt(conversation, () => walk.top(conversation));
 	}
 	await close(options, walk, opened);
 	await place.close();

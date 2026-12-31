@@ -266,6 +266,12 @@ function participant(entry: Message): SourceParticipant | null {
 	};
 }
 
+/**
+ * The card of a business message is no file: its words are in the text, and the
+ * phone never hands it over.
+ */
+const CARD_TYPE = "application/vnd.gsma.botmessage.";
+
 function message(entry: Message): SourceMessage {
 	const parts = entry.messages(10);
 	const texts = parts
@@ -275,7 +281,10 @@ function message(entry: Message): SourceMessage {
 	const url = link.text(1);
 	const status = entry.message(4);
 	return {
-		files: parts.filter((part) => part.has(3)).map(file),
+		files: parts
+			.filter((part) => part.has(3))
+			.map(file)
+			.filter((one) => !one.contentType?.startsWith(CARD_TYPE)),
 		link:
 			url === null
 				? null

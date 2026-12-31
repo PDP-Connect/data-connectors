@@ -30,10 +30,16 @@ export function knownRows(
 const byAge = (a: SourceConversation, b: SourceConversation) =>
 	Number(a.rowId) - Number(b.rowId) || (a.rowId < b.rowId ? -1 : 1);
 
+/** A one-to-one with an address: only that makes two rows one conversation. */
+const isMergeable = (one: SourceConversation) =>
+	!one.isGroup && conversationKey(one) !== "alone:self";
+
 /**
  * The saved rows with every listed conversation in them. One-to-ones with one
- * address are one conversation; two groups never are, also with the same
- * people: then an RCS group adds its own id, or a number.
+ * address are one conversation. Two groups never are, also with the same
+ * people, nor two without an address: an RCS group adds its own id, or each
+ * gets a number. The rows are saved with `conversations`, which is a required
+ * stream.
  */
 export function assignIds(
 	conversations: readonly SourceConversation[],
@@ -41,20 +47,20 @@ export function assignIds(
 ): Record<string, string> {
 	const rows: Record<string, string> = { ...known };
 	const fresh = conversations.filter((one) => !(one.rowId in rows));
-	for (const one of fresh.filter((each) => !each.isGroup))
+	for (const one of fresh.filter(isMergeable))
 		rows[one.rowId] = conversationId(conversationKey(one));
 
 	const isRcs = (one: SourceConversation) => one.transport === "rcs";
-	const groups = fresh
-		.filter((one) => one.isGroup)
+	const numbered = fresh
+		.filter((one) => !isMergeable(one))
 		.sort((a, b) => Number(isRcs(a)) - Number(isRcs(b)) || byAge(a, b));
 	const alike = new Map<string, number>();
-	for (const one of groups) {
+	for (const one of numbered) {
 		const key = conversationKey(one);
 		alike.set(key, (alike.get(key) ?? 0) + 1);
 	}
 	const taken = new Set(Object.values(rows));
-	for (const one of groups) {
+	for (const one of numbered) {
 		const plain = conversationKey(one);
 		const contested =
 			(alike.get(plain) ?? 0) > 1 || taken.has(conversationId(plain));

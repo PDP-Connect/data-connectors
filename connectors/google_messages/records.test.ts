@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
 import {
@@ -20,6 +21,7 @@ import type {
 	SourceMessage,
 	SourceParticipant,
 } from "./types.ts";
+import { FAILURE_WORDS } from "./walk.ts";
 
 const person = (address: string, rowId: string, isMe = false) => ({
 	address,
@@ -150,6 +152,31 @@ test("a content type that is not a type becomes octet-stream", () => {
 	assert.equal(of("image/jpeg; name=x"), "image/jpeg");
 	assert.equal(of("picture"), "application/octet-stream");
 	assert.equal(of(null), "application/octet-stream");
+});
+
+test("without a usable type from the phone, the file's name says it", () => {
+	assert.equal(
+		contentTypeOf({
+			contentType: "picture",
+			filename: "a.PNG",
+			height: null,
+			partRowId: null,
+			sizeBytes: null,
+			width: null,
+		}),
+		"image/png",
+	);
+});
+
+test("the manifest shows each reason in the words the code sends", () => {
+	const { reason_display_messages: shown } = JSON.parse(
+		readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
+	) as { reason_display_messages: Record<string, string> };
+	// `rate_limited` is the runtime's own code: no manifest may word it.
+	for (const [reason, words] of Object.entries(FAILURE_WORDS))
+		if (reason !== "rate_limited") assert.equal(shown[reason], words, reason);
+	assert.ok(shown.google_messages_auth_failed);
+	assert.ok(shown.google_messages_session_missing);
 });
 
 test("a note is an event with the phone's words and no status", () => {

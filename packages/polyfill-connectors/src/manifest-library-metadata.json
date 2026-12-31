@@ -414,7 +414,10 @@
 			"connector_key": "google-messages",
 			"reason_display_messages": {
 				"attachments_deferred": "More photos, videos and files come with the next sync.",
+				"file_store_refused": "The server did not take the last files. The next sync tries again.",
 				"file_store_unavailable": "This server has no place to store files, so your photos, videos and files are not here yet.",
+				"google_messages_auth_failed": "Google Messages is no longer signed in and paired in this browser.",
+				"google_messages_session_missing": "Google Messages is not signed in and paired in this browser.",
 				"messages_deferred": "More messages come with the next sync.",
 				"phone_not_answering": "Your phone does not answer: is it on and online?",
 				"sign_in_required": "The sign-in to Google Messages has ended.",

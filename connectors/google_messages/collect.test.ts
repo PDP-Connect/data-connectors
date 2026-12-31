@@ -67,7 +67,7 @@ test("the newest of every conversation comes before any history", async () => {
 });
 
 test("an unchanged conversation is not asked again, a changed one from the top until a week below", async () => {
-	const chats = [chat(A, 40, 0), chat(B, 4, 5)];
+	const chats = [chat(A, 40, 8), chat(B, 4, 20)];
 	const run = new Run(chats);
 	run.phone.pageSize = 5;
 	await run.sync();
@@ -83,6 +83,39 @@ test("an unchanged conversation is not asked again, a changed one from the top u
 		[0, 0, 0],
 	);
 	assert.deepEqual(run.texts(), allTexts(chats));
+});
+
+test("a conversation of the last week is read again, so a reaction arrives alone", async () => {
+	const chats = [chat(A, 3, 1), chat(B, 3, 30)];
+	const run = new Run(chats);
+	await run.sync();
+	for (const one of chats) {
+		const [first] = one.messages;
+		assert.ok(first);
+		first.reaction = "👍";
+	}
+	await run.sync();
+	assert.deepEqual(run.read(), [{ chat: 0, beforeMs: null }]);
+	assert.deepEqual(
+		run
+			.stored("messages")
+			.filter((one) => (one.reactions as unknown[]).length > 0)
+			.map((one) => one.text),
+		["text 01-0"],
+	);
+	assert.equal(run.skips().length, 0);
+});
+
+test("the rereading comes after the history, and owes nothing when the time is up", async () => {
+	const run = new Run([chat(A, 3, 1), chat(B, 12, 30)]);
+	let left = 1;
+	await run.sync({ budget: { shouldStop: () => left-- <= 0 } }, ["messages"]);
+	await run.sync({}, ["messages"]);
+	assert.deepEqual(run.read().at(-1), { chat: 0, beforeMs: null });
+	assert.equal(run.read().filter((one) => one.chat === 0).length, 1);
+	left = 0;
+	await run.sync({ budget: { shouldStop: () => true } }, ["messages"]);
+	assert.equal(run.skips().length, 0);
 });
 
 test("an edit and a reaction of the last week arrive with the next message", async () => {
@@ -221,7 +254,7 @@ test("a note is an event with no delivery status; a deleted message stays", asyn
 });
 
 test("when the time is up, later syncs go on where this one stopped", async () => {
-	const chats = [chat(A, 9, 3), chat(B, 9, 1)];
+	const chats = [chat(A, 9, 30), chat(B, 9, 10)];
 	const run = new Run(chats);
 	let left = 3;
 	const budget = { shouldStop: () => left-- <= 0 };
@@ -251,6 +284,20 @@ test("when the time is up, later syncs go on where this one stopped", async () =
 	);
 });
 
+test("a request to slow down ends the walk at once; what was read stays", async () => {
+	const chats = [chat(A, 3, 11), chat(B, 3, 12), chat("22000", 3, 13)];
+	const run = new Run(chats);
+	run.phone.fail("rate_limited", 1, (one) => one.chat === 1);
+	await run.sync({}, ["messages"]);
+	assert.deepEqual(
+		run.read().map((one) => one.chat),
+		[0, 1],
+	);
+	assert.ok(run.said("asked to slow down"));
+	await run.sync({}, ["messages"]);
+	assert.deepEqual(run.texts(), allTexts(chats));
+});
+
 test("a conversation that fails does not stop the others", async () => {
 	const chats = [chat(A, 3, 1), chat(B, 3, 2)];
 	const run = new Run(chats);
@@ -263,7 +310,7 @@ test("a conversation that fails does not stop the others", async () => {
 });
 
 test("three conversations in a row without an answer stop the sync; the place is kept", async () => {
-	const chats = [1, 2, 3, 4, 5].map((n) => chat(`+1555555010${n}`, 2, n));
+	const chats = [1, 2, 3, 4, 5].map((n) => chat(`+1555555010${n}`, 2, 10 + n));
 	const run = new Run(chats);
 	run.phone.fail(
 		"phone_not_answering",
@@ -449,6 +496,24 @@ test("a cut before the target is read waits with the reply, and reads its page a
 	await run.sync({}, ["messages"]);
 	assert.ok(replyOf(run));
 	assert.deepEqual(run.texts(), allTexts(chats));
+});
+
+test("a read from the top that was cut does not send a reply without its target", async () => {
+	const messages = [10, 11, 12, 13, 14].map((day) => msg(`o${day}`, ago(day)));
+	const run = new Run([{ address: A, messages }]);
+	await run.sync({}, ["messages"]);
+	// Four new ones, a page and a half: the newest answers the oldest of all.
+	for (let day = 4; day > 1; day--) messages.push(msg(`n${day}`, ago(day)));
+	messages.push(msg("re", ago(1), { replyTo: "o10" }));
+	run.phone.pageSize = 3;
+	const reply = () =>
+		run.stored("messages").find((one) => one.text === "text re");
+	// The first of these reaches the target and is cut; the second does not.
+	for (const requests of [3, 1]) {
+		let left = requests;
+		await run.sync({ budget: { shouldStop: () => --left <= 0 } }, ["messages"]);
+		assert.ok(reply()?.reply_to_id, `after a sync of ${requests} requests`);
+	}
 });
 
 test("a reply goes without its target rather than the sync standing still", async () => {

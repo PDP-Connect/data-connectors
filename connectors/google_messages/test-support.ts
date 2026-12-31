@@ -133,6 +133,15 @@ export class Run {
 		);
 	}
 
+	/** Whether the sync told the person this, as a skip or a progress line. */
+	said(words: string): boolean {
+		return this.messages.some(
+			(m) =>
+				(m.type === "SKIP_RESULT" || m.type === "PROGRESS") &&
+				m.message?.includes(words),
+		);
+	}
+
 	read(): { chat: number | undefined; beforeMs: number | null | undefined }[] {
 		return this.phone.requests
 			.filter((one) => one.kind === "messages")

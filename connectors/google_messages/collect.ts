@@ -9,8 +9,8 @@
 import type { RecordData } from "@pdpp/connector-protocol";
 import { connectorDiagnostic } from "../../packages/polyfill-connectors/src/connector-diagnostic.ts";
 import {
-	buildDetailCoverageMessage,
 	type CollectContext,
+	emitDetailCoverage,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import type { ReferenceBlobUploadFn } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
@@ -26,7 +26,13 @@ import {
 	participantsById,
 } from "./records.ts";
 import { validateRecord } from "./schemas.ts";
-import { Pages, type Read, type Thread, threadsOf } from "./threads.ts";
+import {
+	newestFirst,
+	Pages,
+	type Read,
+	type Thread,
+	threadsOf,
+} from "./threads.ts";
 import {
 	type Folder,
 	type Phone,
@@ -37,6 +43,7 @@ import {
 	type Budget,
 	type Conversation,
 	type Position,
+	positionOf,
 	reportPhoneFailure,
 	walkConversations,
 } from "./walk.ts";
@@ -82,15 +89,10 @@ interface MessagePosition extends Position {
 function messagePosition(
 	saved: Record<string, unknown> | undefined,
 ): MessagePosition {
-	const { fingerprint, newest, oldest, complete, files, fromStart } =
-		saved ?? {};
 	return {
-		fingerprint: typeof fingerprint === "string" ? fingerprint : null,
-		newest: typeof newest === "number" ? newest : null,
-		oldest: typeof oldest === "number" ? oldest : null,
-		complete: complete === true,
-		files: files === true,
-		fromStart: fromStart === true,
+		...positionOf(saved),
+		files: saved?.files === true,
+		fromStart: saved?.fromStart === true,
 	};
 }
 
@@ -126,7 +128,7 @@ export async function collect(
 		await ctx.emitRecord(stream, record);
 	};
 	const isAnythingRead = () => stored > 0;
-	const people = participantsById(threads.map((one) => one.conversation));
+	const people = participantsById(newestFirst(listed));
 	connectorDiagnostic("google_messages", "conversations", {
 		listed: listed.length,
 		stored: threads.length,
@@ -140,20 +142,20 @@ export async function collect(
 	) => {
 		if (!ctx.requested.has(stream)) return;
 		for (const record of records) await emitRecord(stream, record);
-		await ctx.emit(
-			buildDetailCoverageMessage({
-				stream,
-				stateStream: stream,
-				requiredKeys: [],
-				hydratedKeys: [],
-				considered: records.length + missed,
-				covered: records.length,
-			}),
-		);
+		await emitDetailCoverage(ctx, {
+			stream,
+			stateStream: stream,
+			requiredKeys: [],
+			hydratedKeys: [],
+			considered: records.length + missed,
+			covered: records.length,
+		});
 	};
 	await emitList(
 		"conversations",
-		threads.map((one) => conversationRecord(one.id, one.conversation)),
+		threads.map((one) =>
+			conversationRecord(one.id, one.conversation, one.participants.values()),
+		),
 		unreadable,
 	);
 	if (ctx.requested.has("conversations")) {
@@ -306,6 +308,7 @@ async function collectMessages(
 		moreWords: "More messages come with the next sync.",
 		validate: validateRecord,
 		budget,
+		now,
 		threads,
 		isAnythingRead,
 		position: messagePosition,
@@ -347,8 +350,15 @@ async function collectMessages(
 		finish: async (conversation) => {
 			const state = repliesOf(conversation.thread);
 			const back = keptBack(conversation, state.fresh);
+			// A read from the top that was cut left `newest` where it was, so what is
+			// above it comes again. It may be stored with its target: not sent here.
+			const { newest } = conversation.at;
 			for (const read of [...state.held, ...state.fresh])
-				if (!back.has(read)) await take(conversation, read);
+				if (
+					!back.has(read) &&
+					!(newest !== null && read.source.sentMs > newest)
+				)
+					await take(conversation, read);
 			state.held = [];
 			state.fresh = [];
 			known.set(conversation.thread.id, conversation.position());

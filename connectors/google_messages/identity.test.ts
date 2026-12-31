@@ -125,3 +125,15 @@ test("a new phone with the same conversations adds none", async () => {
 	await run.sync();
 	assertOnePerChat(run, chats);
 });
+
+test("two one-to-ones without an address are two conversations", async () => {
+	const lone = (key: string): MemoryChat => ({
+		messages: [msg(key, ago(3), { from: ME })],
+	});
+	const run = new Run([lone("x"), lone("y")]);
+	await run.sync();
+	assert.equal(run.stored("conversations").length, 2);
+	run.phone.renumber();
+	await run.sync();
+	assert.equal(run.stored("conversations").length, 2);
+});

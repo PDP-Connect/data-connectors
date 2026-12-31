@@ -125,3 +125,27 @@ test("a time that no date can hold spoils its entry only", () => {
 	assert.equal(page.unreadable, 1);
 	assert.equal(page.messages.length, 1);
 });
+
+test("the card of a business message is not a file", () => {
+	const part = (type: string) => ({ 1: type, 3: { 14: type } });
+	const page = decodeMessages(
+		encode({
+			2: [
+				{
+					5: 2000,
+					24: { 1: "1" },
+					10: [
+						{ 2: { 1: "Pick a time" } },
+						part("application/vnd.gsma.botmessage.v1.0+json"),
+						part("image/png"),
+					],
+				},
+			],
+		}),
+		null,
+	);
+	assert.deepEqual(
+		page.messages[0]?.files.map((file) => file.contentType),
+		["image/png"],
+	);
+});

@@ -16299,7 +16299,7 @@
 					{
 						"name": "messages",
 						"required": true,
-						"description": "Every message of your conversations, from the newest back to the first: text, reactions, replies, link previews, the types of attached files and the notes in a group. Messages you delete on the phone stay here.",
+						"description": "Every message of your conversations, from the newest back to the first: text, reactions, replies, link previews, the types of attached files and the notes in a group. Drafts are left out, and a message on its way comes with a later sync. Messages you delete on the phone stay here.",
 						"display": {
 							"label": "Your messages",
 							"detail": "Text, who sent it and when, subject, SMS, MMS or RCS, delivery status, reactions, replies, link previews and the types of attached files."
@@ -16358,7 +16358,7 @@
 								},
 								"text": {
 									"type": ["string", "null"],
-									"description": "The words of the message. Null when it has none, or they cannot be stored as text.",
+									"description": "The words of the message. Null when it has none, or they cannot be stored whole.",
 									"x_pdpp_role": "primary-title"
 								},
 								"subject": {
@@ -16569,16 +16569,16 @@
 								},
 								"content_sha256": {
 									"type": ["string", "null"],
-									"description": "The SHA-256 of the stored file."
+									"description": "Fingerprint (SHA-256) of the stored file."
 								},
 								"hydration_status": {
 									"type": "string",
-									"description": "hydrated: the file is stored. missing: your phone no longer has it. too_large: the server does not take a file of this size. failed: it could not be fetched yet.",
+									"description": "'hydrated' means the file is stored here. 'missing' means your phone no longer has it, or never handed it over. 'too_large' means it is bigger than the server takes. 'failed' means it could not be fetched or stored yet, and a later sync tries again.",
 									"enum": ["failed", "hydrated", "missing", "too_large"]
 								},
 								"hydration_error": {
 									"type": ["string", "null"],
-									"description": "Why it could not be fetched."
+									"description": "Why a file is not here. 'not_ready' means your phone has not handed it over yet; with 'missing', three syncs in a row asked in vain, and it is not asked for again. 'phone_not_answering', 'source_unavailable' and 'source_unreadable' mean it could not be fetched. A value that starts with 'upload_' means the server did not store it. Empty for every other file."
 								},
 								"blob_ref": {
 									"type": ["object", "null"],
@@ -16649,7 +16649,10 @@
 				],
 				"reason_display_messages": {
 					"attachments_deferred": "More photos, videos and files come with the next sync.",
+					"file_store_refused": "The server did not take the last files. The next sync tries again.",
 					"file_store_unavailable": "This server has no place to store files, so your photos, videos and files are not here yet.",
+					"google_messages_auth_failed": "Google Messages is no longer signed in and paired in this browser.",
+					"google_messages_session_missing": "Google Messages is not signed in and paired in this browser.",
 					"messages_deferred": "More messages come with the next sync.",
 					"phone_not_answering": "Your phone does not answer: is it on and online?",
 					"sign_in_required": "The sign-in to Google Messages has ended.",
