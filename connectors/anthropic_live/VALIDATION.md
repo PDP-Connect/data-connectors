@@ -10,6 +10,10 @@ The evidence supports Preview for the tested paid account and host. Cross-run ID
 
 These three streams were added so the live profile covers every stream the export offers. They use the export's fields and record ids; `account_profile.name_source` gains `account_api` in both profiles. They have not yet completed a live run: on 2026-12-08 the Claude canary (`claude.canary-1`, two seeded projects with one document each) was stopped by a captcha after the magic link on both boat and Browser Use, before the connector ran. The endpoints and the keys the parsers depend on are corroborated only by connector-factory's canary seeder, which listed projects and read and wrote documents through the same endpoints on 2026-11-04 (see `fixtures/api-shapes/README.md`). Deterministic tests cover success, empty, 401, 403/404, server errors, unreadable bodies, partial-read failure, the inline cap and time windows. Treat these streams as unverified until a live run reports their counts. Paging of the project list is unconfirmed: an account with more projects than one response holds would be read short.
 
+## Two conversation reads at once (0.4.16)
+
+From 0.4.16 a run keeps up to two conversation reads in flight and drops to one for the rest of the run at the first 429, 5xx or missing answer. This has not been run against a real account. It was tested only with synthetic answers. Before promotion, one signed-in run over several hundred conversations should record the elapsed time, whether any 429 or 403 came back, and that the counts match a run with 0.4.15. The runs described above read one conversation at a time.
+
 The redacted operator summary is retained outside the repository. Do not add raw records, account identifiers, chat content, billing details, profile data, cookies, or saved state to the repository or PR.
 
 ## Reproduce local checks

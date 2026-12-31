@@ -150,7 +150,9 @@ test("an outage in the middle of a run stops it after ten conversations", async 
 	const convs = Array.from({ length: 30 }, (_, i) => conv(i + 1, i + 1));
 	const down = convs.slice(5).map((c) => c.uuid);
 	const outage = await sync(convs, refuse(down, { status: 503 }));
-	assert.equal(outage.detailReads().length, 15);
+	// The first refused read, and one in flight with it, is made again alone.
+	assert.equal(new Set(outage.detailReads()).size, 15);
+	assert.ok(outage.detailReads().length <= 17);
 	assert.equal(outage.failures.length, 2);
 	// Nothing is lost if the position of the failed run is kept.
 	let { state } = outage;

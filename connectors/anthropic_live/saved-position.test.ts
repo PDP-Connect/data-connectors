@@ -168,7 +168,8 @@ for (const [host, keep] of HOSTS) {
 			const run = await claude.sync(refuse([uuid(5)], 500));
 			reads.push(run.detailReads().length);
 		}
-		assert.deepEqual(reads, [12, 1, 1]);
+		// The first run asks for it a second time, with nothing else in flight.
+		assert.deepEqual(reads, [13, 1, 1]);
 		assert.equal(claude.unread(), 1);
 	});
 
