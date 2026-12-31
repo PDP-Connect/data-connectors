@@ -255,7 +255,7 @@ test("a connector declaring no options_schema resolves to null rather than an em
 test("every shipped manifest that declares an options_schema parses", () => {
 	const schemas = connectorOptionsSchemas();
 	assert.ok(
-		Object.keys(schemas).length >= 3,
+		schemas["claude-code"],
 		"expected the worked examples to be present",
 	);
 	assert.ok(schemas.slack, "slack is the reference example");

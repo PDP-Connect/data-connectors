@@ -47,12 +47,10 @@
  * broken.
  */
 
-import { join } from "node:path";
 import { driveLocalFiles, LOCAL_REQUIRED_STREAMS } from "./local-files-driver.ts";
 import type { EmittedMessage } from "@pdpp/connector-protocol";
 import { REDDIT_JSON_ORIGIN } from "../../packages/polyfill-connectors/src/auto-login/reddit.ts";
 import {
-	connectorDir,
 	connectorEntrypoint,
 	packageRoot as PACKAGE_ROOT,
 } from "../../packages/polyfill-connectors/src/connector-paths.ts";
@@ -630,92 +628,36 @@ export const APPLE_CONTACTS_AUTH_FAILURE_DRIVER: ConnectorDriver = {
 	run: driveAppleContactsAuthFailure,
 };
 
-// ─── Google Messages: real subprocess entrypoint against a fake gmcli binary ─
+// ─── Google Messages: the connector's collect() over a made-up phone ──────
 //
-// The only registered `snapshot_import_receipt` driver. gmcli is wrapped
-// arms-length as a subprocess (see connectors/google_messages/index.ts's file
-// header) — the connector's own integration.test.ts already proves the real
-// START -> RECORD/SKIP_RESULT/DONE wire protocol against a fake gmcli binary
-// (fixtures/fake-gmcli.mjs) selected via GMCLI_BIN + FAKE_GMCLI_MODE, so no
-// real gmcli install or paired Android device is needed here either.
+// The same entry the connector's own tests use; `Phone` is its only boundary.
 
-const GOOGLE_MESSAGES_ENTRYPOINT = connectorEntrypoint("google_messages");
-const FAKE_GMCLI = join(
-	connectorDir("google_messages"),
-	"fixtures/fake-gmcli.mjs",
-);
-
-async function driveGoogleMessagesWithMode(
-	mode: string,
-): Promise<DriverResult> {
-	const { runConnectorProtocolSubprocess } = await import(
-		"../../packages/polyfill-connectors/src/test-harness.ts"
+async function driveGoogleMessages(): Promise<DriverResult> {
+	const { collect, STREAMS } = await import("../google_messages/collect.ts");
+	const { MemoryPhone, memoryStore } = await import(
+		"../google_messages/memory-phone.ts"
 	);
-	const result = await runConnectorProtocolSubprocess({
-		allowFailedDone: true,
-		cwd: PACKAGE_ROOT,
-		entrypoint: GOOGLE_MESSAGES_ENTRYPOINT,
-		env: {
-			GMCLI_BIN: FAKE_GMCLI,
-			FAKE_GMCLI_MODE: mode,
-			PDPP_BLOB_UPLOAD_TOKEN: "",
-			PDPP_RS_URL: "",
-			RS_URL: "",
+	const { validateRecord } = await import("../google_messages/schemas.ts");
+	const phone = new MemoryPhone([
+		{
+			address: "+15555550101",
+			messages: [
+				{ key: "1", ms: 1000, text: "a", from: "+15555550101", files: ["x"] },
+			],
 		},
-		start: {
-			type: "START",
-			scope: { streams: [{ name: "messages" }] },
-			state: {},
-		},
+	]);
+
+	return runDirectImportDriver(validateRecord, async (harness) => {
+		await collect(
+			{
+				...baseCollectContextStubs(harness),
+				requested: new Map(STREAMS.map((name) => [name, { name }])),
+				state: {},
+			},
+			{ phone, upload: memoryStore().upload, maxFileBytes: 100 },
+		);
 	});
-	return { exercised: true, messages: result.messages };
 }
-
-function driveGoogleMessages(): Promise<DriverResult> {
-	return driveGoogleMessagesWithMode("healthy");
-}
-
-/**
- * Genuinely empty archive (`gmcli chats list` returns zero conversations):
- * proves the `considered === covered === 0` verified-empty shape is
- * reachable through the real subprocess path for a `snapshot_import_receipt`
- * stream, not merely a nonzero run that happens to pass.
- */
-export const GOOGLE_MESSAGES_EMPTY_DRIVER: ConnectorDriver = {
-	coveredStreams: ["messages"],
-	run: () => driveGoogleMessagesWithMode("empty"),
-};
-
-/**
- * gmcli returns messages output missing required fields for the one fetched
- * conversation: the connector's real schema-drift handling emits a genuine
- * `SKIP_RESULT` for the `messages` stream itself (reason `gmcli_query_failed`
- * — see connectors/google_messages/integration.test.ts's "schema drift:
- * malformed messages output" test), proving the mutation-detection path for
- * this strategy runs through real production error handling, not a
- * synthetic envelope.
- */
-export const GOOGLE_MESSAGES_MALFORMED_DRIVER: ConnectorDriver = {
-	coveredStreams: ["messages"],
-	run: () => driveGoogleMessagesWithMode("malformed_messages"),
-};
-
-/**
- * gmcli reports the device as unpaired: the connector cannot enumerate any
- * conversation, so it emits a real `SKIP_RESULT` (reason `gmcli_not_paired`)
- * for `messages` — but this connector treats an unpaired device as a soft,
- * user-actionable skip rather than a hard run failure, so DONE still reports
- * `status: "succeeded"` (verified against
- * connectors/google_messages/integration.test.ts's own "not paired" test).
- * This is a second, independent real-production route to `unresolved_attempt`
- * distinct from the schema-drift mutation above — proves the gate reads the
- * SKIP_RESULT itself, not the run's overall success/failure, as what
- * withholds proof for this stream.
- */
-export const GOOGLE_MESSAGES_NOT_PAIRED_DRIVER: ConnectorDriver = {
-	coveredStreams: ["messages"],
-	run: () => driveGoogleMessagesWithMode("not_paired"),
-};
 
 // ─── Amazon: emitOrderAndItems/emitOrdersCoverage, no browser required ────
 //
@@ -1270,7 +1212,16 @@ export const CONNECTOR_DRIVERS: Record<string, ConnectorDriver> = {
 		run: async () =>
 			(await import("../google_calendar/coverage-driver.ts")).runCoverageDriver(),
 	},
-	google_messages: { coveredStreams: ["messages"], run: driveGoogleMessages },
+	google_messages: {
+		coveredStreams: [
+			"account_profile",
+			"participants",
+			"conversations",
+			"messages",
+			"attachments",
+		],
+		run: driveGoogleMessages,
+	},
 	groupme: GROUPME_ALL_STREAMS_DRIVER,
 	jellyfin: { coveredStreams: ["libraries", "items"], run: driveJellyfin },
 	reddit: {

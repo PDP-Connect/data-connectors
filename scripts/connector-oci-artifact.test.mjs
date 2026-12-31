@@ -669,7 +669,6 @@ describe("C-T3 named packaging refusals and the Gmail repair", () => {
 	for (const [connector, binary] of [
 		["slack", "SLACKDUMP_BIN"],
 		["signal", "SIGTOP_BIN"],
-		["google_messages", "GMCLI_BIN"],
 	]) {
 		it(`${connector} refuses its unbundled native helper ${binary}`, () => {
 			const result = build(["--connector", connector, "--out", join(workspace, connector)]);

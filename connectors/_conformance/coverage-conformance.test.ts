@@ -43,10 +43,8 @@
  *     checkpoint proves the boundary; `covered` is not additionally
  *     required to satisfy `considered`) — see coherence.ts's
  *     `strategyBoundsWindowRatherThanCounting`.
- *   - `snapshot_import_receipt` (Google Messages `messages`): also
- *     window-bounding. Driven end to end below, including a genuinely
- *     empty archive (verified-empty) and a real schema-drift SKIP_RESULT
- *     (unresolved_attempt) and a real failed/not-paired run.
+ *   - `snapshot_import_receipt`: also window-bounding. No driver here is
+ *     registered for it.
  *   - `singleton_presence` (YNAB `account_stats`): also window-bounding.
  *     Driven end to end below via `ynabCollect`'s DI seam, including the
  *     zero-budget absence case.
@@ -105,9 +103,6 @@ import {
 	CONNECTOR_DRIVERS,
 	type ConnectorDriver,
 	type DriverResult,
-	GOOGLE_MESSAGES_EMPTY_DRIVER,
-	GOOGLE_MESSAGES_MALFORMED_DRIVER,
-	GOOGLE_MESSAGES_NOT_PAIRED_DRIVER,
 	GROUPME_ATTACHMENTS_SHORTFALL_DRIVER,
 	GROUPME_ATTACHMENTS_WITHHELD_DRIVER,
 	GROUPME_HIGH_VOLUME_DRIVER,
@@ -992,89 +987,6 @@ test("capability: Apple Contacts' real subprocess entrypoint proves under the sh
 			`${stream}: expected proven, got ${verdict.reason}`,
 		);
 	}
-});
-
-// ─── snapshot_import_receipt: Google Messages `messages` ───────────────────
-
-test("capability: Google Messages' real subprocess entrypoint proves under the shared oracle for a nonzero snapshot_import_receipt run", async () => {
-	const { envelope, verdict } = await runAndEvaluate(
-		CONNECTOR_DRIVERS.google_messages,
-		"messages",
-		"google_messages",
-	);
-	assert.equal(verdict.proven, true, `expected proven, got ${verdict.reason}`);
-	assert.equal(envelope.considered, 2);
-	assert.equal(envelope.covered, 2);
-});
-
-test("capability: Google Messages' real subprocess entrypoint proves verified emptiness for a genuinely empty archive", async () => {
-	const { envelope, verdict } = await runAndEvaluate(
-		GOOGLE_MESSAGES_EMPTY_DRIVER,
-		"messages",
-		"google_messages",
-	);
-	assert.equal(verdict.proven, true, `expected proven, got ${verdict.reason}`);
-	assert.equal(envelope.considered, 0);
-	assert.equal(envelope.covered, 0);
-});
-
-test("mutation: gmcli schema drift on messages produces a real SKIP_RESULT, not laundered into proven coverage", async () => {
-	const { envelope, result, verdict } = await runAndEvaluate(
-		GOOGLE_MESSAGES_MALFORMED_DRIVER,
-		"messages",
-		"google_messages",
-	);
-	const skip = result.exercised
-		? result.messages.find(
-				(m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
-					m.type === "SKIP_RESULT" && m.stream === "messages",
-			)
-		: undefined;
-	assert.ok(
-		skip,
-		"expected a real production SKIP_RESULT for messages, not a synthetic envelope",
-	);
-	assert.deepEqual(envelope.skipped, { reason: skip?.reason });
-	assert.equal(
-		verdict.proven,
-		false,
-		`a schema-drift SKIP_RESULT must not read proven (got reason=${verdict.reason})`,
-	);
-	assert.equal(verdict.reason, "unresolved_attempt");
-});
-
-test("mutation: gmcli not-paired failure produces a real SKIP_RESULT for messages, not laundered into proven coverage", async () => {
-	// Unlike the schema-drift mutation above, this connector treats an
-	// unpaired device as a soft, user-actionable skip: DONE still reports
-	// "succeeded" (verified against connectors/google_messages/
-	// integration.test.ts's own "not paired" test) — proving the gate reads
-	// the real SKIP_RESULT itself as what withholds proof, not the run's
-	// overall success/failure.
-	const { envelope, result, verdict } = await runAndEvaluate(
-		GOOGLE_MESSAGES_NOT_PAIRED_DRIVER,
-		"messages",
-		"google_messages",
-	);
-	const done = result.exercised ? doneMessage(result.messages) : undefined;
-	assert.equal(
-		done?.status,
-		"succeeded",
-		"sanity: this connector treats not-paired as a soft skip, not a run failure",
-	);
-	const skip = result.exercised
-		? result.messages.find(
-				(m): m is Extract<EmittedMessage, { type: "SKIP_RESULT" }> =>
-					m.type === "SKIP_RESULT" && m.stream === "messages",
-			)
-		: undefined;
-	assert.equal(skip?.reason, "gmcli_not_paired");
-	assert.deepEqual(envelope.skipped, { reason: "gmcli_not_paired" });
-	assert.equal(
-		verdict.proven,
-		false,
-		`a not-paired SKIP_RESULT must not read proven (got reason=${verdict.reason})`,
-	);
-	assert.equal(verdict.reason, "unresolved_attempt");
 });
 
 test("mutation: a driver's genuinely failed DONE (Apple Contacts, rejected credentials) fails every stream it was meant to prove, not silently exempted", async () => {

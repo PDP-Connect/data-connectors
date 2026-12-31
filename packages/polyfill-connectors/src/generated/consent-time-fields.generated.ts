@@ -202,7 +202,11 @@ export const CONSENT_TIME_FIELDS: Readonly<
 		archive_jobs: { field: "export_time", format: "date-time" },
 	},
 	google_messages: {
+		account_profile: null,
+		attachments: { field: "sent_at", format: "date-time" },
+		conversations: { field: "last_message_at", format: "date-time" },
 		messages: { field: "sent_at", format: "date-time" },
+		participants: null,
 	},
 	google_takeout: {
 		location_history: { field: "timestamp", format: "date-time" },

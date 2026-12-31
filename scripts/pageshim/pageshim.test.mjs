@@ -92,6 +92,9 @@ const PARTIAL_FIXTURE_SCOPES = {
 	// Only a backup folder gives these, which a phone has not: see "whatsapp_web:
 	// a phone says that attachments need a backup" below.
 	whatsapp_web: ["whatsapp_web.attachments"],
+	// A phone host has no file store: see "a phone says why attachments are
+	// left out" below.
+	google_messages: ["google_messages.attachments"],
 };
 
 function assertCleanRun(run) {
@@ -383,36 +386,33 @@ for (const name of pageShimConnectors(
 	});
 }
 
-test("whatsapp_web: a phone says that attachments need a backup", {
-	timeout: 60_000,
-}, async () => {
-	const { pageshimCase: c } = await import("./fixtures/whatsapp_web.mjs");
-	const built = await buildPageshim({
-		connector: "whatsapp_web",
-		outfile: join(out, "whatsapp_web-attachments.js"),
+// Lists that a phone cannot fill are left out of the result, and say why.
+for (const [connector, code, title] of [
+	["whatsapp_web", "backup_deferred", "a phone says that attachments need a backup"],
+	["google_messages", "file_store_unavailable", "a phone says that it cannot store attachments"],
+])
+	test(`${connector}: ${title}`, { timeout: 60_000 }, async () => {
+		const { pageshimCase: c } = await import(`./fixtures/${connector}.mjs`);
+		const built = await buildPageshim({
+			connector,
+			outfile: join(out, `${connector}-attachments.js`),
+		});
+		const r = await runHarness({
+			bundle: built.outfile,
+			fixtures: c.fixtures,
+			scopes: manifestScopes(connector),
+		});
+		assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
+		assertCleanRun(r);
+		assert.equal(r.data.error, undefined);
+		assert.deepEqual(
+			r.result.errors.map(({ scope, code, disposition }) => ({ scope, code, disposition })),
+			[{ scope: `${connector}.attachments`, code, disposition: "omitted" }],
+		);
+		// The other lists are whole.
+		assert.deepEqual(r.result.exportSummary, c.exportSummary);
+		for (const scope of c.scopes) assert.ok(r.result[scope], `missing ${scope}`);
 	});
-	const r = await runHarness({
-		bundle: built.outfile,
-		fixtures: c.fixtures,
-		scopes: manifestScopes("whatsapp_web"),
-	});
-	assert.deepEqual(r.ret, { ok: true }, r.log.slice(-20).join("\n"));
-	assertCleanRun(r);
-	assert.equal(r.data.error, undefined);
-	assert.deepEqual(
-		r.result.errors.map(({ scope, code, disposition }) => ({ scope, code, disposition })),
-		[
-			{
-				scope: "whatsapp_web.attachments",
-				code: "backup_deferred",
-				disposition: "omitted",
-			},
-		],
-	);
-	// The other lists are whole.
-	assert.deepEqual(r.result.exportSummary, c.exportSummary);
-	for (const scope of c.scopes) assert.ok(r.result[scope], `missing ${scope}`);
-});
 
 test("oura_browser: a sign-in after 45 s outlives the 30 s bridge-call timeout", {
 	timeout: 180_000,
@@ -5787,4 +5787,51 @@ test("tiktok: a collection longer than one run keeps its checkpoint and the next
 	}
 	assert.ok(states["tiktok.collection_items"]);
 	assert.equal(states["tiktok.collection_items"].resume, undefined, `unfinished after ${runs} runs`);
+});
+
+test("google_messages: a conversation that cannot be listed costs no saved place on the phone", async () => {
+	const { collect, STREAMS } = await import("../../connectors/google_messages/collect.ts");
+	const { MemoryPhone } = await import("../../connectors/google_messages/memory-phone.ts");
+	const { CollectionOutcome } = await import("./collection-outcome.ts");
+	const DAY = 24 * 60 * 60_000;
+	const NOW = Date.parse("2026-06-01T00:00:00.000Z");
+	/** 15 messages a day apart, the newest `newestAgo` days old. */
+	const messages = (tag, newestAgo) =>
+		Array.from({ length: 15 }, (_, i) => ({
+			key: `${tag}${i}`,
+			ms: NOW - (newestAgo + i) * DAY,
+			text: `text ${tag}${i}`,
+			from: "+15555550101",
+		}));
+	const phone = new MemoryPhone([
+		{ address: "+15555550101", messages: messages("a", 10) },
+		{ group: { id: "g", members: ["+15555550101", "+15555550102"] }, messages: messages("g", 20) },
+	]);
+	phone.unlisted = 1;
+	const state = {};
+	const ids = new Set();
+	for (let run = 0; run < 15; run++) {
+		const outcome = new CollectionOutcome("google_messages.", STREAMS);
+		let left = 2;
+		await collect(
+			{
+				requested: new Map(STREAMS.map((name) => [name, { name }])),
+				state,
+				emit: async (message) => {
+					if (message.type === "STATE") outcome.checkpoint(message.stream, message.cursor);
+					if (message.type === "SKIP_RESULT") outcome.skip(message);
+					if (message.type === "DETAIL_COVERAGE") outcome.coverage(message);
+				},
+				emitRecord: async (stream, row) => {
+					outcome.record(stream);
+					if (stream === "messages") ids.add(row.id);
+				},
+			},
+			{ phone, upload: null, maxFileBytes: 1, now: () => NOW, budget: { shouldStop: () => --left <= 0 } },
+		);
+		for (const { stream, checkpoint } of outcome.finalize(new Set(), new Set()).streams)
+			if (checkpoint) state[stream] = checkpoint.cursor;
+	}
+	assert.equal(ids.size, 30);
+	assert.equal(Object.keys(state.conversations?.rows ?? {}).length, 2);
 });

@@ -16,7 +16,11 @@ export const CONSENT_TIME_FIELDS: Readonly<
 	Record<string, Readonly<Record<string, ConsentTimeField | null>>>
 > = {
 	google_messages: {
+		account_profile: null,
+		attachments: { field: "sent_at", format: "date-time" },
+		conversations: { field: "last_message_at", format: "date-time" },
 		messages: { field: "sent_at", format: "date-time" },
+		participants: null,
 	},
 };
 

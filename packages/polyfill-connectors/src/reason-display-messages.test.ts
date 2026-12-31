@@ -598,7 +598,7 @@ test('falsifiability: a DetailGapMessage["reason"]-typed parameter resolves via 
 	);
 });
 
-test("falsifiability: a SpreadElement with no own literal reason: property in an in-scope emission object is unresolved, not silently skipped (the real google_messages ...outcome.skip gap)", () => {
+test("falsifiability: a SpreadElement with no own literal reason: property in an in-scope emission object is unresolved, not silently skipped (a `...outcome.skip` gap)", () => {
 	withSyntheticConnectorFile(
 		"index.ts",
 		[

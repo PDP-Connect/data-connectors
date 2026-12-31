@@ -16023,12 +16023,13 @@
 				"source": {
 					"id": "https://registry.pdpp.dev/sources/google_messages",
 					"display": {
-						"name": "Google Messages"
+						"name": "Google Messages",
+						"description": "Your SMS, MMS and RCS conversations, messages and files from your Android phone, read through Google's Messages for web."
 					}
 				},
 				"connector_key": "google-messages",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-				"version": "0.1.12",
+				"version": "1.0.1",
 				"display_name": "Google Messages",
 				"brand": {
 					"icon": "icon.svg",
@@ -16036,95 +16037,430 @@
 				},
 				"runtime_requirements": {
 					"bindings": {
-						"filesystem": {
-							"required": true
+						"network": {
+							"required": true,
+							"features": ["same_origin_page_fetch"]
+						},
+						"browser": {
+							"required": true,
+							"features": [
+								"page_navigation",
+								"page_script_evaluation",
+								"page_condition_wait"
+							]
 						}
-					},
-					"external_tools": [
-						{
-							"name": "gmcli",
-							"license": "AGPL-3.0",
-							"purpose": "QR-paired Google Messages (Android SMS/RCS) archive query",
-							"install_hint": "See github.com/johnlindquist/gmkit. Beta, single maintainer, no numbered release tags.",
-							"detect": {
-								"executable": "gmcli",
-								"args": ["version"],
-								"exit_code": 0
-							}
-						}
-					]
+					}
 				},
 				"capabilities": {
-					"human_interaction": [],
-					"proven": {
-						"local_collector": true
-					},
+					"human_interaction": ["manual_action"],
 					"refresh_policy": {
 						"recommended_mode": "manual",
+						"minimum_interval_seconds": 3600,
+						"recommended_interval_seconds": 86400,
+						"maximum_staleness_seconds": 604800,
 						"interaction_posture": "manual_action_likely",
-						"rate_limit_sensitivity": "low",
-						"bot_detection_sensitivity": "low",
+						"rate_limit_sensitivity": "medium",
+						"bot_detection_sensitivity": "medium",
 						"background_safe": false,
-						"rationale": "Google Messages access requires a one-time QR pairing (`gmcli auth`, run manually by the user outside this connector) with an Android phone that must stay online and reachable for gmcli to sync. Pairing/session tokens require full manual re-pairing after roughly 14 days of inactivity, so an unattended background schedule cannot be relied on to keep working."
+						"rationale": "Your phone answers every request, so it must be on and online during a sync, and it uploads each file over its own connection. The first run, and an expired sign-in, need you to sign in and pair in the browser. Nothing is sent, deleted or marked as read."
 					},
 					"public_listing": {
 						"tier": "development",
-						"rationale": "Requires a real gmcli binary (github.com/johnlindquist/gmkit, beta, single maintainer, AGPL-3.0) and a real QR-paired Google Messages account; not yet proven against a live paired device."
+						"rationale": "First version: conversations, participants, messages and files read through Google's Messages for web. Read only."
 					}
 				},
 				"streams": [
 					{
-						"name": "messages",
-						"required": true,
-						"description": "Copies messages already present in the paired Google Messages helper's local archive. The connector reads the whole requested date range and saves only new or changed messages; it cannot copy messages that have not reached the helper archive. A photo, video or other file is named by its type; the file itself is not copied.",
+						"name": "account_profile",
+						"required": false,
+						"description": "You, as your phone's Messages app knows you: your own numbers and name, taken from your conversations.",
 						"display": {
-							"label": "Your Google Messages",
-							"detail": "Message id, conversation id/name, sender identifier, body text, whether it carries a photo, video or other file and of which type (the file itself is not copied), sent timestamp, and direction (from/to you) for each message in the gmcli-synced archive. Requires the Android device to have been QR-paired via `gmcli auth` (run manually by you) and to remain online for gmcli to sync."
+							"label": "Your Google Messages profile",
+							"detail": "Your phone numbers and name."
 						},
 						"semantics": "mutable_state",
 						"schema": {
 							"type": "object",
 							"properties": {
 								"id": {
-									"type": "string"
-								},
-								"chat_id": {
-									"type": "string"
-								},
-								"chat_name": {
-									"type": ["string", "null"]
-								},
-								"sender_id": {
-									"type": ["string", "null"],
-									"x_pdpp_role": "actor"
-								},
-								"body": {
 									"type": "string",
+									"description": "Always account_profile."
+								},
+								"phone_numbers": {
+									"type": "array",
+									"description": "Your own numbers or addresses.",
+									"items": {
+										"type": "string"
+									}
+								},
+								"name": {
+									"type": ["string", "null"],
+									"description": "Your name, when the phone has it.",
+									"x_pdpp_role": "primary-title"
+								}
+							},
+							"required": ["id", "phone_numbers", "name"]
+						},
+						"primary_key": ["id"],
+						"selection": {
+							"fields": true,
+							"resources": true
+						},
+						"incremental": false,
+						"query": {
+							"search": {
+								"lexical_fields": ["name"],
+								"semantic_fields": ["name"]
+							},
+							"aggregations": {
+								"count": true
+							}
+						},
+						"coverage_strategy": "singleton_presence",
+						"freshness_strategy": "manual_as_of"
+					},
+					{
+						"name": "participants",
+						"required": false,
+						"description": "Everyone in your conversations, one entry per number or address.",
+						"display": {
+							"label": "People you message",
+							"detail": "Name, number or address, how the phone writes the number, whether it is a phone number, a short code or a business, and whether it is you."
+						},
+						"semantics": "mutable_state",
+						"schema": {
+							"type": "object",
+							"properties": {
+								"id": {
+									"type": "string",
+									"description": "The number or address."
+								},
+								"name": {
+									"type": ["string", "null"],
+									"description": "The name in your contacts.",
 									"x_pdpp_role": "primary-title"
 								},
-								"has_media": {
-									"type": "boolean",
-									"description": "True when the message carries a photo, video, sound or other file. Its body is empty when it has no caption."
-								},
-								"mime_type": {
-									"type": ["string", "null"],
-									"description": "The type of that file, such as image/jpeg."
-								},
-								"sent_at": {
+								"address": {
 									"type": "string",
+									"description": "The phone number, short code or business address."
+								},
+								"formatted": {
+									"type": ["string", "null"],
+									"description": "The number as the phone shows it."
+								},
+								"kind": {
+									"type": "string",
+									"description": "What the address is.",
+									"enum": ["phone", "short_code", "business", "other"]
+								},
+								"is_me": {
+									"type": "boolean",
+									"description": "True when this is you."
+								}
+							},
+							"required": [
+								"id",
+								"name",
+								"address",
+								"formatted",
+								"kind",
+								"is_me"
+							]
+						},
+						"primary_key": ["id"],
+						"selection": {
+							"fields": true,
+							"resources": true
+						},
+						"incremental": false,
+						"query": {
+							"search": {
+								"lexical_fields": ["name", "address", "formatted"],
+								"semantic_fields": ["name"]
+							},
+							"aggregations": {
+								"count": true,
+								"group_by": ["kind", "is_me"]
+							}
+						},
+						"coverage_strategy": "full_inventory",
+						"freshness_strategy": "manual_as_of"
+					},
+					{
+						"name": "conversations",
+						"required": true,
+						"description": "Every conversation on your phone: inbox, archived, and spam and blocked.",
+						"display": {
+							"label": "Your conversations",
+							"detail": "Name, one-to-one or group, SMS or RCS, the people in it, the time of the last message, folder, unread and pinned."
+						},
+						"semantics": "mutable_state",
+						"schema": {
+							"type": "object",
+							"properties": {
+								"id": {
+									"type": "string",
+									"description": "Made from the other person's address or a group's people. It stays the same on a new phone; a group's only while it has the same people."
+								},
+								"name": {
+									"type": ["string", "null"],
+									"description": "The name the phone shows.",
+									"x_pdpp_role": "primary-title"
+								},
+								"kind": {
+									"type": "string",
+									"description": "One-to-one or group.",
+									"enum": ["one_to_one", "group"]
+								},
+								"transport": {
+									"type": ["string", "null"],
+									"description": "SMS and MMS, or RCS; null when the phone does not say.",
+									"enum": ["sms", "rcs", null]
+								},
+								"participant_ids": {
+									"type": "array",
+									"description": "The addresses of the people in it.",
+									"items": {
+										"type": "string"
+									}
+								},
+								"last_message_at": {
+									"type": ["string", "null"],
+									"description": "The time of the last message.",
 									"format": "date-time",
 									"x_pdpp_role": "event-time"
 								},
-								"direction": {
+								"folder": {
 									"type": "string",
-									"enum": ["incoming", "outgoing"]
+									"description": "Where it is on the phone.",
+									"enum": ["inbox", "archive", "spam_and_blocked"]
+								},
+								"unread": {
+									"type": "boolean",
+									"description": "True when it has unread messages."
+								},
+								"pinned": {
+									"type": "boolean",
+									"description": "True when it is pinned."
 								}
 							},
-							"required": ["id", "chat_id", "body", "sent_at", "direction"]
+							"required": [
+								"id",
+								"name",
+								"kind",
+								"transport",
+								"participant_ids",
+								"last_message_at",
+								"folder",
+								"unread",
+								"pinned"
+							]
 						},
 						"primary_key": ["id"],
-						"cursor_field": "sent_at",
-						"consent_time_field": "sent_at",
+						"selection": {
+							"fields": true,
+							"resources": true
+						},
+						"incremental": false,
+						"query": {
+							"search": {
+								"lexical_fields": ["name"],
+								"semantic_fields": ["name"]
+							},
+							"range_filters": {
+								"last_message_at": ["gte", "gt", "lte", "lt"]
+							},
+							"aggregations": {
+								"count": true,
+								"group_by_time": ["last_message_at"],
+								"group_by": ["kind", "folder", "transport", "unread", "pinned"]
+							},
+							"expand": [
+								{
+									"name": "messages",
+									"default_limit": 20,
+									"max_limit": 200
+								}
+							]
+						},
+						"coverage_strategy": "full_inventory",
+						"freshness_strategy": "manual_as_of",
+						"cursor_field": "last_message_at",
+						"consent_time_field": "last_message_at",
+						"relationships": [
+							{
+								"name": "messages",
+								"stream": "messages",
+								"foreign_key": "conversation_id",
+								"cardinality": "has_many"
+							}
+						]
+					},
+					{
+						"name": "messages",
+						"required": true,
+						"description": "Every message of your conversations, from the newest back to the first: text, reactions, replies, link previews, the types of attached files and the notes in a group. Drafts are left out, and a message on its way comes with a later sync. Messages you delete on the phone stay here.",
+						"display": {
+							"label": "Your messages",
+							"detail": "Text, who sent it and when, subject, SMS, MMS or RCS, delivery status, reactions, replies, link previews and the types of attached files."
+						},
+						"semantics": "mutable_state",
+						"schema": {
+							"type": "object",
+							"properties": {
+								"id": {
+									"type": "string",
+									"description": "Made from the conversation, the time and the sender. It stays the same on a new phone while its conversation's id does."
+								},
+								"conversation_id": {
+									"type": "string",
+									"description": "The conversation it belongs to."
+								},
+								"kind": {
+									"type": "string",
+									"description": "A message, or a note in the conversation such as someone joining.",
+									"enum": ["message", "event"]
+								},
+								"event": {
+									"type": ["string", "null"],
+									"description": "What the note says happened; null for a message.",
+									"enum": [
+										"conversation_created",
+										"joined",
+										"left",
+										"missed_video_call",
+										"other",
+										"removed",
+										"renamed",
+										"transport_changed",
+										"you_left",
+										null
+									]
+								},
+								"from_me": {
+									"type": "boolean",
+									"description": "True when you wrote it."
+								},
+								"sender_id": {
+									"type": ["string", "null"],
+									"description": "The sender's number or address."
+								},
+								"sender_name": {
+									"type": ["string", "null"],
+									"description": "The sender's name in your contacts.",
+									"x_pdpp_role": "actor"
+								},
+								"sent_at": {
+									"type": "string",
+									"description": "When it was sent.",
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
+								},
+								"text": {
+									"type": ["string", "null"],
+									"description": "The words of the message. Null when it has none, or they cannot be stored whole.",
+									"x_pdpp_role": "primary-title"
+								},
+								"subject": {
+									"type": ["string", "null"],
+									"description": "The subject of a picture message."
+								},
+								"transport": {
+									"type": "string",
+									"description": "How it travelled.",
+									"enum": ["sms", "mms", "rcs", "other"]
+								},
+								"status": {
+									"type": ["string", "null"],
+									"description": "Sent, delivered, read, received, failed, deleted and so on; null for a note.",
+									"enum": [
+										"cannot_decrypt",
+										"deleted",
+										"delivered",
+										"draft",
+										"expired",
+										"failed",
+										"file_not_downloaded",
+										"other",
+										"read",
+										"received",
+										"sending",
+										"sent",
+										null
+									]
+								},
+								"reply_to_id": {
+									"type": ["string", "null"],
+									"description": "The message this one answers, when the phone still has it. Null also when that message is far older than the reply."
+								},
+								"reactions": {
+									"type": "array",
+									"description": "Emoji reactions and who gave them.",
+									"items": {
+										"type": "object",
+										"properties": {
+											"emoji": {
+												"type": "string",
+												"description": "The emoji."
+											},
+											"sender_ids": {
+												"type": "array",
+												"description": "Who reacted with it.",
+												"items": {
+													"type": "string"
+												}
+											}
+										},
+										"required": ["emoji", "sender_ids"]
+									}
+								},
+								"link_url": {
+									"type": ["string", "null"],
+									"description": "The address of a link preview."
+								},
+								"link_title": {
+									"type": ["string", "null"],
+									"description": "The title of the link preview."
+								},
+								"link_description": {
+									"type": ["string", "null"],
+									"description": "The description of the link preview."
+								},
+								"attachment_count": {
+									"type": "integer",
+									"description": "How many files came with it."
+								},
+								"attachment_types": {
+									"type": "array",
+									"description": "The type of each file.",
+									"items": {
+										"type": "string"
+									}
+								}
+							},
+							"required": [
+								"id",
+								"conversation_id",
+								"kind",
+								"event",
+								"from_me",
+								"sender_id",
+								"sender_name",
+								"sent_at",
+								"text",
+								"subject",
+								"transport",
+								"status",
+								"reply_to_id",
+								"reactions",
+								"link_url",
+								"link_title",
+								"link_description",
+								"attachment_count",
+								"attachment_types"
+							]
+						},
+						"primary_key": ["id"],
 						"selection": {
 							"fields": true,
 							"resources": true
@@ -16132,8 +16468,18 @@
 						"incremental": true,
 						"query": {
 							"search": {
-								"lexical_fields": ["body"],
-								"semantic_fields": ["body"]
+								"lexical_fields": [
+									"text",
+									"subject",
+									"sender_name",
+									"link_title"
+								],
+								"semantic_fields": [
+									"text",
+									"subject",
+									"sender_name",
+									"link_title"
+								]
 							},
 							"range_filters": {
 								"sent_at": ["gte", "gt", "lte", "lt"]
@@ -16141,29 +16487,196 @@
 							"aggregations": {
 								"count": true,
 								"group_by_time": ["sent_at"],
-								"group_by": ["chat_id", "direction"]
+								"group_by": [
+									"conversation_id",
+									"from_me",
+									"kind",
+									"transport",
+									"status"
+								]
+							},
+							"expand": [
+								{
+									"name": "attachments",
+									"default_limit": 20,
+									"max_limit": 200
+								}
+							]
+						},
+						"coverage_strategy": "checkpoint_window",
+						"freshness_strategy": "manual_as_of",
+						"cursor_field": "sent_at",
+						"consent_time_field": "sent_at",
+						"relationships": [
+							{
+								"name": "conversation",
+								"stream": "conversations",
+								"foreign_key": "conversation_id",
+								"cardinality": "has_one"
+							},
+							{
+								"name": "attachments",
+								"stream": "attachments",
+								"foreign_key": "message_id",
+								"cardinality": "has_many"
+							}
+						]
+					},
+					{
+						"name": "attachments",
+						"required": false,
+						"description": "The photos, videos and files of your messages. Your phone uploads each one over its own connection, so this uses its mobile data or Wi-Fi.",
+						"display": {
+							"label": "Your photos, videos and files",
+							"detail": "The original file with its name, type, size and dimensions, and the message it came with."
+						},
+						"semantics": "mutable_state",
+						"schema": {
+							"type": "object",
+							"properties": {
+								"id": {
+									"type": "string",
+									"description": "The message's id and the file's number in it."
+								},
+								"message_id": {
+									"type": "string",
+									"description": "The message it came with."
+								},
+								"conversation_id": {
+									"type": "string",
+									"description": "The conversation it was sent in."
+								},
+								"filename": {
+									"type": ["string", "null"],
+									"description": "The file's name.",
+									"x_pdpp_role": "primary-title"
+								},
+								"content_type": {
+									"type": "string",
+									"description": "The file's type."
+								},
+								"size_bytes": {
+									"type": ["integer", "null"],
+									"description": "The size in bytes."
+								},
+								"width": {
+									"type": ["integer", "null"],
+									"description": "Width in pixels."
+								},
+								"height": {
+									"type": ["integer", "null"],
+									"description": "Height in pixels."
+								},
+								"sent_at": {
+									"type": "string",
+									"description": "When the message was sent.",
+									"format": "date-time",
+									"x_pdpp_role": "event-time"
+								},
+								"content_sha256": {
+									"type": ["string", "null"],
+									"description": "Fingerprint (SHA-256) of the stored file."
+								},
+								"hydration_status": {
+									"type": "string",
+									"description": "'hydrated' means the file is stored here. 'missing' means your phone no longer has it, or never handed it over. 'too_large' means it is bigger than the server takes. 'failed' means it could not be fetched or stored yet, and a later sync tries again while the message is on the phone.",
+									"enum": ["failed", "hydrated", "missing", "too_large"]
+								},
+								"hydration_error": {
+									"type": ["string", "null"],
+									"description": "Why a file is not here. 'not_ready' means your phone has not handed it over yet; with 'missing', three syncs in a row asked in vain, and it is not asked for again. 'phone_not_answering', 'source_unavailable' and 'source_unreadable' mean it could not be fetched. A value that starts with 'upload_' means the server did not store it. Empty for every other file."
+								},
+								"blob_ref": {
+									"type": ["object", "null"],
+									"description": "The stored file; null when it is not stored.",
+									"properties": {
+										"blob_id": {
+											"type": "string"
+										},
+										"mime_type": {
+											"type": "string"
+										},
+										"sha256": {
+											"type": "string"
+										},
+										"size_bytes": {
+											"type": "integer"
+										}
+									},
+									"required": ["blob_id", "mime_type", "sha256", "size_bytes"]
+								}
+							},
+							"required": [
+								"id",
+								"message_id",
+								"conversation_id",
+								"filename",
+								"content_type",
+								"size_bytes",
+								"width",
+								"height",
+								"sent_at",
+								"content_sha256",
+								"hydration_status",
+								"hydration_error",
+								"blob_ref"
+							]
+						},
+						"primary_key": ["id"],
+						"selection": {
+							"fields": true,
+							"resources": true
+						},
+						"incremental": true,
+						"query": {
+							"search": {
+								"lexical_fields": ["filename"],
+								"semantic_fields": ["filename"]
+							},
+							"range_filters": {
+								"sent_at": ["gte", "gt", "lte", "lt"],
+								"size_bytes": ["gte", "gt", "lte", "lt"]
+							},
+							"aggregations": {
+								"count": true,
+								"group_by_time": ["sent_at"],
+								"group_by": [
+									"content_type",
+									"hydration_status",
+									"conversation_id"
+								]
 							}
 						},
-						"coverage_strategy": "snapshot_import_receipt",
-						"freshness_strategy": "device_heartbeat"
+						"coverage_strategy": "checkpoint_window",
+						"freshness_strategy": "manual_as_of",
+						"cursor_field": "sent_at",
+						"consent_time_field": "sent_at"
 					}
 				],
 				"reason_display_messages": {
-					"gmcli_not_installed": "The Google Messages helper tool isn't installed on this device",
-					"gmcli_not_paired": "Your Android device isn't paired with the Google Messages helper tool",
-					"gmcli_query_failed": "We couldn't read your Google Messages data from the helper tool",
-					"gmcli_schema_drift": "The Google Messages helper tool returned data in a format we didn't expect"
+					"attachments_deferred": "More photos, videos and files come with the next sync.",
+					"file_store_refused": "The server did not take the last files. The next sync tries again.",
+					"file_store_unavailable": "This server has no place to store files, so your photos, videos and files are not here yet.",
+					"google_messages_auth_failed": "Google Messages is no longer signed in and paired in this browser.",
+					"google_messages_session_missing": "Google Messages is not signed in and paired in this browser.",
+					"messages_deferred": "More messages come with the next sync.",
+					"phone_not_answering": "Your phone does not answer: is it on and online?",
+					"sign_in_required": "The sign-in to Google Messages has ended.",
+					"unlisted_conversations_deferred": "Some conversations could not be read. The next sync tries again.",
+					"source_unavailable": "Google Messages could not be reached. The next sync tries again.",
+					"source_unreadable": "Google Messages answered in a form this connector does not know."
 				},
-				"options_schema": {
-					"type": "object",
-					"description": "Owner tuning knobs for the Google Messages connector, resolved from the connector_instance_config_revisions spine. declared_option_kind is this connector's CLAIM only; the platform registry in packages/polyfill-connectors/src/connector-config-option-kind-registry.ts decides what actually gates self-activation, and an option the registry does not classify is enforced as collection_scope.",
-					"properties": {
-						"GMCLI_TIMEOUT_MS": {
-							"type": "integer",
-							"description": "How long to wait for a single helper-tool invocation before giving up (does not change which chats or messages are collected).",
-							"default": 120000,
-							"minimum": 1000,
-							"declared_option_kind": "transport"
+				"mobile": {
+					"pageshim": {
+						"scope_prefix": "google_messages",
+						"login_url": "https://messages.google.com/web/authentication",
+						"login_message": "Sign in with the Google account that your phone's Messages app uses, then confirm the emoji on your phone (Messages, your picture, Device pairing). The import starts when your conversations show.",
+						"collect_export": "collectWithPhone",
+						"probe_export": "probeOnPhone",
+						"summary": {
+							"stream": "messages",
+							"singular": "message",
+							"plural": "messages"
 						}
 					}
 				}

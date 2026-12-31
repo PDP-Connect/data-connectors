@@ -80,7 +80,7 @@ test("C-T2 every non-allowlisted manifest has a recorded exclusion reason", () =
     }
   }
   assert.deepEqual(PUBLISH_EXCLUSIONS.map((row) => row.manifest).sort(),
-    ["github", "google_maps_data_portability", "google_messages", "loom", "pocket", "signal", "slack", "youtube_takeout"]);
+    ["github", "google_maps_data_portability", "loom", "pocket", "signal", "slack", "youtube_takeout"]);
 });
 
 function workflow(name) {

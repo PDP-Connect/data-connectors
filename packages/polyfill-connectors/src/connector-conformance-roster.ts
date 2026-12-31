@@ -101,9 +101,9 @@ export const REAL_UNLISTED_CONNECTORS: Record<string, { testFile: string }> = {
 	fitbit: { testFile: "connectors/fitbit/index.test.ts" },
 	google_calendar: { testFile: "connectors/google_calendar/index.test.ts" },
 	google_contacts: { testFile: "connectors/google_contacts/index.test.ts" },
-	google_messages: {
-		testFile: "connectors/google_messages/integration.test.ts",
-	},
+	// Tier development. Reads Messages for web in the person's paired browser;
+	// the oracle is the end-to-end test over a made-up site and phone.
+	google_messages: { testFile: "connectors/google_messages/index.test.ts" },
 	google_takeout: { testFile: "connectors/google_takeout/schemas.test.ts" },
 	groupme: { testFile: "connectors/groupme/collection.test.ts" },
 	// Real collector, Development tier: exercised live over CDP against an

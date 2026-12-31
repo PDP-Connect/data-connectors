@@ -1,198 +1,339 @@
 // Copyright The PDP-Connect Contributors
 // SPDX-License-Identifier: Apache-2.0
 
+/**
+ * Random series of syncs: time running out, conversations that do not answer,
+ * new messages, edits and reactions, replies, messages of one millisecond,
+ * messages on the way, groups whose id changes or whose member leaves, and a
+ * new phone that numbers every row anew, and a server that does not take a
+ * file. At the end the stored records equal the
+ * phone, each once.
+ */
+
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import test from "node:test";
-import { consentTimeFieldResolver, type DetailGapStartEntry, type RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { test } from "node:test";
+import {
+	consentTimeFieldResolver,
+	type RecordData,
+} from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	ReferenceBlobUploadFailure,
+	type ReferenceBlobUploadFn,
+} from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import { HOSTS, type Host } from "../_conformance/host-model/hosts.ts";
-import { runOnce, type SyncPlan } from "../_conformance/host-model/run-syncs.ts";
-import { collect, type GmcliInvoker } from "./index.ts";
+import {
+	runOnce,
+	type SyncPlan,
+} from "../_conformance/host-model/run-syncs.ts";
+import { collect, STREAMS } from "./collect.ts";
+import {
+	ME,
+	type MemoryChat,
+	type MemoryMessage,
+	MemoryPhone,
+	memoryStore,
+} from "./memory-phone.ts";
 import { validateRecord } from "./schemas.ts";
 
-const MANIFEST = JSON.parse(readFileSync(new URL("./manifest.json", import.meta.url), "utf8")) as SyncPlan["manifest"];
-type Model = { id: string; chat: string; at: number; body: string };
-type Step = { mutate?: number | undefined; since?: string | undefined; until?: string | undefined; fault?: "chat" | "row" | "stop" | undefined };
-const epoch = Date.UTC(2026, 0, 1);
-const at = (i: number) => epoch + i * 60_000;
-const date = (i: number) => new Date(at(i)).toISOString();
+const MANIFEST = JSON.parse(
+	readFileSync(new URL("./manifest.json", import.meta.url), "utf8"),
+) as SyncPlan["manifest"];
+const START = Date.parse("2026-01-01T00:00:00.000Z");
+const HOUR = 60 * 60_000;
+
 function random(seed: number) {
 	let state = seed >>> 0;
 	return (n: number) => {
 		state = (Math.imul(state, 1664525) + 1013904223) >>> 0;
-		return (state >>> 8) % n;
+		return Math.floor((state / 0x100000000) * n);
 	};
 }
-const chatNames = ["fictional-a", "fictional-b", "fictional-c"];
-const result = (data: unknown) => ({ exitCode: 0, stderr: "", stdout: JSON.stringify(data) });
 
-/** Invented local helper replies only: no command execution or account data. */
-function fake(source: Model[], step: Step, chats: string[] = chatNames, failedChats: ReadonlySet<string> = new Set()) {
-	const queries: string[] = [];
-	const invoke: GmcliInvoker = async args => {
-		const value = (flag: string) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
-		const limit = Number(value("--limit") ?? 0);
-		assert.ok(limit > 0);
-		if (args.includes("chats")) return result(chats.slice(0, limit).map((chat, i) => ({
-			conversation_id: chat, name: chat,
-			last_message_time_ms: Math.max(at(-i), ...source.filter(r => r.chat === chat).map(r => r.at)),
-		})));
-		const chat = value("--conv")!;
-		assert.ok(chats.includes(chat), "only current synthetic conversation ids");
-		queries.push(chat);
-		if (failedChats.has(chat) || (step.fault === "chat" && chat === chats[1])) throw new Error("fictional conversation read failure");
-		const since = value("--since") ? Date.parse(value("--since")!) : Number.NEGATIVE_INFINITY;
-		const until = value("--until") ? Date.parse(value("--until")!) : Number.POSITIVE_INFINITY;
-		const rows = source.filter(r => r.chat === chat && r.at >= since && r.at <= until)
-			.sort((a, b) => b.at - a.at || b.id.localeCompare(a.id)).slice(0, limit);
-		return result(rows.map((row, i) => ({
-			message_id: row.id, conversation_id: row.chat, timestamp_ms: row.at,
-			body: step.fault === "row" && chat === chats[0] && i === 0 ? 17 : row.body,
-			is_from_me: false,
-		})));
+function world(rng: (n: number) => number) {
+	let clock = START;
+	let serial = 0;
+	const tick = () => {
+		clock += (1 + rng(60)) * HOUR;
+		return clock;
 	};
-	return { invoke, queries };
-}
-
-async function journey(host: Host, steps: readonly Step[]) {
-	const source: Model[] = Array.from({ length: 9 }, (_, i) => ({
-		id: "fictional-" + i, chat: chatNames[i % 3]!, at: at(i + 1), body: "Initial " + i,
-	}));
-	const stored = new Map<string, RecordData>();
-	const kept = { positions: {} as Record<string, unknown>, gaps: new Map<string, DetailGapStartEntry>() };
-	for (const step of steps) {
-		const n = step.mutate;
-		if (n !== undefined) {
-			source.push({ id: "new-" + n, chat: chatNames[0]!, at: at(10 + n), body: "New " + n },
-				{ id: "late-" + n, chat: chatNames[2]!, at: at(1), body: "Late " + n });
-			source[n % 9]!.body = "Edited " + n;
+	const message = (from: string): MemoryMessage => {
+		const key = `k${serial++}`;
+		return {
+			key,
+			ms: tick(),
+			text: `text ${key}`,
+			from: rng(3) === 0 ? ME : from,
+			...(rng(5) === 0 ? { files: [`file ${key}`] } : {}),
+		};
+	};
+	/** One more message, now and then a twin of the last or a reply to it. */
+	const add = (chat: MemoryChat, from: string, mine = message(from)) => {
+		const last = chat.messages.at(-1);
+		const what = rng(8);
+		// Some way back: a target is on the same page or a few further down.
+		const target = chat.messages.at(-1 - rng(10)) ?? last;
+		if (
+			what === 1 &&
+			target &&
+			target.status !== 5 &&
+			mine.status !== 5 &&
+			mine.ms - target.ms < 3 * 24 * HOUR
+		)
+			mine.replyTo = target.key;
+		chat.messages.push(mine);
+		// Twins arrive together.
+		if (what === 0 && mine.status !== 5)
+			chat.messages.push({ ...message(from), ms: mine.ms, from: mine.from });
+	};
+	let membersChanged = false;
+	const chats: MemoryChat[] = [];
+	const addChat = () => {
+		const address = `+1555555${String(1000 + chats.length)}`;
+		const chat: MemoryChat = {
+			...(rng(4) === 0
+				? {
+						group: {
+							id: `g${serial++}`,
+							members: [address, `${address}1`, `${address}2`],
+						},
+						transport: "rcs",
+					}
+				: { address }),
+			folder: (["inbox", "inbox", "archive"] as const)[rng(3)] ?? "inbox",
+			messages: [],
+		};
+		for (let i = rng(14); i > 0; i--) add(chat, address);
+		chats.push(chat);
+	};
+	for (let i = 2 + rng(4); i > 0; i--) addChat();
+	/** Something happens on the phone. */
+	const change = () => {
+		const chat = chats[rng(chats.length)] as MemoryChat;
+		const from = chat.address ?? (chat.group?.members[0] as string);
+		if (chat.group && rng(3) === 0) chat.group.id = `g${serial++}`;
+		if (chat.group && chat.group.members.length > 1 && rng(5) === 0) {
+			chat.group.members.pop();
+			membersChanged = true;
 		}
-		const scope = step.since || step.until ? { time_range: {
-			...(step.since ? { since: step.since } : {}),
-			...(step.until ? { until: step.until } : {}),
-		} } : {};
-		const io = fake(source, step);
-		let emits = 0;
-		const run = await runOnce({
-			host, manifest: MANIFEST, streams: [{ name: "messages", ...scope }], validateRecord,
-			timeRangeFieldFor: consentTimeFieldResolver("google_messages"),
-			collect: ctx => collect({
-				...ctx,
-				emitRecord: async (stream, data, options) => {
-					if (step.fault === "stop" && ++emits === 3) throw new Error("fictional stop");
-					await ctx.emitRecord(stream, data, options);
-				},
-			}, io.invoke),
-		}, kept);
-		const decision = host.decide(run);
-		if (decision.rows && decision.replaced.includes("messages")) stored.clear();
-		const seen = new Set<string>();
-		for (const m of run.messages) {
-			if (m.type === "RECORD" && m.stream === "messages" && decision.rows) {
-				const key = String(m.key);
-				assert.ok(!seen.has(key), "duplicate in one sync " + key);
-				seen.add(key);
-				if (m.op === "delete") stored.delete(key);
-				else stored.set(key, m.data);
+		const recent = chat.messages
+			.filter((one) => one.ms > clock - 24 * HOUR)
+			.at(-1);
+		// What was on the way went out, and has the time of going out.
+		for (const one of chats.flatMap((other) => other.messages))
+			if (one.status === 5) {
+				one.status = 2;
+				one.ms = tick();
 			}
-			if (m.type === "STATE" && decision.positions.includes(m.stream)) kept.positions[m.stream] = m.cursor;
-		}
-	}
-	assert.equal(stored.size, source.length);
-	for (const row of source) {
-		assert.equal(stored.get(row.id)?.body, row.body, row.id + " newest body");
-		assert.equal(stored.get(row.id)?.sent_at, new Date(row.at).toISOString(), row.id + " date");
-	}
+		const what = rng(6);
+		if (what === 0) addChat();
+		else if (what === 1 && recent) {
+			// An edit or a reaction arrives with the next message.
+			recent.text = `${recent.text} edited`;
+			add(chat, from);
+		} else if (what === 2 && recent) {
+			recent.reaction = "👍";
+			add(chat, from);
+		} else if (what === 3)
+			add(chat, ME, { ...message(ME), from: ME, status: 5 });
+		else for (let i = 1 + rng(4); i > 0; i--) add(chat, from);
+	};
+	/** A new phone cannot know a group again that lost a member since. */
+	const canMovePhones = () => !membersChanged;
+	return { chats, change, canMovePhones, now: () => clock + HOUR };
 }
-function stepsFor(seed: number): Step[] {
+
+async function journey(seed: number, host: Host): Promise<void> {
 	const rng = random(seed);
-	const faults: NonNullable<Step["fault"]>[] = ["chat", "row", "stop"];
-	const steps: Step[] = [{}];
-	for (let n = 1; n <= 3; n++) {
-		const kind = rng(4);
-		steps.push({ mutate: n, fault: faults.splice(rng(faults.length), 1)[0]!,
-			...(kind & 1 ? { since: date(rng(4)) } : {}),
-			...(kind & 2 ? { until: date(6 + rng(8)) } : {}),
-		});
+	const { chats, change, canMovePhones, now } = world(rng);
+	const phone = new MemoryPhone(chats);
+	// A page that ends inside a millisecond holds one less.
+	phone.pageSize = 4 + rng(3);
+	const files = memoryStore();
+	const kept = { positions: {} as Record<string, unknown>, gaps: new Map() };
+	const rows = new Map<string, Map<string, RecordData>>();
+
+	/** The server takes every file, or now and then none. */
+	const flaky: ReferenceBlobUploadFn = async (args) => {
+		if (rng(4) === 0)
+			throw new ReferenceBlobUploadFailure(
+				(["http_4xx", "http_5xx", "transport"] as const)[rng(3)] ?? "transport",
+				"made-up refusal",
+			);
+		return await files.upload(args);
+	};
+
+	const sync = async (
+		requests: number,
+		upload = files.upload,
+		isDated = false,
+	) => {
+		let left = requests;
+		const since = new Date(START + rng(20) * 24 * HOUR).toISOString();
+		const run = await runOnce(
+			{
+				host,
+				manifest: MANIFEST,
+				streams: isDated
+					? STREAMS.map((name) =>
+							name === "messages" || name === "attachments"
+								? { name, time_range: { since } }
+								: name,
+						)
+					: [...STREAMS],
+				validateRecord,
+				timeRangeFieldFor: consentTimeFieldResolver("google_messages"),
+				collect: (ctx) =>
+					collect(ctx, {
+						phone,
+						upload,
+						maxFileBytes: 1000,
+						now,
+						budget: { shouldStop: () => left-- <= 0 },
+					}),
+			},
+			kept,
+		);
+		assert.equal(run.error, undefined);
+		const decision = host.decide(run);
+		for (const message of run.messages) {
+			if (message.type === "RECORD" && decision.rows) {
+				const stream = rows.get(message.stream) ?? new Map();
+				const before = stream.get(String(message.key))?.reply_to_id;
+				if (before)
+					assert.equal(message.data.reply_to_id, before, "a reply lost");
+				// The desktop app keeps no place beside a notice, so what it stored
+				// may be in no saved place, and be fetched again.
+				if (
+					host.name !== "desktop" &&
+					stream.get(String(message.key))?.hydration_status === "hydrated"
+				)
+					assert.equal(
+						message.data.hydration_status,
+						"hydrated",
+						"a stored file replaced",
+					);
+				stream.set(String(message.key), message.data);
+				rows.set(message.stream, stream);
+			}
+			if (
+				message.type === "STATE" &&
+				decision.positions.includes(message.stream)
+			)
+				kept.positions[message.stream] = message.cursor;
+		}
+	};
+
+	for (let step = 0; step < 7; step++) {
+		if (step > 0) change();
+		if (rng(4) === 0 && canMovePhones()) phone.renumber();
+		if (rng(3) === 0) {
+			const chat = rng(chats.length);
+			phone.fail("phone_not_answering", 1 + rng(2), (one) => one.chat === chat);
+		}
+		await sync(
+			rng(2) === 0 ? rng(6) : Number.POSITIVE_INFINITY,
+			rng(3) === 0 ? flaky : files.upload,
+			// Now and then a start date; the next sync without it reads all again.
+			rng(8) === 0,
+		);
+		phone.heal();
 	}
-	return [...steps, {}, {}];
-}
-async function shortest(host: Host, steps: Step[]) {
-	const prefix = steps.slice(0, -2);
-	const candidates = Array.from({ length: 1 << prefix.length }, (_, bits) =>
-		prefix.filter((_, i) => bits & (1 << i)),
-	).sort((a, b) => a.length - b.length);
-	for (const prefix of candidates) {
-		const trial = [...prefix, {}, {}];
-		try { await journey(host, trial); } catch { return trial; }
-	}
-	return steps;
-}
-test("216 fictional multi-conversation sync series retain late and edited messages", { timeout: 60_000 }, async () => {
-	for (let i = 0; i < 216; i++) {
-		const host = HOSTS[i % HOSTS.length]!;
-		const seed = 0x35be00 + i;
-		const steps = stepsFor(seed);
-		try { await journey(host, steps); } catch (error) {
-			const minimal = await shortest(host, steps);
-			assert.fail(`seed ${seed} ${host.name}: ${String(error)}; shortest failing series ${JSON.stringify(minimal)}`);
+	// Two quiet syncs after a last change.
+	change();
+	for (const one of chats.flatMap((chat) => chat.messages))
+		if (one.status === 5) one.status = 2;
+	await sync(Number.POSITIVE_INFINITY);
+	await sync(Number.POSITIVE_INFINITY);
+
+	const stored = [...(rows.get("messages")?.values() ?? [])];
+	const source = chats.flatMap((chat) => chat.messages);
+	const line = (text: unknown, sentAt: unknown, reacted: boolean) =>
+		`${sentAt}|${text}|${reacted}`;
+	// A message that changed while on the way was never stored before.
+	assert.deepEqual(
+		stored
+			.map((one) =>
+				line(one.text, one.sent_at, (one.reactions as []).length > 0),
+			)
+			.sort(),
+		source
+			.map((one) =>
+				line(one.text, new Date(one.ms).toISOString(), Boolean(one.reaction)),
+			)
+			.sort(),
+		"messages",
+	);
+	assert.equal(rows.get("conversations")?.size, chats.length, "conversations");
+	const textOf = new Map(source.map((one) => [one.key, one.text]));
+	const byId = new Map(stored.map((one) => [one.id, one]));
+	const conversationOf = new Map(stored.map((one) => [one.text, one]));
+	for (const chat of chats) {
+		const used = new Set(
+			chat.messages.map(
+				(one) => conversationOf.get(one.text)?.conversation_id as string,
+			),
+		);
+		assert.ok(used.size <= 1, "one conversation per chat");
+		for (const one of chat.messages.filter((each) => each.replyTo)) {
+			const target = conversationOf.get(one.text)?.reply_to_id;
+			assert.equal(
+				byId.get(target as string)?.text,
+				textOf.get(one.replyTo as string),
+				"reply",
+			);
 		}
 	}
-});
-
-test("a same-millisecond bucket beyond 500 is read completely before the older page", async () => {
-	const host = HOSTS.find(h => h.name === "server")!;
-	const source = Array.from({ length: 503 }, (_, i) => ({
-		id: "tie-" + i, chat: chatNames[0]!, at: at(5), body: "Fictional tie " + i,
-	}));
-	source.push({ id: "older", chat: chatNames[0]!, at: at(4), body: "Fictional older" });
-	const io = fake(source, {});
-	const run = await runOnce({
-		host, manifest: MANIFEST, streams: ["messages"], validateRecord,
-		timeRangeFieldFor: consentTimeFieldResolver("google_messages"),
-		collect: ctx => collect(ctx, io.invoke),
-	}, { positions: {}, gaps: new Map() });
-	const ids = run.messages.flatMap(m => m.type === "RECORD" ? [String(m.key)] : []);
-	assert.equal(ids.length, source.length);
-	assert.equal(new Set(ids).size, source.length);
-});
-
-for (const host of HOSTS) for (const [name, healthy] of [
-	["in the middle", [0, 11]], ["at the front", [10, 11]],
-] as const) {
-	test(`many conversations ${name} that always fail do not hide the others: ${host.name}`, async () => {
-		const chats = Array.from({ length: 12 }, (_, i) => "fictional-" + i);
-		const source = chats.map((chat, i) => ({ id: "message-" + i, chat, at: at(20 - i), body: "Fictional " + i }));
-		const failed = new Set(chats.filter((_, i) => !(healthy as readonly number[]).includes(i)));
-		const io = fake(source, {}, chats, failed);
-		const run = await runOnce({
-			host, manifest: MANIFEST, streams: ["messages"], validateRecord,
-			timeRangeFieldFor: consentTimeFieldResolver("google_messages"),
-			collect: ctx => collect(ctx, io.invoke),
-		}, { positions: {}, gaps: new Map() });
-		assert.deepEqual(run.messages.flatMap(m => m.type === "RECORD" ? [String(m.key)] : []).sort(),
-			healthy.map(i => "message-" + i).sort());
-		assert.equal(io.queries.filter(chat => failed.has(chat)).length, 10, "ten failed reads end the sync");
-		assert.ok(run.messages.some(m => m.type === "DETAIL_COVERAGE" && Number(m.covered) < Number(m.considered)));
-	});
+	const expectedFiles = source
+		.flatMap((one) => {
+			const message = conversationOf.get(one.text);
+			return (one.files ?? []).map((bytes, index) => {
+				const id = `${message?.id}_${index + 1}`;
+				const blob = {
+					blob_id: `blob-${id}`,
+					mime_type: "image/jpeg",
+					sha256: "a".repeat(64),
+					size_bytes: String(bytes).length,
+				};
+				return {
+					id,
+					message_id: message?.id,
+					conversation_id: message?.conversation_id,
+					filename: `${one.key}-${index}.jpg`,
+					content_type: blob.mime_type,
+					size_bytes: blob.size_bytes,
+					width: 10,
+					height: 10,
+					sent_at: new Date(one.ms).toISOString(),
+					content_sha256: blob.sha256,
+					hydration_status: "hydrated",
+					hydration_error: null,
+					blob_ref: blob,
+				};
+			});
+		})
+		.sort((a, b) => a.id.localeCompare(b.id));
+	assert.deepEqual(
+		[...(rows.get("attachments")?.values() ?? [])].sort((a, b) =>
+			String(a.id).localeCompare(String(b.id)),
+		),
+		expectedFiles,
+		"attachments",
+	);
+	assert.deepEqual(
+		[...files.files.values()].sort(),
+		source.flatMap((one) => one.files ?? []).sort(),
+		"files stored",
+	);
 }
 
-test("a conversation between two blocks that always fail arrives in a later sync", async () => {
-	const host = HOSTS.find(h => h.name === "server")!;
-	const chats = Array.from({ length: 24 }, (_, i) => "fictional-" + i);
-	const source = chats.map((chat, i) => ({ id: "message-" + i, chat, at: at(40 - i), body: "Fictional " + i }));
-	const healthy = [0, 11, 12, 23];
-	const failed = new Set(chats.filter((_, i) => !healthy.includes(i)));
-	const arrived = new Set<string>();
-	for (let sync = 0; sync < 60; sync++) {
-		const io = fake(source, {}, chats, failed);
-		const run = await runOnce({
-			host, manifest: MANIFEST, streams: ["messages"], validateRecord,
-			timeRangeFieldFor: consentTimeFieldResolver("google_messages"),
-			collect: ctx => collect(ctx, io.invoke),
-		}, { positions: {}, gaps: new Map() });
-		for (const m of run.messages) if (m.type === "RECORD") arrived.add(String(m.key));
-		assert.ok(io.queries.filter(chat => failed.has(chat)).length <= 20, "the failed reads of one sync stay few");
+test("random series of syncs end with every message and file once", async () => {
+	for (let seed = 1; seed <= 300; seed++) {
+		const host = HOSTS[seed % HOSTS.length] as Host;
+		try {
+			await journey(seed, host);
+		} catch (error) {
+			assert.fail(`seed ${seed} (${host.name}): ${String(error)}`);
+		}
 	}
-	assert.deepEqual([...arrived].sort(), healthy.map(i => "message-" + i).sort());
 });
