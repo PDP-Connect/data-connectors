@@ -17,6 +17,7 @@ export const CONSENT_TIME_FIELDS: Readonly<
 > = {
 	imessage: {
 		attachments: null,
+		chats: null,
 		messages: { field: "date", format: "date-time" },
 		participants: null,
 	},

@@ -13,6 +13,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
 	attachmentsSchema,
+	chatsSchema,
 	messagesSchema,
 	participantsSchema,
 	validateRecord,
@@ -176,4 +177,39 @@ test("attachments schema rejects an unknown hydration_status", () => {
 		}).success,
 		false,
 	);
+});
+
+// chats stream: one record per chat row, as emitted by emitChatRows in
+// index.ts. `id` is the chat ROWID as a string.
+const CHAT_RECORD = {
+	id: "7",
+	title: "Weekend plans",
+	service: "iMessage",
+	is_group: true,
+};
+
+test("chats schema accepts a named group record", () => {
+	const result = chatsSchema.safeParse(CHAT_RECORD);
+	assert.ok(result.success, JSON.stringify(result.error?.issues));
+});
+
+test("chats schema accepts null title, service, and is_group", () => {
+	const result = chatsSchema.safeParse({
+		id: "10",
+		title: null,
+		service: null,
+		is_group: null,
+	});
+	assert.ok(result.success, JSON.stringify(result.error?.issues));
+});
+
+test("chats schema rejects a non-numeric id", () => {
+	assert.equal(
+		chatsSchema.safeParse({ ...CHAT_RECORD, id: "chat-uuid" }).success,
+		false,
+	);
+});
+
+test("validateRecord routes chats", () => {
+	assert.equal(validateRecord("chats", CHAT_RECORD).ok, true);
 });

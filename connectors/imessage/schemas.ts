@@ -7,10 +7,11 @@
  *
  * Ground truth: the `emitRecord(...)` literals in index.ts, built from
  * SQLite rows of ~/Library/Messages/chat.db. There is no separate
- * parsers.ts; index.ts is the source of truth for all three streams:
+ * parsers.ts; index.ts is the source of truth for all four streams:
  *
  *   messages:     { id, chat_id, handle, service, is_from_me, text, date,
  *                   date_read, has_attachments }
+ *   chats:        { id, title, service, is_group }
  *   participants: { id, chat_id, handle, is_from_me }
  *   attachments:  { id, message_id, chat_id, filename, content_type,
  *                   size_bytes, content_sha256, hydration_status,
@@ -85,6 +86,17 @@ export const messagesSchema = z.object({
 });
 
 /**
+ * chats stream: one record per row of the `chat` table. `id` is the chat
+ * ROWID as a string, the same text messages.chat_id already uses.
+ */
+export const chatsSchema = z.object({
+	id: z.string().regex(NUMERIC_ID_RE, "chat id must be a numeric string"),
+	title: pdppSafeText.max(10_000).nullable(),
+	service: pdppSafeText.max(40).nullable(),
+	is_group: z.boolean().nullable(),
+});
+
+/**
  * participants stream: one record per (chat, handle) membership pair from
  * `chat_handle_join`. Semantics: mutable_state — full membership resnapshot
  * each run, not an incremental stream.
@@ -130,6 +142,7 @@ export const attachmentsSchema = z.object({
  */
 export const SCHEMAS: Record<string, z.ZodTypeAny> = {
 	messages: messagesSchema,
+	chats: chatsSchema,
 	participants: participantsSchema,
 	attachments: attachmentsSchema,
 };

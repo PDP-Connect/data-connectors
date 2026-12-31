@@ -75,11 +75,6 @@ const KNOWN_GAPS: Record<string, Exception> = {
 		gaps: ["cursor", "range"],
 		reason: "chat detail snapshot; no incremental cursor declared",
 	},
-	"imessage/messages": {
-		gaps: ["parent", "range"],
-		reason:
-			"no chat stream; participant ids identify chat/handle membership, not chat ids",
-	},
 	"perplexity/messages": {
 		gaps: ["cursor", "range"],
 		reason: "thread detail snapshot; no incremental cursor declared",

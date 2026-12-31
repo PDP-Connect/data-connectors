@@ -9,7 +9,7 @@
 	},
 	"connector_key": "imessage",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/imessage",
-	"version": "0.1.44",
+	"version": "0.1.45",
 	"display_name": "iMessage",
 	"brand": {
 		"icon": "icon.svg",
@@ -47,6 +47,7 @@
 	"streams": [
 		{
 			"name": "messages",
+			"required": true,
 			"description": "iMessage + SMS messages from ~/Library/Messages/chat.db (macOS).",
 			"display": {
 				"label": "Your iMessages",
@@ -98,10 +99,64 @@
 				"resources": true
 			},
 			"incremental": true,
+			"relationships": [
+				{
+					"name": "chat",
+					"stream": "chats",
+					"foreign_key": "chat_id",
+					"cardinality": "has_one"
+				}
+			],
 			"query": {
+				"range_filters": {
+					"date": ["gte", "gt", "lte", "lt"]
+				},
 				"search": {
 					"lexical_fields": ["text"],
 					"semantic_fields": ["text"]
+				}
+			},
+			"coverage_strategy": "snapshot_import_receipt",
+			"freshness_strategy": "manual_as_of"
+		},
+		{
+			"name": "chats",
+			"required": false,
+			"description": "Conversations from the chat table in ~/Library/Messages/chat.db (macOS). Optional: older macOS chat.db schema versions may not expose the chat table, in which case this stream degrades to a labeled SKIP_RESULT instead of failing the run.",
+			"display": {
+				"label": "Your iMessage chats",
+				"detail": "Conversation title, service, and whether it is a group chat."
+			},
+			"semantics": "mutable_state",
+			"schema": {
+				"type": "object",
+				"properties": {
+					"id": {
+						"type": "string"
+					},
+					"title": {
+						"type": ["string", "null"],
+						"x_pdpp_role": "primary-title"
+					},
+					"service": {
+						"type": ["string", "null"]
+					},
+					"is_group": {
+						"type": ["boolean", "null"]
+					}
+				},
+				"required": ["id"]
+			},
+			"primary_key": ["id"],
+			"selection": {
+				"fields": true,
+				"resources": true
+			},
+			"incremental": false,
+			"query": {
+				"search": {
+					"lexical_fields": ["title"],
+					"semantic_fields": ["title"]
 				}
 			},
 			"coverage_strategy": "snapshot_import_receipt",
@@ -227,6 +282,7 @@
 	"reason_display_messages": {
 		"attachment_tables_missing": "Your Messages database is missing attachment data we need",
 		"chat_handle_join_table_missing": "Your Messages database is missing chat-participant data we need",
-		"chat_message_join_table_missing": "Your Messages database is missing conversation links we need"
+		"chat_message_join_table_missing": "Your Messages database is missing conversation links we need",
+		"chat_table_missing": "Your Messages database is missing conversation data we need"
 	}
 }

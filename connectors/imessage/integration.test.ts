@@ -1805,6 +1805,10 @@ test("imessage.json declares incremental:false for attachments and participants,
 	};
 	const byName = new Map(manifest.streams.map((s) => [s.name, s]));
 
+	const chats = byName.get("chats");
+	assert.ok(chats, "expected a chats stream in imessage.json");
+	assert.equal(chats.incremental, false);
+
 	const participants = byName.get("participants");
 	assert.ok(participants, "expected a participants stream in imessage.json");
 	assert.equal(participants.incremental, false);
@@ -2136,10 +2140,17 @@ test("full refresh replays older messages from a saved position", async () => {
 	assert.deepEqual(first.texts, { old: "old", newest: "newest" });
 	const ordinary = await syncMessages(messages, first.position);
 	assert.deepEqual(ordinary.texts, { newest: "newest" });
-	const refreshed = await syncMessages(messages, first.position, "full_refresh");
+	const refreshed = await syncMessages(
+		messages,
+		first.position,
+		"full_refresh",
+	);
 	assert.deepEqual(refreshed.texts, first.texts);
 	assert.deepEqual(refreshed.position, first.position);
-	assert.deepEqual((await syncMessages(messages, refreshed.position)).texts, ordinary.texts);
+	assert.deepEqual(
+		(await syncMessages(messages, refreshed.position)).texts,
+		ordinary.texts,
+	);
 });
 
 test("messages that arrive late or change later are collected; old known ones are not read again", async () => {
@@ -2217,7 +2228,10 @@ test("equal undated counts do not hide a newly readable message", async () => {
 	const second = await syncMessages(after, savedAfter(first));
 	assert.equal(second.texts.late, "late");
 	assert.equal(second.position?.undated, first.position?.undated);
-	assert.notEqual(second.position?.undated_signature, first.position?.undated_signature);
+	assert.notEqual(
+		second.position?.undated_signature,
+		first.position?.undated_signature,
+	);
 	const third = await syncMessages(after, savedAfter(second));
 	assert.deepEqual(third.texts, { newest: "newest" });
 	const legacy = { ...first.position };
@@ -2226,7 +2240,6 @@ test("equal undated counts do not hide a newly readable message", async () => {
 	assert.equal(migrated.texts.late, "late");
 	assert.deepEqual(migrated.position, second.position);
 });
-
 
 test("another Mac's database is read whole, also when it has more rows", async () => {
 	const first = await syncMessages([
@@ -2283,4 +2296,243 @@ test("a database that cannot be opened names Full Disk Access", async () => {
 	const done = result.messages.findLast((msg) => msg.type === "DONE");
 	assert.ok(done?.type === "DONE");
 	assert.match(done.error?.message ?? "", /Full Disk Access/);
+});
+
+// ─── chats stream ────────────────────────────────────────────────────────────
+
+const CHAT_T0 = appleSecFromUnixMs(Date.parse("2024-06-05T13:00:00.000Z"));
+
+function chatFixtureMessage(chatId: number | null): FixtureMessage {
+	return {
+		chatId,
+		dateAppleSec: CHAT_T0,
+		guid: "MSG-CHAT-1",
+		handleRowid: 10,
+		isFromMe: false,
+		rowid: 1,
+		text: "invented",
+	};
+}
+
+test("iMessage chats: a named group uses its display name and the message chat_id", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			chats: [
+				{
+					chatIdentifier: "chat-room-7",
+					displayName: "Weekend plans",
+					rowid: 7,
+					serviceName: "iMessage",
+					style: 43,
+				},
+			],
+			handles: [
+				{ id: "carol@example.com", rowid: 12 },
+				{ id: "alice@example.com", rowid: 10 },
+				{ id: "bob@example.com", rowid: 11 },
+			],
+			memberships: [
+				{ chatId: 7, handleRowid: 10 },
+				{ chatId: 7, handleRowid: 11 },
+				{ chatId: 7, handleRowid: 12 },
+			],
+			messages: [chatFixtureMessage(7)],
+		});
+		const result = await runImessage(dbPath, ["messages", "chats"]);
+		assert.deepEqual(records(result.messages, "chats"), [
+			{
+				id: "7",
+				title: "Weekend plans",
+				service: "iMessage",
+				is_group: true,
+			},
+		]);
+		assert.equal(records(result.messages, "messages")[0]?.chat_id, "7");
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage chats: an unnamed one-to-one chat is titled by its participant", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			chats: [
+				{
+					chatIdentifier: "+15550001111",
+					displayName: "",
+					rowid: 3,
+					serviceName: "SMS",
+					style: 45,
+				},
+			],
+			handles: [{ id: "alice@example.com", rowid: 10 }],
+			memberships: [{ chatId: 3, handleRowid: 10 }],
+			messages: [chatFixtureMessage(3)],
+		});
+		const result = await runImessage(dbPath, ["chats"]);
+		assert.deepEqual(records(result.messages, "chats"), [
+			{
+				id: "3",
+				title: "alice@example.com",
+				service: "SMS",
+				is_group: false,
+			},
+		]);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage chats: a chat without participants falls back to its identifier, then null", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			chats: [{ chatIdentifier: "room-9", rowid: 9, style: 43 }, { rowid: 10 }],
+			messages: [chatFixtureMessage(9)],
+		});
+		const result = await runImessage(dbPath, ["chats"]);
+		assert.deepEqual(records(result.messages, "chats"), [
+			{ id: "9", title: "room-9", service: null, is_group: true },
+			{ id: "10", title: null, service: null, is_group: null },
+		]);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage chats: a missing chat table is a labelled skip, not a failed run", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			includeChatTable: false,
+			messages: [chatFixtureMessage(1)],
+		});
+		const result = await runImessage(dbPath, ["messages", "chats"]);
+		assert.equal(records(result.messages, "messages").length, 1);
+		assert.deepEqual(records(result.messages, "chats"), []);
+		const skip = skips(result.messages).find((s) => s.stream === "chats");
+		assert.equal(skip?.reason, "chat_table_missing");
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage chats: a missing display_name column still titles from participants", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			chats: [{ rowid: 4, serviceName: "iMessage", style: 45 }],
+			handles: [{ id: "bob@example.com", rowid: 11 }],
+			memberships: [{ chatId: 4, handleRowid: 11 }],
+			messages: [chatFixtureMessage(4)],
+			omitChatColumns: ["display_name"],
+		});
+		const result = await runImessage(dbPath, ["chats"]);
+		assert.deepEqual(records(result.messages, "chats"), [
+			{
+				id: "4",
+				title: "bob@example.com",
+				service: "iMessage",
+				is_group: false,
+			},
+		]);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage chats: an unchanged list is sent once and not again", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			chats: [{ displayName: "Weekend plans", rowid: 7, style: 43 }],
+			messages: [chatFixtureMessage(7)],
+		});
+		const first = await runImessage(dbPath, ["chats"]);
+		assert.equal(records(first.messages, "chats").length, 1);
+		const firstState = states(first.messages).find((s) => s.stream === "chats");
+		assert.ok(firstState, "expected a chats STATE checkpoint");
+
+		const second = await runImessage(
+			dbPath,
+			["chats"],
+			{},
+			{
+				chats: firstState.cursor as Record<string, unknown>,
+			},
+		);
+		assert.deepEqual(records(second.messages, "chats"), []);
+
+		const refreshed = await runImessage(
+			dbPath,
+			["chats"],
+			{},
+			{ chats: firstState.cursor as Record<string, unknown> },
+			undefined,
+			"full_refresh",
+		);
+		assert.equal(records(refreshed.messages, "chats").length, 1);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage chats: a request for only messages sends no chats", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			chats: [{ displayName: "Weekend plans", rowid: 7, style: 43 }],
+			messages: [chatFixtureMessage(7)],
+		});
+		const result = await runImessage(dbPath, ["messages"]);
+		assert.equal(records(result.messages, "messages").length, 1);
+		assert.deepEqual(records(result.messages, "chats"), []);
+		assert.equal(
+			states(result.messages).some((s) => s.stream === "chats"),
+			false,
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage chats: a request for only chats sends no messages", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			chats: [{ displayName: "Weekend plans", rowid: 7, style: 43 }],
+			messages: [chatFixtureMessage(7)],
+		});
+		const result = await runImessage(dbPath, ["chats"]);
+		assert.equal(records(result.messages, "chats").length, 1);
+		assert.deepEqual(records(result.messages, "messages"), []);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
+test("iMessage chats: a message with no chat keeps a null chat_id", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			chats: [{ displayName: "Weekend plans", rowid: 7, style: 43 }],
+			messages: [chatFixtureMessage(null)],
+		});
+		const result = await runImessage(dbPath, ["messages", "chats"]);
+		assert.equal(records(result.messages, "messages")[0]?.chat_id, null);
+		assert.equal(records(result.messages, "chats").length, 1);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
 });

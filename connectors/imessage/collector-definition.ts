@@ -31,6 +31,7 @@ import type { LocalCollectorDefinition } from "@pdpp/connector-protocol/collecto
 
 export const IMESSAGE_DEFAULT_STREAMS = [
 	"messages",
+	"chats",
 	"participants",
 	"attachments",
 ] as const;
