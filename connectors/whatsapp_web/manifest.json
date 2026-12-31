@@ -90,14 +90,14 @@
 					"label": "I lost the 64-digit key",
 					"platform": "mobile",
 					"posture": "advanced",
-					"detail": "WhatsApp can’t show it again, and this backup can’t be opened without it. To get a new key, turn the encrypted backup off and on again. WhatsApp’s own guide shows how. Backups you already have stay locked with the old one.",
+					"detail": "WhatsApp can’t show it again, and this backup can’t be opened without it. WhatsApp’s own guide says how to get a new key. Backups you already have stay locked with the old one.",
 					"help_url": "https://faq.whatsapp.com/490592613091019"
 				},
 				{
 					"label": "My backup has a password or a passkey",
 					"platform": "mobile",
 					"posture": "advanced",
-					"detail": "This import can’t open that. It needs the 64-digit key. Turn the encrypted backup off and on again, and choose the key. WhatsApp’s own guide shows how. Your chats stay on the phone. Backups you already have stay locked with the old password or passkey.",
+					"detail": "This import can’t open that. It needs the 64-digit key. WhatsApp’s own guide says how to change it. Your chats stay on the phone. Backups you already have stay locked with the old password or passkey.",
 					"help_url": "https://faq.whatsapp.com/490592613091019"
 				},
 				{

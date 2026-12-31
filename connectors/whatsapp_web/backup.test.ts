@@ -1592,6 +1592,8 @@ test("the import page's words, its file and its folder point at what the sync re
 		"Add your photos and videos",
 		"Use a computer instead",
 	]);
+	// A new backup replaces the old one, which may be the only copy of old chats.
+	assert.doesNotMatch(JSON.stringify(manifest.setup), /off and on|turn it off/i);
 	// The one text field that a chosen file fills in; a saved path stays valid.
 	assert.deepEqual(
 		capture.fields
