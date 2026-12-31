@@ -538,7 +538,7 @@ export class ChatGptRateLimitDensityTracker {
 // cold-start pacing, AIMD speed-up on clean success, retry-budget protection,
 // and source-pressure deferral on real throttling. The size cap is an explicit
 // OPT-IN owner/system envelope (default Infinity = off). The time cap is the
-// shared 18 minutes of `startRunWallClockBudget`, because positions are saved
+// shared limit of `startRunWallClockBudget`, because positions are saved
 // only when a run ends: a run that is cut short loses them. See
 // `openChatGptRunBudget`.
 const CHATGPT_MAX_DETAIL_FETCHES_PER_RUN_ENV =
@@ -659,7 +659,7 @@ export function resolveChatGptMaxDetailFetchesPerRun(
  * before deferring the remaining tail as resumable DETAIL_GAP records.
  *
  * Unset or any value <= 0 returns Infinity. `openChatGptRunBudget` puts the
- * shared 18 minutes in place of an unset value; a value <= 0 turns the limit
+ * shared limit in place of an unset value; a value <= 0 turns the limit
  * off. The single authored safety number is the rate ceiling
  * (PDPP_CHATGPT_PACING_MIN_INTERVAL_MS). The budget spans the gap-recovery pass and the forward-walk pass
  * of a single run.
