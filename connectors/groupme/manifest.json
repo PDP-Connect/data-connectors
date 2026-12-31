@@ -9,7 +9,7 @@
 	},
 	"connector_key": "groupme",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-	"version": "0.1.46",
+	"version": "0.1.47",
 	"display_name": "GroupMe",
 	"brand": {
 		"icon": "icon.svg",
@@ -224,7 +224,18 @@
 			},
 			"incremental": true,
 			"required": true,
+			"relationships": [
+				{
+					"name": "group",
+					"stream": "groups",
+					"foreign_key": "group_id",
+					"cardinality": "has_one"
+				}
+			],
 			"query": {
+				"range_filters": {
+					"created_at": ["gte", "gt", "lte", "lt"]
+				},
 				"search": {
 					"lexical_fields": ["name", "text"],
 					"semantic_fields": ["text"]
@@ -360,7 +371,18 @@
 			},
 			"incremental": false,
 			"required": true,
+			"relationships": [
+				{
+					"name": "chat",
+					"stream": "direct_messages",
+					"foreign_key": "chat_id",
+					"cardinality": "has_one"
+				}
+			],
 			"query": {
+				"range_filters": {
+					"created_at": ["gte", "gt", "lte", "lt"]
+				},
 				"search": {
 					"lexical_fields": ["name", "text"],
 					"semantic_fields": ["text"]

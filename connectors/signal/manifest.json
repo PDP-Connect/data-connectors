@@ -9,7 +9,7 @@
 	},
 	"connector_key": "signal",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/signal",
-	"version": "0.1.9",
+	"version": "0.1.10",
 	"display_name": "Signal",
 	"brand": {
 		"icon": "icon.svg",
@@ -109,7 +109,18 @@
 				"resources": true
 			},
 			"incremental": true,
+			"relationships": [
+				{
+					"name": "conversation",
+					"stream": "conversations",
+					"foreign_key": "conversation_id",
+					"cardinality": "has_one"
+				}
+			],
 			"query": {
+				"range_filters": {
+					"sent_at": ["gte", "gt", "lte", "lt"]
+				},
 				"search": {
 					"lexical_fields": ["body", "sender"],
 					"semantic_fields": ["body"]
