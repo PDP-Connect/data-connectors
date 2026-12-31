@@ -35,15 +35,16 @@
 	"capabilities": {
 		"human_interaction": ["manual_action"],
 		"refresh_policy": {
-			"recommended_mode": "manual",
+			"recommended_mode": "automatic",
 			"minimum_interval_seconds": 3600,
 			"recommended_interval_seconds": 86400,
 			"maximum_staleness_seconds": 604800,
 			"interaction_posture": "manual_action_likely",
 			"rate_limit_sensitivity": "medium",
 			"bot_detection_sensitivity": "medium",
-			"background_safe": false,
-			"rationale": "Your phone answers every request, so it must be on and online during a sync, and it uploads each file over its own connection. The first run, and an expired sign-in, need you to sign in and pair in the browser. Nothing is sent, deleted or marked as read."
+			"background_safe": true,
+			"assisted_after_owner_auth": true,
+			"rationale": "You sign in and pair once in the browser; later syncs use that pairing and run without you. A sync asks for you only when Google has ended the pairing. Your phone answers every request, so it must be on and online during a sync, and it uploads each file over its own connection; once a day keeps that small. If the phone does not answer, the next sync tries again. Nothing is sent, deleted or marked as read."
 		},
 		"public_listing": {
 			"tier": "development",
