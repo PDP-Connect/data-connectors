@@ -1580,6 +1580,18 @@ test("the import page's words, its file and its folder point at what the sync re
 			(step: Record<string, unknown>) => step.label && step.detail,
 		),
 	);
+	// An import page shows the primary steps before the file, the first secondary
+	// one as the folder part, the second as the way over a computer, and the
+	// rest as help. It numbers the steps itself.
+	const labels = (posture: string) =>
+		upload.acquisition_methods
+			.filter((step: { posture: string }) => step.posture === posture)
+			.map((step: { label: string }) => step.label);
+	assert.deepEqual(labels("primary"), ["Make a backup"]);
+	assert.deepEqual(labels("secondary"), [
+		"Add your photos and videos",
+		"Use a computer instead",
+	]);
 	// The one text field that a chosen file fills in; a saved path stays valid.
 	assert.deepEqual(
 		capture.fields
