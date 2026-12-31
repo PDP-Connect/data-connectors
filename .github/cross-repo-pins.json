@@ -11,8 +11,8 @@
     "pdpp": {
       "owner": "PDP-Connect",
       "repo": "pdpp",
-      "sha": "1862acfcc8789d6d91f279916e927721e0624a64",
-      "note": "Supersedes pinned SHA 1862acfcc8789d6d91f279916e927721e0624a64 with 1862acfcc8789d6d91f279916e927721e0624a64 on main. This pin backs drift jobs (d) reference-contract."
+      "sha": "9ab9650f09855f9d3923c35b3b006682808a9324",
+      "note": "Supersedes pinned SHA 1862acfcc8789d6d91f279916e927721e0624a64 with 9ab9650f09855f9d3923c35b3b006682808a9324 on main. This pin backs drift jobs (d) reference-contract."
     }
   }
 }
