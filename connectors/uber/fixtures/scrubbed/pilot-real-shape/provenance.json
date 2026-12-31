@@ -1,0 +1,7 @@
+{
+	"format": "pdpp.fixture-provenance/1",
+	"class": "synthetic",
+	"labeled_by": "connector contributor (AI-assisted)",
+	"labeled_at": "2026-12-01",
+	"note": "Field shapes, null patterns and format classes follow the rows previously committed at this path; every timestamp, money amount, distance and duration is invented, and ids, addresses and driver names stay [REDACTED_*] placeholders. Platform vocabulary (status, product_type, currency code, fare_breakdown labels, some of which name a jurisdiction or airport) is kept as the connector emits it."
+}
