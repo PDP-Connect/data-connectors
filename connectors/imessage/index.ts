@@ -304,8 +304,8 @@ function tableExists(db: DatabaseSync, table: string): boolean {
 function tableColumns(db: DatabaseSync, table: string): Set<string> {
 	const rows = db
 		.prepare("SELECT name FROM pragma_table_info(?)")
-		.all(table) as { name: string }[];
-	return new Set(rows.map((row) => row.name));
+		.iterate(table) as IterableIterator<{ name: string }>;
+	return new Set(Array.from(rows, (row) => row.name));
 }
 
 export interface MessageRangeQuery {
@@ -758,7 +758,7 @@ async function emitParticipantRows({
 }
 
 /** Every row of the chat table. A column that is missing here reads as null. */
-function readChatRows(db: DatabaseSync): ChatRow[] {
+function readChatRows(db: DatabaseSync): IterableIterator<ChatRow> {
 	const columns = tableColumns(db, "chat");
 	const column = (name: string) => (columns.has(name) ? `c.${name}` : "NULL");
 	return db
@@ -772,7 +772,7 @@ function readChatRows(db: DatabaseSync): ChatRow[] {
         ORDER BY c.ROWID ASC
       `,
 		)
-		.all() as unknown as ChatRow[];
+		.iterate() as IterableIterator<ChatRow>;
 }
 
 /** The other people in each chat, sorted, each once. */
@@ -796,7 +796,7 @@ function nonEmpty(value: unknown): string | null {
 
 function chatRecords(db: DatabaseSync): (RecordData & { id: string })[] {
 	const handles = readChatHandles(db);
-	return readChatRows(db).map((row) => ({
+	return Array.from(readChatRows(db), (row) => ({
 		id: String(row.id),
 		title:
 			nonEmpty(row.display_name) ??
