@@ -10,7 +10,7 @@
 	},
 	"connector_key": "google-messages",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-	"version": "1.0.1",
+	"version": "1.0.2",
 	"display_name": "Google Messages",
 	"brand": {
 		"icon": "icon.svg",
@@ -548,7 +548,7 @@
 					},
 					"hydration_error": {
 						"type": ["string", "null"],
-						"description": "Why a file is not here. 'not_ready' means your phone has not handed it over yet; with 'missing', three syncs in a row asked in vain, and it is not asked for again. 'phone_not_answering', 'source_unavailable' and 'source_unreadable' mean it could not be fetched. A value that starts with 'upload_' means the server did not store it. Empty for every other file."
+						"description": "Why a file is not here. 'not_ready' means your phone has not handed it over yet; with 'missing', three syncs in a row asked in vain, and it is not asked for again. 'phone_not_answering', 'source_unavailable' and 'source_unreadable' mean it could not be fetched. A source_unreadable file with no source-reported size becomes missing after three unsuccessful syncs. A value that starts with 'upload_' means the server did not store it. Empty for every other file."
 					},
 					"blob_ref": {
 						"type": ["object", "null"],

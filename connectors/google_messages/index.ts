@@ -3,7 +3,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 /**
- * PDPP Google Messages connector (v1.0.1).
+ * PDPP Google Messages connector (v1.0.2).
  *
  * Copies the person's SMS, MMS and RCS conversations, messages and files from
  * their Android phone, through Google's own "Messages for web" in their signed-in

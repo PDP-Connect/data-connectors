@@ -58,6 +58,9 @@ const REFUSALS_IN_A_ROW = 5;
 /** So many syncs ask for a file that the phone does not hand over. */
 const NOT_READY_TRIES = 3;
 
+/** Bound the largest single file held in page memory. */
+const MAX_PAGE_FILE_BYTES = 512 * 1024 * 1024;
+
 /**
  * `tries`: syncs in a row without the file from the phone; absent is one.
  * `isStored`: a record of it is stored that nothing but the file may replace.
@@ -216,7 +219,8 @@ function makeSender(
 	upload: ReferenceBlobUploadFn,
 	counts: Record<"failed" | "hydrated" | "missing" | "too_large", number>,
 ) {
-	const { ctx, phone, budget, maxBytes } = files;
+	const { ctx, phone, budget } = files;
+	const maxBytes = Math.min(files.maxBytes, MAX_PAGE_FILE_BYTES);
 	const range = ctx.requested.get("attachments")?.time_range;
 	const until = range?.until;
 	const since = range?.since === undefined ? null : Date.parse(range.since);
@@ -371,13 +375,17 @@ function makeSender(
 			// One that fails again goes to the end, so others are tried first.
 			const before = at.retry.findIndex(([known]) => known === id);
 			const [earlier] = before === -1 ? [] : at.retry.splice(before, 1);
-			// Only "not ready" is counted: an upload or a network heals.
+			// Count no-size unreadable files like not ready; sized files may recover.
+			const retryError = record.hydration_error;
 			const tries =
-				record.hydration_error === "not_ready"
+				retryError === "not_ready" ||
+				(retryError === "source_unreadable" && file.source.sizeBytes === null)
 					? (earlier ? (earlier[2] ?? 1) : 0) + 1
 					: 0;
 			if (tries >= NOT_READY_TRIES)
-				record = attachmentRecord(file, "missing", { error: "not_ready" });
+				record = attachmentRecord(file, "missing", {
+					error: String(retryError),
+				});
 			const status = record.hydration_status as keyof typeof counts;
 			counts[status] += 1;
 			// Stored by an earlier place: only the file itself may replace that.

@@ -415,3 +415,42 @@ for (const [status, lose] of [
 				assert.equal(statusOf(run, "f0"), "hydrated", host.name);
 		}
 	});
+
+test("unreadable files without a reported size stop after three syncs", async () => {
+	const run = new Run([
+		{
+			address: A,
+			messages: [msg("f0", ago(10), { files: ["one"], fileSizes: [null] })],
+		},
+	]);
+	run.phone.fail("source_unreadable", 10, (one) => one.kind === "original");
+	for (let sync = 0; sync < 2; sync++) {
+		await run.sync();
+		assert.deepEqual(state(run), ["failed", "source_unreadable"]);
+	}
+	await run.sync();
+	assert.deepEqual(state(run), ["missing", "source_unreadable"]);
+	await run.sync();
+	assert.equal(originals(run), 0);
+});
+
+test("unreadable files with a reported size remain retryable", async () => {
+	const run = new Run([manyFiles(1, 10)]);
+	run.phone.fail("source_unreadable", 10, (one) => one.kind === "original");
+	for (let sync = 0; sync < 5; sync++) {
+		await run.sync();
+		assert.deepEqual(state(run), ["failed", "source_unreadable"]);
+		assert.equal(originals(run), 1);
+	}
+});
+
+test("the file request cannot exceed the connector's memory ceiling", async () => {
+	const ceiling = 512 * 1024 * 1024;
+	const run = new Run([manyFiles(1, 10)]);
+	run.phone.fetchOriginal = async (_message, _part, maxBytes) => {
+		assert.equal(maxBytes, ceiling);
+		return { kind: "too_large", sizeBytes: ceiling + 1 };
+	};
+	await run.sync({ maxFileBytes: ceiling * 2 });
+	assert.equal(oneFile(run)?.hydration_status, "too_large");
+});

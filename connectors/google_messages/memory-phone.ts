@@ -33,6 +33,8 @@ export interface MemoryMessage {
 	reaction?: string;
 	/** `null`: the phone no longer has the file. */
 	files?: (string | null)[];
+	/** Explicit source-reported sizes, including unknown (null). */
+	fileSizes?: (number | null)[];
 }
 
 export interface MemoryChat {
@@ -149,7 +151,10 @@ export class MemoryPhone implements Phone {
 				filename: `${message.key}-${index}.jpg`,
 				height: 10,
 				partRowId: this.row("part", `${message.key}:${index}`),
-				sizeBytes: bytes?.length ?? 4,
+				sizeBytes:
+					message.fileSizes?.length && index < message.fileSizes.length
+						? (message.fileSizes[index] ?? null)
+						: (bytes?.length ?? 4),
 				width: 10,
 			})),
 			link: null,
