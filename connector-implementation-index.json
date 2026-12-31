@@ -16029,7 +16029,7 @@
 				},
 				"connector_key": "google-messages",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-				"version": "1.0.0",
+				"version": "1.0.1",
 				"display_name": "Google Messages",
 				"brand": {
 					"icon": "icon.svg",
