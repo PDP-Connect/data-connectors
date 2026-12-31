@@ -278,3 +278,19 @@ test("a sender id counts only when it leads to a record with a title", () => {
 		["actor"],
 	);
 });
+
+test("WhatsApp's sender id, which no field name gives away, leads to the contact", () => {
+	const { streams } = JSON.parse(
+		readFileSync(manifestPath("whatsapp_web"), "utf8"),
+	) as Manifest;
+	const messages = streams.find((stream) => stream.name === "messages");
+	assert.equal(messages?.schema?.properties?.author?.x_pdpp_role, "actor");
+	assert.ok(
+		messages?.relationships?.some(
+			(relation) =>
+				relation.cardinality === "has_one" &&
+				relation.foreign_key === "author" &&
+				relation.stream === "contacts",
+		),
+	);
+});

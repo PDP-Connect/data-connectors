@@ -2405,6 +2405,32 @@ test("iMessage chats: a chat without participants falls back to its identifier, 
 	}
 });
 
+test("iMessage chats: a name that is not text is passed over and the run goes on", async () => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
+	const dbPath = join(dir, "chat.db");
+	try {
+		buildChatDbFixture(dbPath, {
+			chats: [
+				{
+					chatIdentifier: "room-9",
+					displayName: new Uint8Array([1, 2]),
+					rowid: 9,
+				},
+				{ displayName: "Next", rowid: 10 },
+			],
+			messages: [chatFixtureMessage(9)],
+		});
+		const result = await runImessage(dbPath, ["messages", "chats"]);
+		assert.equal(records(result.messages, "messages").length, 1);
+		assert.deepEqual(
+			records(result.messages, "chats").map((chat) => chat.title),
+			["room-9", "Next"],
+		);
+	} finally {
+		await rm(dir, { force: true, recursive: true });
+	}
+});
+
 test("iMessage chats: a missing chat table is a labelled skip, not a failed run", async () => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-imessage-"));
 	const dbPath = join(dir, "chat.db");

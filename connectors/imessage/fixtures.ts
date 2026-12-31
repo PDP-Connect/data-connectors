@@ -46,7 +46,7 @@ export interface FixtureHandle {
 
 export interface FixtureChat {
 	chatIdentifier?: string | null;
-	displayName?: string | null;
+	displayName?: string | Uint8Array | null;
 	rowid: number;
 	serviceName?: string | null;
 	style?: number | null;
@@ -196,7 +196,7 @@ function insertChats(db: Database.Database, opts: ChatDbFixtureOptions): void {
 	const chats: FixtureChat[] =
 		opts.chats ?? (opts.chatIds ?? []).map((rowid) => ({ rowid }));
 	for (const chat of chats) {
-		const values: Record<string, string | number | null> = {
+		const values: Record<string, string | number | Uint8Array | null> = {
 			chat_identifier: chat.chatIdentifier ?? null,
 			display_name: chat.displayName ?? null,
 			service_name: chat.serviceName ?? null,

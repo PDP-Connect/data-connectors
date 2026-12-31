@@ -791,8 +791,9 @@ function* chatParticipantHandles(
 	if (current) yield current;
 }
 
-function nonEmpty(value: string | null): string | null {
-	return value?.trim() ? value : null;
+// SQLite can hold any type in a column, whatever its declared type is.
+function nonEmpty(value: unknown): string | null {
+	return typeof value === "string" && value.trim() ? value : null;
 }
 
 async function emitChatRows({
