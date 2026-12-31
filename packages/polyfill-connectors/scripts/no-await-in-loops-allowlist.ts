@@ -9548,7 +9548,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/test-fixtures/scenario-record-har-stub-connector.ts",
-			line: 190,
+			line: 217,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "collect(): stub items are emitted as RECORDs in fetched-response order, mirroring scenario-cli-stub-connector.ts's identical loop",

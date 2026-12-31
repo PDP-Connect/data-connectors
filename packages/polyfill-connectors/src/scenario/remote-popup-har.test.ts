@@ -2,11 +2,21 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, stat, writeFile } from "node:fs/promises";
+import { spawnSync } from "node:child_process";
+import {
+	chmod,
+	mkdtemp,
+	readdir,
+	readFile,
+	rm,
+	stat,
+	writeFile,
+} from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import test, { type TestContext } from "node:test";
 import type { BrowserContext, Page, Request } from "playwright";
+import { printMissedRequests } from "../../bin/scenario-record.ts";
 import {
 	checkPopupRecording,
 	type PopupCheck,
@@ -74,14 +84,22 @@ function fakePage({ closed = false, loads = true, names = [] }: Look = {}) {
 }
 
 /** As Playwright reports it: a new window's first request has no page yet. */
-function request(url: string, page: unknown, navigation = true): Request {
+function request(
+	url: string,
+	page: unknown,
+	navigation = true,
+	redirected = false,
+): Request {
+	const framed = page as { mainFrame?: () => object } | null;
+	const main = framed?.mainFrame?.();
 	return {
 		frame: () => {
 			if (!page) {
 				throw new Error("Frame for this navigation request is not available");
 			}
-			return { page: () => page };
+			return Object.assign(main ?? {}, { page: () => page });
 		},
+		redirectedFrom: () => (redirected ? {} : null),
 		isNavigationRequest: () => navigation,
 		url: () => url,
 	} as unknown as Request;
@@ -109,8 +127,12 @@ async function tracking({ attaches = true, limitMs = 1000 } = {}) {
 			(await popups.finish())(new Set(held)),
 		opener,
 		popup: (page: ReturnType<typeof fakePage>) => opener.emit("popup", page),
-		report: (url: string, page: unknown = null, navigation = true) =>
-			context.emit("request", request(url, page, navigation)),
+		report: (
+			url: string,
+			page: unknown = null,
+			navigation = true,
+			redirected = false,
+		) => context.emit("request", request(url, page, navigation, redirected)),
 	};
 }
 
@@ -183,6 +205,142 @@ test("lists an address asked for more often than a new window requested it", asy
 		missed: [at("/twice"), at("/elsewhere"), at("/unrecorded")],
 		notChecked: false,
 	});
+});
+
+test("an earlier window's request and reload do not vouch for a later one", async () => {
+	const run = await tracking();
+	const first = fakePage();
+	run.ask(at("/sign-in"));
+	run.report(at("/sign-in"));
+	first.open(at("/sign-in"));
+	run.popup(first);
+	// A reload of the first window.
+	run.report(at("/sign-in"), first);
+	const second = fakePage({ names: [at("/sign-in"), at("/app.js")] });
+	run.ask(at("/sign-in"));
+	second.open(at("/sign-in"));
+	run.popup(second);
+	// Its own later reload does not make up for the page that was missed.
+	run.report(at("/sign-in"), second);
+
+	assert.deepEqual(await run.check(at("/sign-in")), {
+		missed: [at("/sign-in"), at("/app.js")],
+		notChecked: false,
+	});
+});
+
+test("a new window counts its first navigation, and no other", async () => {
+	const run = await tracking();
+	// A redirect's later step, before Playwright has made the window.
+	run.report(at("/target"), null, true, true);
+	const blank = fakePage();
+	run.popup(blank);
+	// A frame in it, then two navigations before it shows either.
+	const { mainFrame } = blank;
+	blank.mainFrame = () => ({ url: () => "about:blank" });
+	run.report(at("/framed"), blank);
+	blank.mainFrame = mainFrame;
+	run.report(at("/first"), blank);
+	run.report(at("/second"), blank);
+	for (const path of ["/target", "/framed", "/first", "/second"]) {
+		run.ask(at(path));
+	}
+
+	const held = ["/target", "/framed", "/first", "/second"].map(at);
+	assert.deepEqual((await run.check(...held)).missed, [
+		at("/target"),
+		at("/framed"),
+		at("/second"),
+	]);
+});
+
+test("watching a page ends at the time limit, and the run goes on", async () => {
+	const { context, tabs } = fakeContext("unused.har");
+	context.newCDPSession = () => new Promise(() => undefined);
+	checkPopupRecording(context, 20);
+	await context.routeFromHAR("unused.har", RECORDING);
+	await context.newPage();
+	await tabs[0]?.goto(at("/run"));
+});
+
+test("a page that could not be watched in time counts as not checked", async () => {
+	const popups = trackRunOwnedPopups(
+		{
+			newCDPSession: () => new Promise(() => undefined),
+			on: events().on,
+		} as unknown as Pick<BrowserContext, "newCDPSession" | "on">,
+		20,
+	);
+	await popups.watch(fakePage() as unknown as Page);
+
+	assert.equal((await popups.finish())(new Set()).notChecked, true);
+});
+
+test("a check that cannot be written leaves the recording as it was", {
+	skip: process.platform === "win32",
+}, async (t) => {
+	const path = await harDir(t);
+	const before = JSON.stringify({
+		log: { entries: [], comment: "x".repeat(4000) },
+	});
+	await writeFile(path, before);
+	const module = new URL("./remote-popup-har.ts", import.meta.url).href;
+	// A file size limit of 1 KiB, as a full disk: the write stops partway.
+	const script = `
+			process.on("SIGXFSZ", () => {});
+			const { writeCheckToHarFile } = await import(${JSON.stringify(module)});
+			await writeCheckToHarFile(${JSON.stringify(path)}, () => ({ missed: [], notChecked: true }))
+				.catch((error) => process.stdout.write(error.code));
+		`;
+	const child = spawnSync(
+		"bash",
+		[
+			"-c",
+			'ulimit -f 1; exec "$0" --input-type=module -e "$1"',
+			process.execPath,
+			script,
+		],
+		{ encoding: "utf8" },
+	);
+
+	assert.equal(child.stdout, "EFBIG", child.stderr);
+	assert.equal(await readFile(path, "utf8"), before);
+	assert.deepEqual(await readdir(dirname(path)), ["run.har"]);
+});
+
+test("rewriting a recording keeps who may read it", async (t) => {
+	const path = await harDir(t);
+	captureStderr(t);
+	await writeFile(path, '{ "log": { "entries": [] } }');
+	await chmod(path, 0o600);
+
+	await writeCheckToHarFile(path, answer({ missed: [], notChecked: true }));
+
+	assert.equal((await stat(path)).mode & 0o777, 0o600);
+	assert.deepEqual(await readdir(dirname(path)), ["run.har"]);
+});
+
+test("error text on stderr does not quote the recording", async (t) => {
+	const path = await harDir(t);
+	const stderr = captureStderr(t);
+	await writeFile(path, "secret-token-value");
+
+	await writeCheckToHarFile(path, answer(QUIET));
+
+	assert.doesNotMatch(stderr(), /secret/);
+});
+
+test("an unreadable recording is reported, not thrown, in the summary", (t) => {
+	let stdout = "";
+	t.mock.method(process.stdout, "write", (chunk: unknown) => {
+		stdout += String(chunk);
+		return true;
+	});
+
+	printMissedRequests("/nonexistent/run.har");
+
+	t.mock.restoreAll();
+	assert.match(stdout, /COULD NOT BE CHECKED/);
 });
 
 test("a window that closed before the look cannot be checked", async () => {

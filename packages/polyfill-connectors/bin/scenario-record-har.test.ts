@@ -698,3 +698,32 @@ test("scenario-record --record-har: says plainly that a recording is incomplete"
 		rmSync(tmpDir, { recursive: true, force: true });
 	}
 });
+
+test("scenario-record --record-har: a warning from closing the recording reaches the user", async () => {
+	const tmpDir = mkdtempSync(join(tmpdir(), "scenario-record-har-close-"));
+	const provider = await startStubProvider();
+	try {
+		const result = runRecordCli(
+			[
+				"har-stub",
+				"--entrypoint",
+				HAR_STUB_CONNECTOR_PATH,
+				"--runs",
+				"1",
+				"--record-har",
+				"--out",
+				join(tmpDir, "close.scenario.json"),
+			],
+			{
+				PDPP_SCENARIO_STUB_BASE_URL: provider.url,
+				PDPP_TEST_HAR_STUB_CLOSE_FAILS: "1",
+			},
+		);
+		assert.equal(result.code, 0, result.stderr);
+		assert.match(result.stdout, /browser HAR capture:/);
+		assert.match(result.stderr, /recording is incomplete: closing it failed/);
+	} finally {
+		await provider.close();
+		rmSync(tmpDir, { recursive: true, force: true });
+	}
+});

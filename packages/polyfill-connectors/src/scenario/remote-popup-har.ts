@@ -32,7 +32,8 @@
  * `remote-popup-har-preload.ts`, so no connector package holds it.
  */
 
-import { readFile, writeFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { chmod, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import type { BrowserContext, Page, Request } from "playwright";
 
 /** What `scenario-record` puts in the connector's `NODE_OPTIONS --import`. */
@@ -54,6 +55,8 @@ export interface PopupCheck {
 }
 
 interface PopupWindow {
+	/** A navigation of its own has been counted in `opened`. */
+	counted: boolean;
 	/** Whether its first request had been reported when it first showed it. */
 	complete?: boolean;
 	/** A look at what it loaded succeeded. */
@@ -81,6 +84,19 @@ function withoutQuery(url: string): string {
 	return `${origin}${pathname}`;
 }
 
+/** The error's code only: its text can quote the recording. */
+function errorCode(error: unknown): string {
+	const code = (error as NodeJS.ErrnoException | null)?.code;
+	return typeof code === "string" ? ` (${code})` : "";
+}
+
+/** `scenario-record` passes on only lines that start with a diagnostic tag. */
+function warnIncomplete(why: string): void {
+	process.stderr.write(
+		`[popup_har-diagnostic] the recording is incomplete: ${why}\n`,
+	);
+}
+
 /** Null for the first request of a window that Playwright has not made yet. */
 function pageOf(request: Request): Page | null {
 	try {
@@ -95,7 +111,9 @@ export function trackRunOwnedPopups(
 	limitMs = CHECK_LIMIT_MS,
 ) {
 	const reported = new Map<Page | null, Set<string>>();
-	// Navigations reported for new windows, and addresses asked of them.
+	// New windows' requests not yet matched to the window that shows them.
+	const unclaimed = new Map<string, number>();
+	// First navigations reported for new windows, and addresses asked of them.
 	const opened = new Map<string, number>();
 	const asked = new Map<string, number>();
 	const windows = new Map<Page, PopupWindow>();
@@ -107,8 +125,20 @@ export function trackRunOwnedPopups(
 	const count = (counts: Map<string, number>, url: string): void => {
 		counts.set(url, (counts.get(url) ?? 0) + 1);
 	};
+	const report = (page: Page, url: string): void => {
+		reported.set(page, (reported.get(page) ?? new Set()).add(url));
+	};
 	const wasReported = (page: Page, url: string): boolean =>
-		Boolean(reported.get(page)?.has(url) || reported.get(null)?.has(url));
+		Boolean(reported.get(page)?.has(url));
+	/** A report without a page vouches for one window only. */
+	const claim = (popup: Page, url: string): boolean => {
+		const left = unclaimed.get(url) ?? 0;
+		if (left > 0) {
+			unclaimed.set(url, left - 1);
+			report(popup, url);
+		}
+		return left > 0;
+	};
 
 	context.on("request", (request) => {
 		const url = requestUrl(request.url());
@@ -116,8 +146,23 @@ export function trackRunOwnedPopups(
 			return;
 		}
 		const page = pageOf(request);
-		reported.set(page, (reported.get(page) ?? new Set()).add(url));
-		if (request.isNavigationRequest() && (!page || windows.has(page))) {
+		if (!page) {
+			count(unclaimed, url);
+			if (request.isNavigationRequest() && !request.redirectedFrom()) {
+				count(opened, url);
+			}
+			return;
+		}
+		report(page, url);
+		const state = windows.get(page);
+		if (
+			state &&
+			!state.counted &&
+			state.complete === undefined &&
+			request.isNavigationRequest() &&
+			request.frame() === page.mainFrame()
+		) {
+			state.counted = true;
 			count(opened, url);
 		}
 	});
@@ -175,13 +220,17 @@ export function trackRunOwnedPopups(
 	const show = (popup: Page, state: PopupWindow, raw: string): void => {
 		const url = requestUrl(raw);
 		if (url) {
-			state.complete ??= wasReported(popup, url);
+			state.complete ??= wasReported(popup, url) || claim(popup, url);
 			state.shown.add(url);
 		}
 	};
 
 	const watchPopup = (popup: Page): void => {
-		const state: PopupWindow = { looked: false, shown: new Set() };
+		const state: PopupWindow = {
+			counted: false,
+			looked: false,
+			shown: new Set(),
+		};
 		windows.set(popup, state);
 		show(popup, state, popup.url());
 		popup.on("framenavigated", (frame) => {
@@ -197,14 +246,11 @@ export function trackRunOwnedPopups(
 			await close(...args);
 		};
 		look(popup);
-		watch(popup);
+		attach(popup);
 	};
 
-	/**
-	 * Call for every page the run drives, and for no other page. The windows
-	 * it opens are watched too.
-	 */
-	const watch = (page: Page): Promise<void> => {
+	/** Listens for the windows `page` opens, once per page. */
+	const attach = (page: Page): Promise<void> => {
 		let attached = watched.get(page);
 		if (attached) {
 			return attached;
@@ -229,6 +275,13 @@ export function trackRunOwnedPopups(
 		watched.set(page, attached);
 		return attached;
 	};
+
+	/**
+	 * Call for every page the run drives, and for no other page. The windows
+	 * it opens are watched too. A page that cannot be watched in time counts
+	 * as not checked.
+	 */
+	const watch = (page: Page): Promise<void> => within(attach(page));
 
 	/** Looks at the windows still open, then compares with what `held` has. */
 	const finish = async (): Promise<(held: Set<string>) => PopupCheck> => {
@@ -274,6 +327,25 @@ interface Har {
 	};
 }
 
+/** A failed write leaves the file at `path` as it was. */
+async function replaceFile(path: string, text: string): Promise<void> {
+	const beside = `${path}.${randomUUID()}.tmp`;
+	const mode = (await stat(path)).mode & 0o777;
+	// Readable by the owner alone until it has the original's mode.
+	try {
+		await writeFile(beside, text, {
+			encoding: "utf8",
+			flag: "wx",
+			mode: 0o600,
+		});
+		await chmod(beside, mode);
+		await rename(beside, path);
+	} catch (error) {
+		await rm(beside, { force: true });
+		throw error;
+	}
+}
+
 /**
  * Puts the outcome of the check into the HAR at `path`, so the recording
  * itself says it is incomplete. A file with nothing to say is not written.
@@ -286,16 +358,12 @@ export async function writeCheckToHarFile(
 	try {
 		har = JSON.parse(await readFile(path, "utf8")) as Har;
 	} catch (error) {
-		process.stderr.write(
-			`[remote-popup-har] the recording is incomplete: it cannot be read (${String(error)})\n`,
-		);
+		warnIncomplete(`it cannot be read${errorCode(error)}`);
 		return;
 	}
 	const { log } = har;
 	if (!log?.entries) {
-		process.stderr.write(
-			"[remote-popup-har] the recording is incomplete: it has no entries\n",
-		);
+		warnIncomplete("it has no entries");
 		return;
 	}
 	const { missed, notChecked } = check(
@@ -317,10 +385,10 @@ export async function writeCheckToHarFile(
 		...(missed.length > 0 ? { _pdppMissedRequests: missed } : {}),
 		...(notChecked ? { _pdppNotChecked: true } : {}),
 	};
-	await writeFile(path, JSON.stringify(har), "utf8");
+	await replaceFile(path, JSON.stringify(har));
 	if (missed.length > 0 || notChecked) {
-		process.stderr.write(
-			`[remote-popup-har] the recording is incomplete: ${String(missed.length)} missed${notChecked ? ", and not every window could be checked" : ""}${missed.length > 0 ? `: ${missed.join(", ")}` : ""}\n`,
+		warnIncomplete(
+			`${String(missed.length)} missed${notChecked ? ", and not every window could be checked" : ""}${missed.length > 0 ? `: ${missed.join(", ")}` : ""}`,
 		);
 	}
 }
@@ -381,15 +449,11 @@ export function checkPopupRecording(
 				// Writes the HAR.
 				await close(...args);
 			} catch (error) {
-				process.stderr.write(
-					"[remote-popup-har] the recording is incomplete: closing it failed\n",
-				);
+				warnIncomplete("closing it failed");
 				throw error;
 			}
 			await writeCheckToHarFile(path, check).catch((error: unknown) => {
-				process.stderr.write(
-					`[remote-popup-har] the recording is incomplete: the check could not be written (${String(error)})\n`,
-				);
+				warnIncomplete(`the check could not be written${errorCode(error)}`);
 			});
 		};
 	};

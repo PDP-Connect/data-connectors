@@ -3224,8 +3224,14 @@ function printRawObservationSummary(summary: RawObservationSummary): void {
 }
 
 /** Says when a recording lacks, or may lack, requests of a popup window. */
-function printMissedRequests(harPath: string): void {
-	const { missed, notChecked } = popupCheckInHar(readFileSync(harPath, "utf8"));
+export function printMissedRequests(harPath: string): void {
+	let text = "";
+	try {
+		text = readFileSync(harPath, "utf8");
+	} catch {
+		// No text to parse: reads as not checked.
+	}
+	const { missed, notChecked } = popupCheckInHar(text);
 	if (missed.length === 0 && !notChecked) {
 		return;
 	}
