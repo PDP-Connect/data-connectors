@@ -36,6 +36,8 @@
  *     entirely, simulating a browser context whose close() never completed
  *     (this fixture then hangs, so the CALLER must be the one to SIGKILL it
  *     via the CLI's own inactivity watchdog with a short --timeout).
+ *   - `PDPP_TEST_HAR_STUB_MISSED=1` — the HAR says that a popup request is
+ *     missing from it, as `scenario/remote-popup-har.ts` writes it.
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -60,6 +62,11 @@ const validateRecord: ValidateRecord = (stream: string, data: RecordData) => {
 function syntheticHar(): unknown {
 	return {
 		log: {
+			...(process.env.PDPP_TEST_HAR_STUB_MISSED === "1"
+				? {
+						_pdppMissedRequests: ["https://provider.example.test/sign-in"],
+					}
+				: {}),
 			version: "1.2",
 			creator: { name: "test-fixture", version: "1" },
 			entries: [

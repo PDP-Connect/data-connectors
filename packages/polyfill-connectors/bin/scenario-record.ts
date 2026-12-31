@@ -289,6 +289,10 @@ import {
 	readExcludedComparisonFields,
 } from "../src/scenario/record-comparison-fields.ts";
 import {
+	missedRequestsInHar,
+	POPUP_HAR_PRELOAD,
+} from "../src/scenario/remote-popup-har.ts";
+import {
 	cleanupScenarioEvidenceWorkspace,
 	createScenarioEvidenceWorkspace,
 	messagesToRecordsAndState,
@@ -1935,7 +1939,9 @@ function runRecordSubprocess(args: {
 				cwd: PACKAGE_ROOT,
 				env: {
 					...subprocessEnv(),
-					NODE_OPTIONS: `--import ${preloadPath}`,
+					NODE_OPTIONS: args.harRecordPaths
+						? `--import ${preloadPath} --import ${POPUP_HAR_PRELOAD}`
+						: `--import ${preloadPath}`,
 					// See the identical setting (and its full rationale) in
 					// bin/scenario-verify.ts's runReplaySubprocess: tsx's
 					// persistent disk cache made its loader call Date.now()/
@@ -3217,6 +3223,19 @@ function printRawObservationSummary(summary: RawObservationSummary): void {
 	}
 }
 
+/** Says when a recording lacks requests of a popup window. */
+function printMissedRequests(harPath: string): void {
+	const missed = missedRequestsInHar(readFileSync(harPath, "utf8"));
+	if (missed.length === 0) {
+		return;
+	}
+	process.stdout.write(
+		"  THIS RECORDING IS INCOMPLETE: a window that the site opened loaded these before the recorder could see them, " +
+			"and they could not be read back. A replay that needs them will fail. Record again.\n" +
+			missed.map((url) => `    ${url}\n`).join(""),
+	);
+}
+
 /**
  * Prints where each run's HAR/storageState landed (or, honestly, that
  * `--record-har` produced nothing usable for that run) and exactly what
@@ -3248,6 +3267,7 @@ function printBrowserCaptureSummary(
 			`  run ${String(index + 1)}: HAR=${join(scenarioDir, network.har_path)} ` +
 				`(${String(network.har_entry_count)} entries) storageState=${join(scenarioDir, network.storage_state_path)}\n`,
 		);
+		printMissedRequests(join(scenarioDir, network.har_path));
 	}
 	process.stdout.write(
 		"  redacted from the HAR: Cookie/Set-Cookie headers, Authorization headers, x-csrf-token/x-xsrf-token headers, " +

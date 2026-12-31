@@ -665,3 +665,34 @@ test("scenario-record --record-har: a connector that never launches a browser (-
 		rmSync(tmpDir, { recursive: true, force: true });
 	}
 });
+
+test("scenario-record --record-har: says plainly that a recording is incomplete", async () => {
+	const tmpDir = mkdtempSync(join(tmpdir(), "scenario-record-har-missed-"));
+	const provider = await startStubProvider();
+	try {
+		const result = runRecordCli(
+			[
+				"har-stub",
+				"--entrypoint",
+				HAR_STUB_CONNECTOR_PATH,
+				"--runs",
+				"1",
+				"--record-har",
+				"--out",
+				join(tmpDir, "missed.scenario.json"),
+			],
+			{
+				PDPP_SCENARIO_STUB_BASE_URL: provider.url,
+				PDPP_TEST_HAR_STUB_MISSED: "1",
+			},
+		);
+		assert.equal(result.code, 0, result.stderr);
+		assert.match(
+			result.stdout,
+			/THIS RECORDING IS INCOMPLETE[^\n]*\n {4}https:\/\/provider\.example\.test\/sign-in\n/,
+		);
+	} finally {
+		await provider.close();
+		rmSync(tmpDir, { recursive: true, force: true });
+	}
+});
