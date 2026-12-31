@@ -409,7 +409,6 @@ test("a refused key of uploaded files keeps only the places of the lists it name
 					...(stream && { stream }),
 					reason: "file_details_invalid",
 					message: "The saved key does not open the files.",
-					continuation: null,
 				} as EmittedMessage,
 			],
 			done,
