@@ -4183,7 +4183,7 @@
 				},
 				"connector_key": "character-ai",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/character-ai",
-				"version": "0.1.30",
+				"version": "0.1.31",
 				"display_name": "Character.AI",
 				"brand": {
 					"icon": "icon.svg",
@@ -5078,7 +5078,7 @@
 				},
 				"connector_key": "chatgpt",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chatgpt",
-				"version": "0.3.53",
+				"version": "0.3.54",
 				"protocol_capabilities": ["BLOB"],
 				"display_name": "ChatGPT",
 				"brand": {
@@ -11358,7 +11358,7 @@
 				},
 				"connector_key": "github",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/github",
-				"version": "0.7.22",
+				"version": "0.7.23",
 				"display_name": "GitHub",
 				"brand": {
 					"icon": "icon.svg",
@@ -13909,7 +13909,7 @@
 				},
 				"connector_key": "goodreads",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/goodreads",
-				"version": "0.1.7",
+				"version": "0.1.8",
 				"display_name": "Goodreads",
 				"brand": {
 					"icon": "icon.svg",
@@ -16054,15 +16054,16 @@
 				"capabilities": {
 					"human_interaction": ["manual_action"],
 					"refresh_policy": {
-						"recommended_mode": "manual",
+						"recommended_mode": "automatic",
 						"minimum_interval_seconds": 3600,
 						"recommended_interval_seconds": 86400,
 						"maximum_staleness_seconds": 604800,
 						"interaction_posture": "manual_action_likely",
 						"rate_limit_sensitivity": "medium",
 						"bot_detection_sensitivity": "medium",
-						"background_safe": false,
-						"rationale": "Your phone answers every request, so it must be on and online during a sync, and it uploads each file over its own connection. The first run, and an expired sign-in, need you to sign in and pair in the browser. Nothing is sent, deleted or marked as read."
+						"background_safe": true,
+						"assisted_after_owner_auth": true,
+						"rationale": "You sign in and pair once in the browser; later syncs use that pairing and run without you. A sync asks for you only when Google has ended the pairing. Your phone answers every request, so it must be on and online during a sync, and it uploads each file over its own connection; once a day keeps that small. If the phone does not answer, the next sync tries again. Nothing is sent, deleted or marked as read."
 					},
 					"public_listing": {
 						"tier": "development",
@@ -18823,7 +18824,7 @@
 				},
 				"connector_key": "instinct",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/instinct",
-				"version": "0.1.32",
+				"version": "0.1.33",
 				"display_name": "Instinct",
 				"brand": {
 					"icon": "icon.svg",
@@ -25428,7 +25429,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.59",
+				"version": "0.2.60",
 				"display_name": "Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -31005,7 +31006,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.53",
+				"version": "1.0.54",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",

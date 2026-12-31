@@ -398,6 +398,41 @@ test("a failed list keeps the other lists' positions on the server, also when an
 	assert.deepEqual(ended({ status: "succeeded", threw: false }), []);
 });
 
+test("a refused key of uploaded files keeps only the places of the lists it names from moving", () => {
+	const saved = (stream: string | undefined, done: SyncRun["done"]): string[] =>
+		server.decide({
+			messages: [
+				{ type: "STATE", stream: STREAM, cursor: {} },
+				{ type: "STATE", stream: "other", cursor: {} },
+				{
+					type: "SKIP_RESULT",
+					...(stream && { stream }),
+					reason: "file_details_invalid",
+					message: "The saved key does not open the files.",
+					continuation: null,
+				} as EmittedMessage,
+			],
+			done,
+			fullRefresh: false,
+			knownGaps: [],
+			manifest: [{ name: STREAM }, { name: "other" }],
+			requested: new Map(
+				[STREAM, "other"].map((name) => [name, { name }] as const),
+			),
+			withheldAtOrAfterUntil: new Set(),
+		}).positions;
+	const succeeded = { status: "succeeded", threw: false } as const;
+	const failed = {
+		status: "failed",
+		code: "file_details_invalid",
+		threw: true,
+	} as const;
+	assert.deepEqual(saved("other", succeeded), [STREAM]);
+	assert.deepEqual(saved("other", failed), [STREAM]);
+	assert.deepEqual(saved("other", { status: "failed", threw: true }), []);
+	assert.deepEqual(saved(undefined, succeeded), []);
+});
+
 test("the server remembers a gap and hands it back; the other hosts forget it", async () => {
 	const rows = notes(5);
 	const collect = async (ctx: CollectContext): Promise<void> => {
@@ -546,7 +581,10 @@ test("only the messages are asked for and a chat cannot be read: no host calls t
 test("the server keeps an old row until every row that replaces it is stored", async () => {
 	for (const [by, left] of [
 		[["new"], ["new"]],
-		[["new", "refused"], ["new", "old"]],
+		[
+			["new", "refused"],
+			["new", "old"],
+		],
 	] as const) {
 		const source = { rows: ["old"] };
 		const report = await run(

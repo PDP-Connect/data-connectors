@@ -1,6 +1,6 @@
 {
 	"repository": "https://github.com/PDP-Connect/data-connect",
-	"commit": "d1d99446fa402dfef13a4952f126139284b19667",
+	"commit": "6b719c47b8dccb8d60661485e53ba97d1e1e6571",
 	"originals": [
 		{
 			"host": "server",
@@ -21,8 +21,8 @@
 			"rule": "which notices count as an omission",
 			"file": "reference-implementation/runtime/index.ts",
 			"first": "      // A continuation replays the omitted slice.",
-			"last": "      appendKnownGap(gap);",
-			"sha256": "95a6ac962da92be37a8968a55cf8e8f7f74c3832564f24ea1363f1e80131874a"
+			"last": "      if (!fileDetailsRefused) appendKnownGap(gap);",
+			"sha256": "afb3d5b5ca951cefe5073dac5d304c6e70e5378f878a30ba57e99f35fb5e3dc0"
 		},
 		{
 			"host": "server",
@@ -30,7 +30,7 @@
 			"file": "reference-implementation/runtime/index.ts",
 			"first": "      const isCertifiedStreamCollectionFailure =",
 			"last": "        });",
-			"sha256": "6113d73764e09a197f44205c6c983b2389e9a321d28ac4e6eed720e6c8580669"
+			"sha256": "d627941599c2af2b52a9be01079819dd19d1d2481a1a4e17554ca508d2604eed"
 		},
 		{
 			"host": "server",

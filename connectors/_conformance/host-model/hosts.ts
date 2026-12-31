@@ -127,6 +127,8 @@ const desktopTakesGap = (gap: Loose): boolean =>
 	gap.detail_locator !== null &&
 	!Array.isArray(gap.detail_locator);
 
+const FILES_REFUSED = "file_details_invalid";
+
 /**
  * DataConnect's server. Rows are stored while the sync runs, so they stay even
  * when it fails. The commit decision is the server's own file; the code here is
@@ -152,9 +154,14 @@ function decideServer(sent: SyncRun): Kept {
 			validateRuntimeContinuationFact(skip.continuation);
 		if (skip.reason === "stream_collection_failed")
 			omissions.push({ source: "stream_collection_failed", stream });
-		else if (skip.continuation == null)
+		else if (skip.continuation == null || skip.reason === FILES_REFUSED)
 			omissions.push({ source: "retryable_skip", stream });
 	}
+	// Uploaded files whose key or password was refused: only the places of the
+	// lists it names stay. (A first upload that is still to be accepted saves no
+	// place at all; that is not modelled.)
+	const refused = skips.filter((s) => s.reason === FILES_REFUSED);
+	if (refused.some((s) => !s.stream)) return { ...NOTHING, rows: true };
 	// After a reported stream failure only a failed end with the same code is
 	// accepted; the server refuses any other end, also a succeeded one.
 	const acceptedEnd = skips.some(
@@ -162,7 +169,10 @@ function decideServer(sent: SyncRun): Kept {
 	)
 		? run.done.status === "failed" &&
 			run.done.code === "stream_collection_failed"
-		: run.done.status === "succeeded";
+		: run.done.status === "succeeded" ||
+			(run.done.status === "failed" &&
+				run.done.code === FILES_REFUSED &&
+				refused.length > 0);
 	if (!acceptedEnd) return { ...NOTHING, rows: true };
 
 	const reports = ofType(run, "DETAIL_COVERAGE");
