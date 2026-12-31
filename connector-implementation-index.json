@@ -16029,7 +16029,7 @@
 				},
 				"connector_key": "google-messages",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/google-messages",
-				"version": "1.0.1",
+				"version": "1.0.2",
 				"display_name": "Google Messages",
 				"brand": {
 					"icon": "icon.svg",
@@ -16584,7 +16584,7 @@
 								},
 								"hydration_error": {
 									"type": ["string", "null"],
-									"description": "Why a file is not here. 'not_ready' means your phone has not handed it over yet; with 'missing', three syncs in a row asked in vain, and it is not asked for again. 'phone_not_answering', 'source_unavailable' and 'source_unreadable' mean it could not be fetched. A value that starts with 'upload_' means the server did not store it. Empty for every other file."
+									"description": "Why a file is not here. 'not_ready' means your phone has not handed it over yet; with 'missing', three syncs in a row asked in vain, and it is not asked for again. 'phone_not_answering', 'source_unavailable' and 'source_unreadable' mean it could not be fetched. A source_unreadable file with no source-reported size becomes missing after three unsuccessful syncs. A value that starts with 'upload_' means the server did not store it. Empty for every other file."
 								},
 								"blob_ref": {
 									"type": ["object", "null"],
@@ -17065,7 +17065,7 @@
 				},
 				"connector_key": "groupme",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/groupme",
-				"version": "0.1.46",
+				"version": "0.1.47",
 				"display_name": "GroupMe",
 				"brand": {
 					"icon": "icon.svg",
@@ -17280,7 +17280,18 @@
 						},
 						"incremental": true,
 						"required": true,
+						"relationships": [
+							{
+								"name": "group",
+								"stream": "groups",
+								"foreign_key": "group_id",
+								"cardinality": "has_one"
+							}
+						],
 						"query": {
+							"range_filters": {
+								"created_at": ["gte", "gt", "lte", "lt"]
+							},
 							"search": {
 								"lexical_fields": ["name", "text"],
 								"semantic_fields": ["text"]
@@ -17416,7 +17427,18 @@
 						},
 						"incremental": false,
 						"required": true,
+						"relationships": [
+							{
+								"name": "chat",
+								"stream": "direct_messages",
+								"foreign_key": "chat_id",
+								"cardinality": "has_one"
+							}
+						],
 						"query": {
+							"range_filters": {
+								"created_at": ["gte", "gt", "lte", "lt"]
+							},
 							"search": {
 								"lexical_fields": ["name", "text"],
 								"semantic_fields": ["text"]
@@ -25544,7 +25566,7 @@
 				},
 				"connector_key": "signal",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/signal",
-				"version": "0.1.9",
+				"version": "0.1.10",
 				"display_name": "Signal",
 				"brand": {
 					"icon": "icon.svg",
@@ -25644,7 +25666,18 @@
 							"resources": true
 						},
 						"incremental": true,
+						"relationships": [
+							{
+								"name": "conversation",
+								"stream": "conversations",
+								"foreign_key": "conversation_id",
+								"cardinality": "has_one"
+							}
+						],
 						"query": {
+							"range_filters": {
+								"sent_at": ["gte", "gt", "lte", "lt"]
+							},
 							"search": {
 								"lexical_fields": ["body", "sender"],
 								"semantic_fields": ["body"]
