@@ -17,7 +17,7 @@
 // reached across windows, as it is here.
 
 import assert from "node:assert/strict";
-import { type TestContext, test } from "node:test";
+import { mock, type TestContext, test } from "node:test";
 import type {
 	CollectContext,
 	EmittedMessage,
@@ -30,6 +30,10 @@ import {
 	collectGithub,
 	createGithubHttpGovernor,
 } from "./index.ts";
+
+// The made-up history ends in 2026, and the connector asks year by year up to
+// today. Without a fixed day these tests fail from each new year on.
+mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 15, 12) });
 
 const YEAR = new Date().getUTCFullYear();
 const PAGE = 25;

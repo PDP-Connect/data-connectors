@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 import assert from "node:assert/strict";
-import { after, before, type TestContext, test } from "node:test";
+import { after, before, mock, type TestContext, test } from "node:test";
 import { evaluateStreamCoherence } from "@pdpp/reference-contract/evidence";
 import {
 	buildPacingStateFields,
@@ -25,6 +25,10 @@ import {
 	resolvePrSearchWindows,
 	type StreamCtx,
 } from "./index.ts";
+
+// The made-up history ends in 2026, and the connector asks year by year up to
+// today. Without a fixed day these tests fail from each new year on.
+mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 15, 12) });
 
 // The connector now ships adaptive pacing on by default (the shared governor's
 // default-on rate control). A per-run governor sleeps the real GCRA interval
