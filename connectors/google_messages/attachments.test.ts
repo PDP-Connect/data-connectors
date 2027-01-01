@@ -415,3 +415,269 @@ for (const [status, lose] of [
 				assert.equal(statusOf(run, "f0"), "hydrated", host.name);
 		}
 	});
+
+test("unreadable files without a reported size stop after three syncs", async () => {
+	const run = new Run([
+		{
+			address: A,
+			messages: [msg("f0", ago(10), { files: ["one"], fileSizes: [null] })],
+		},
+	]);
+	run.phone.fail("source_unreadable", 10, (one) => one.kind === "original");
+	for (let sync = 0; sync < 2; sync++) {
+		await run.sync();
+		assert.deepEqual(state(run), ["failed", "source_unreadable"]);
+	}
+	await run.sync();
+	assert.deepEqual(state(run), ["missing", "source_unreadable"]);
+	await run.sync();
+	assert.equal(originals(run), 0);
+});
+
+test("unreadable files with a reported size remain retryable", async () => {
+	const run = new Run([manyFiles(1, 10)]);
+	run.phone.fail("source_unreadable", 10, (one) => one.kind === "original");
+	for (let sync = 0; sync < 5; sync++) {
+		await run.sync();
+		assert.deepEqual(state(run), ["failed", "source_unreadable"]);
+		assert.equal(originals(run), 1);
+	}
+});
+
+test("the file request cannot exceed the connector's memory ceiling", async () => {
+	const ceiling = 512 * 1024 * 1024;
+	const run = new Run([manyFiles(1, 10)]);
+	run.phone.fetchOriginal = async (_message, _part, maxBytes) => {
+		assert.equal(maxBytes, ceiling);
+		return { kind: "too_large", sizeBytes: ceiling + 1 };
+	};
+	await run.sync({ maxFileBytes: ceiling * 2 });
+	assert.equal(oneFile(run)?.hydration_status, "too_large");
+});
+
+const MiB = 1024 * 1024;
+const OLD = { maxFileBytes: 100 };
+const NEW = { maxFileBytes: 300 };
+const big = "b".repeat(200);
+
+/** A file above the old limit between two that are not. */
+const oneBig = (): MemoryChat[] => [
+	{
+		address: A,
+		messages: [
+			msg("small", ago(30), { files: ["one"] }),
+			msg("big", ago(20), { files: [big] }),
+			msg("unsized", ago(15), { files: [big], fileSizes: [null] }),
+			msg("gone", ago(12), { files: [null] }),
+			msg("later", ago(10), { files: ["two"] }),
+		],
+	},
+];
+
+const asked = (run: Run) =>
+	run.phone.requests
+		.filter((one) => one.kind === "original")
+		.map((one) => one.message);
+
+test("after the limit is raised, only the files it left out are fetched, once", async () => {
+	for (const host of HOSTS) {
+		const run = new Run([...oneBig(), chat(B, 2, 40)]);
+		await run.sync(OLD, ["attachments"], host);
+		await run.sync(NEW, ["attachments"], host);
+		assert.deepEqual(asked(run), ["big"], host.name);
+		assert.equal(statusOf(run, "big"), "hydrated", host.name);
+		assert.equal(statusOf(run, "unsized"), "too_large", host.name);
+		// The conversation without files is read too: nothing says it is empty.
+		assert.equal(run.read().length, 3, host.name);
+		assert.deepEqual(run.skips(), [], host.name);
+		await run.sync(NEW, ["attachments"], host);
+		assert.deepEqual(run.read(), [], host.name);
+	}
+});
+
+test("a conversation known to hold no file gets no second look", async () => {
+	const run = new Run([...oneBig(), chat(B, 2, 40)]);
+	await run.sync(OLD);
+	await run.sync(NEW);
+	assert.deepEqual(
+		run.read().map((one) => one.chat),
+		[0, 0],
+	);
+});
+
+test("an unchanged limit reads no page again", async () => {
+	const run = new Run(oneBig());
+	await run.sync(OLD, ["attachments"]);
+	await run.sync(OLD, ["attachments"]);
+	assert.deepEqual(run.read(), []);
+});
+
+test("a place without a limit counts as 50 MiB and reads no messages again", async () => {
+	for (const host of HOSTS) {
+		const run = new Run([
+			{
+				address: A,
+				messages: [
+					msg("under", ago(30), { files: ["one"], fileSizes: [40 * MiB] }),
+					msg("over", ago(20), { files: [big], fileSizes: [55 * MiB] }),
+				],
+			},
+		]);
+		await run.sync(OLD, undefined, host);
+		const saved = run.kept.positions.attachments as Record<
+			string,
+			{ limit?: number; raise?: unknown }
+		>;
+		for (const position of Object.values(saved)) {
+			delete position.limit;
+			delete position.raise;
+		}
+		await run.sync({ maxFileBytes: 50 * MiB }, undefined, host);
+		assert.deepEqual(run.read(), [], host.name);
+		await run.sync({ maxFileBytes: 60 * MiB }, undefined, host);
+		assert.deepEqual(asked(run), ["over"], host.name);
+		assert.equal(statusOf(run, "over"), "hydrated", host.name);
+	}
+});
+
+/** Six files above the old limit, three to a page. */
+const sixBig = (address = A): MemoryChat => ({
+	address,
+	messages: Array.from({ length: 6 }, (_, i) =>
+		msg(`${address.slice(-2)}f${i}`, ago(20 + i), { files: [big + i] }),
+	),
+});
+
+const shortBudget = () => {
+	let used = 0;
+	return { budget: { shouldStop: () => ++used > 1 } };
+};
+
+test("a second look cut by the time goes on in later syncs", async () => {
+	// The desktop app before 0.20.0 keeps no place beside a pause.
+	for (const host of HOSTS.filter((one) => one.name !== "desktop")) {
+		const run = new Run([sixBig()]);
+		await run.sync(OLD, ["attachments"], host);
+		const fetched: (string | undefined)[] = [];
+		for (let sync = 1; sync <= 12 && hydrated(run) < 6; sync++) {
+			await run.sync({ ...NEW, ...shortBudget() }, ["attachments"], host);
+			fetched.push(...asked(run));
+			if (hydrated(run) < 6)
+				assert.deepEqual(
+					run.skips().map((one) => one.reason),
+					["attachments_deferred"],
+					`${host.name} ${sync}`,
+				);
+		}
+		assert.equal(hydrated(run), 6, host.name);
+		assert.equal(new Set(fetched).size, 6, host.name);
+		assert.equal(fetched.length, 6, host.name);
+		await run.sync(NEW, ["attachments"], host);
+		assert.deepEqual(run.read(), [], host.name);
+	}
+});
+
+test("new files come before the second look", async () => {
+	const chats = [sixBig(), chat(B, 2, 4)];
+	const run = new Run(chats);
+	await run.sync(OLD, ["attachments"]);
+	chats[1]?.messages.push(msg("new", ago(1), { files: ["fresh"] }));
+	await run.sync(NEW, ["attachments"]);
+	assert.equal(asked(run)[0], "new");
+	assert.equal(asked(run).length, 7);
+});
+
+test("a first read under way goes on with the new limit and misses none", async () => {
+	const run = new Run([sixBig()]);
+	await run.sync({ ...OLD, ...shortBudget() }, ["attachments"]);
+	assert.ok(run.stored("attachments").length < 6);
+	for (let sync = 0; sync < 6; sync++) await run.sync(NEW, ["attachments"]);
+	assert.equal(hydrated(run), 6);
+});
+
+test("a fetch that fails on the second look keeps the record and is tried again", async () => {
+	const run = new Run(oneBig());
+	await run.sync(OLD, ["attachments"]);
+	run.phone.fail("source_unavailable", 1, (one) => one.message === "big");
+	await run.sync(NEW, ["attachments"]);
+	assert.equal(statusOf(run, "big"), "too_large");
+	await run.sync(NEW, ["attachments"]);
+	assert.deepEqual(asked(run), ["big"]);
+	assert.equal(statusOf(run, "big"), "hydrated");
+});
+
+test("a lower limit changes nothing, and raising it back fetches nothing", async () => {
+	const run = new Run(oneBig());
+	await run.sync(NEW, ["attachments"]);
+	for (const limit of [OLD, NEW]) {
+		await run.sync(limit, ["attachments"]);
+		assert.deepEqual(run.read(), []);
+	}
+	assert.equal(statusOf(run, "big"), "hydrated");
+});
+
+test("a file that arrives under a lowered limit is fetched after the limit is back", async () => {
+	for (const host of HOSTS) {
+		const chats = oneBig();
+		const run = new Run(chats);
+		await run.sync(NEW, ["attachments"], host);
+		chats[0]?.messages.push(
+			msg("new", ago(5), { files: ["n".repeat(250)] }),
+			msg("none", ago(4)),
+		);
+		await run.sync(OLD, ["attachments"], host);
+		assert.equal(statusOf(run, "new"), "too_large", host.name);
+		assert.equal(statusOf(run, "big"), "hydrated", host.name);
+		await run.sync(NEW, ["attachments"], host);
+		// "big" is smaller than what was left out, so it is not asked for again.
+		assert.deepEqual(asked(run), ["new"], host.name);
+		assert.equal(statusOf(run, "new"), "hydrated", host.name);
+		await run.sync(NEW, ["attachments"], host);
+		assert.deepEqual(asked(run), [], host.name);
+	}
+});
+
+test("a file that arrives under a lowered limit during a second look is not lost", async () => {
+	const chats = [sixBig()];
+	const run = new Run(chats);
+	await run.sync(OLD, ["attachments"]);
+	await run.sync({ ...NEW, ...shortBudget() }, ["attachments"]);
+	assert.ok(hydrated(run) < 6);
+	chats[0]?.messages.push(
+		msg("new", ago(1), { files: ["n".repeat(250)] }),
+		msg("none", ago(0.5)),
+	);
+	await run.sync(OLD, ["attachments"]);
+	assert.equal(statusOf(run, "new"), "too_large");
+	for (let sync = 0; sync < 3; sync++) await run.sync(NEW, ["attachments"]);
+	assert.equal(hydrated(run), 7);
+	await run.sync(NEW, ["attachments"]);
+	assert.deepEqual(asked(run), []);
+});
+
+test("a limit raised twice, also while the second look is under way, loses nothing", async () => {
+	const chats = [sixBig()];
+	chats[0]?.messages.push(
+		msg("huge", ago(22, 1), { files: ["h".repeat(400)] }),
+		msg("first", ago(20, -1), { files: ["h".repeat(401)] }),
+	);
+	const run = new Run(chats);
+	await run.sync(OLD, ["attachments"]);
+	await run.sync({ ...NEW, ...shortBudget() }, ["attachments"]);
+	assert.ok(hydrated(run) < 6);
+	for (let sync = 0; sync < 4; sync++)
+		await run.sync({ maxFileBytes: 500 }, ["attachments"]);
+	assert.equal(hydrated(run), 8);
+	await run.sync({ maxFileBytes: 500 }, ["attachments"]);
+	assert.deepEqual(run.read(), []);
+});
+
+test("a second look leaves out what is before the start date, which a full read brings", async () => {
+	const run = new Run(oneBig());
+	await run.sync(OLD, ["attachments"]);
+	const since = new Date(ago(11)).toISOString();
+	await run.sync(NEW, [{ name: "attachments", time_range: { since } }]);
+	assert.deepEqual(asked(run), []);
+	await run.sync(NEW, ["attachments"]);
+	assert.equal(statusOf(run, "big"), "hydrated");
+});

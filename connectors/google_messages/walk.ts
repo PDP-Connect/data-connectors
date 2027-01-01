@@ -13,6 +13,7 @@
  * whose newest message is younger than a week, for read receipts, reactions,
  * edits and late downloads. An older one that has no new message is not read.
  * A read from the top goes on a few pages while the list waits for something.
+ * Last, as far as the time lasts, the pages a list still owes a second look.
  */
 
 import type {
@@ -169,6 +170,8 @@ export class Conversation<P extends Position> {
 	readonly saved: P;
 	/** Something was stored that had not been. */
 	added = false;
+	/** A second look at old pages got further. */
+	lookedAgain = false;
 	/** The newest is held before this: a message that can still change. */
 	private held: number | null = null;
 	/** Entries handled since the last `page` of the place. */
@@ -230,6 +233,7 @@ export class Conversation<P extends Position> {
 		const { newest, oldest, complete } = this.saved;
 		return (
 			this.added ||
+			this.lookedAgain ||
 			this.at.newest !== newest ||
 			this.at.oldest !== oldest ||
 			this.at.complete !== complete
@@ -284,6 +288,16 @@ export interface WalkOptions<P extends Position> {
 	readonly finish?: (conversation: Conversation<P>) => Promise<void>;
 	/** What one more sync brings: "More messages come with the next sync." */
 	readonly moreWords: string;
+	/** Old pages to look at once more, after all else. */
+	readonly secondLook?: {
+		/** Where the next of them begins, or null when none is owed. */
+		readonly next: (conversation: Conversation<P>) => number | null;
+		/** As `handle`; a page that is done moves `next` on. */
+		readonly handle: (
+			conversation: Conversation<P>,
+			page: Page,
+		) => Promise<"cut" | "done">;
+	};
 	/** Times to read again for something that failed in an earlier sync. */
 	readonly retries?: (conversation: Conversation<P>) => readonly number[];
 	/** Whether the sync has a record already, so that a failure keeps something. */
@@ -337,15 +351,34 @@ class Walk<P extends Position> {
 		return this.handled(conversation, beforeMs, null);
 	}
 
+	/** One page of the second look. */
+	async lookAgain(
+		conversation: Conversation<P>,
+		beforeMs: number,
+	): Promise<void> {
+		const { secondLook } = this.options;
+		if (!secondLook) return;
+		if (this.isTimeUp()) this.cut = true;
+		else
+			await this.handled(conversation, beforeMs, null, (one, page) =>
+				secondLook.handle(one, page),
+			);
+	}
+
 	private async handled(
 		conversation: Conversation<P>,
 		beforeMs: number | null,
 		only: number | null,
+		handle: (
+			conversation: Conversation<P>,
+			page: Page,
+		) => Promise<"cut" | "done"> = (one, page) =>
+			this.options.handle(one, page, only),
 	): Promise<Page | null> {
 		this.requests += 1;
 		const page = await this.options.read(conversation.thread, beforeMs);
 		this.inARow = 0;
-		if ((await this.options.handle(conversation, page, only)) === "cut") {
+		if ((await handle(conversation, page)) === "cut") {
 			this.cut = true;
 			conversation.cut = true;
 			return null;
@@ -461,9 +494,14 @@ async function close<P extends Position>(
 			(one) => !one.failure && (isUnfinished(one) || (one.cut && one.moved)),
 		),
 	);
-	// Something was not even begun: one that got somewhere says so.
-	if (walk.cut && limited.size === 0 && !walk.stopped) {
-		const last = opened.filter((one) => !one.failure && one.moved).at(-1);
+	const owing = opened.filter(
+		(one) => !one.failure && (options.secondLook?.next(one) ?? null) !== null,
+	);
+	// Something was not even begun, or a second look is not at its end: one that
+	// got somewhere says so, or else one that owes.
+	if ((walk.cut || owing.length > 0) && limited.size === 0 && !walk.stopped) {
+		const last =
+			opened.filter((one) => !one.failure && one.moved).at(-1) ?? owing[0];
 		if (last) limited.add(last);
 	}
 	for (const one of opened) {
@@ -616,6 +654,15 @@ export async function walkConversations<P extends Position>(
 		if (walk.isOver || walk.isTimeUp()) break;
 		if (!conversation.failure)
 			await walk.attempt(conversation, () => walk.top(conversation));
+	}
+	for (const conversation of opened) {
+		const next = () => options.secondLook?.next(conversation) ?? null;
+		for (let from = next(); from !== null; from = next()) {
+			if (walk.isOver || conversation.failure) break;
+			await walk.attempt(conversation, () =>
+				walk.lookAgain(conversation, from),
+			);
+		}
 	}
 	await close(options, walk, opened);
 	await place.close();

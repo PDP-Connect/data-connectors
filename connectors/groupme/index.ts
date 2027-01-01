@@ -89,8 +89,8 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
-import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import {
 	keepsPlaceOfStoppedRun,
 	NO_RUN_LIMIT,
@@ -103,7 +103,10 @@ import {
 	runtimeBlobUploadAvailable,
 } from "../../packages/polyfill-connectors/src/reference-blob-uploader.ts";
 import { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
-import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
+import {
+	namedRunStopMs,
+	startRunWallClockBudget,
+} from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
 	planRead,
 	type ReadSince,
@@ -3230,6 +3233,10 @@ const NEW_MESSAGES_READ_MS = 60 * 60 * 1000;
  */
 const DIRECT_MESSAGES_STOP_MS = 3.5 * 60 * 60 * 1000;
 
+/** Places are saved at the end of the sync, so no limit may pass the run's. */
+const withinRun = (stopAt: number): number =>
+	Math.min(stopAt, namedRunStopMs() ?? stopAt);
+
 /**
  * Say how GroupMe's own message totals compare with what was read, and return
  * how many messages are missing.
@@ -3363,9 +3370,10 @@ export async function collectGroupMessages(
 			// Their hour is their own: when it runs out, or a page fails, the
 			// cursor of the last page read is saved and the next sync goes on
 			// from there, as with the older messages below.
-			const stopNewAt = collectionMode === "full_refresh"
-				? Number.POSITIVE_INFINITY
-				: Date.now() + NEW_MESSAGES_READ_MS;
+			const stopNewAt =
+				collectionMode === "full_refresh"
+					? Number.POSITIVE_INFINITY
+					: withinRun(Date.now() + NEW_MESSAGES_READ_MS);
 			let firstNewError: unknown;
 			const newMessages = new Map<string, NewGroupMessages>();
 			for (const group of groups) {
@@ -4036,7 +4044,7 @@ export async function collect(
 				: {
 						priorLeft: decodeHistoryLeft(state.direct_chat_messages),
 						startWith: decodeNextChatId(state.direct_chat_messages),
-						stopAt: startedAt + DIRECT_MESSAGES_STOP_MS,
+						stopAt: withinRun(startedAt + DIRECT_MESSAGES_STOP_MS),
 					},
 		);
 		if ((directChatMessagesOutcome.unfinishedChatCount ?? 0) > 0) {
