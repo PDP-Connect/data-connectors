@@ -556,7 +556,9 @@ test("an answer that arrives in the pause before the retry is taken", async () =
 	const phone = await openPhone(fake.page, {
 		...fake.phoneOptions,
 		sleep: async () => {
+			const acked = fake.acked.length;
 			fake.deliverLate();
+			while (fake.acked.length === acked) await pause(5);
 			await pause(30);
 		},
 	});

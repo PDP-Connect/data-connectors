@@ -413,7 +413,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_messages/phone.test.ts",
-			line: 641,
+			line: 561,
+			column: 40,
+			category: "bounded_retry_polling",
+			note: "Waits until the late answer was acknowledged.",
+		},
+		{
+			path: "connectors/google_messages/phone.test.ts",
+			line: 643,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each fetch is asserted before the next is made.",
