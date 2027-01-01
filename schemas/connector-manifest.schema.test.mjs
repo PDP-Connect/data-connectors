@@ -99,7 +99,7 @@ function profileSection(heading, nextHeading) {
 
 test("Section 3.4 preserves pre-spawn refusal of unsupported required capabilities", () => {
   const text = profileSection("### 3.4 Human interaction and protocol capabilities", "### 3.5 ");
-  assert.match(text, /It MUST reject a connector with an unsupported required capability before spawn, except for `RUN_COVERAGE_V1` when the runtime implements the elective exception in Section 7\.1\./);
+  assert.match(text, /It MUST reject a connector with an unsupported required capability before spawn, except for `RUN_COVERAGE_V1` when the runtime implements the elective exception in Section 7\.1, and `PLANNED_STOP_V1` when the runtime implements the elective exception in Section 7\.2\./);
   assert.match(text, /DETAIL_GAP, DETAIL_COVERAGE and OBSERVATION are mandatory runtime features of 0\.3\.0, including Sections 5\.10 through 5\.13 and the recovery-hint gate\./);
 });
 
@@ -127,6 +127,79 @@ test("base-profile applicability does not promise unchanged-reader compatibility
   assert.match(text, /Rollout MUST be runtime-first: upgrade readers to implement the elective exception before deploying manifests that declare `RUN_COVERAGE_V1`, as required by Section 8\./);
   const versioning = profileSection("## 8. Profile versioning", "## 9. ");
   assert.match(versioning, /A new optional message that an older fail-closed runtime would reject requires capability negotiation and a runtime-first rollout\./);
+});
+
+// Planned stop (Section 7.2). Each test pins one rule whose loss would let a
+// runtime keep progress it must not keep, or drop progress it may keep.
+
+test("planned stop is elective, negotiated per run, and rolled out runtime-first", () => {
+  const text = profileSection("### 7.2 Planned stop (PLANNED_STOP_V1)", "#### 7.2.1 ");
+  assert.match(text, /Planned stop applies to manifests whose protocol_version is 0\.1\.0, 0\.2\.0 or 0\.3\.0\./);
+  assert.match(text, /Such a runtime that does not support `PLANNED_STOP_V1` MAY start the connector only if all other placement requirements pass\. It MUST omit `START\.planned_stop`\. Without that member the connector MUST NOT report a planned stop, and the exchange is an ordinary base-profile exchange\./);
+  assert.match(text, /Rollout MUST be runtime-first/);
+  assert.match(text, /A hard kill, cancellation or supervisor loss keeps the base rule: no staged state commits \(Section 4\)\./);
+  const capabilities = profileSection("### 3.4 Human interaction and protocol capabilities", "### 3.5 ");
+  assert.match(capabilities, /`PLANNED_STOP_V1` \(Section 7\.2\) is also an elective optional extension, under the same exception\. For a run that negotiates it, Section 7\.2 replaces only the closure evidence for a stopped prefix \(Sections 5\.5, 5\.6\.1 and 6\.1 item 14\)\. It changes no other accounting or diagnosis rule\./);
+});
+
+test("the allowance is a runtime promise; spending it and then killing the run commits nothing", () => {
+  const text = profileSection("#### 7.2.1 Declaration and allowance", "#### 7.2.2 ");
+  assert.match(text, /The runtime MUST NOT end the run because of elapsed time before `wall_clock_ms` has passed since it wrote `START`\./);
+  assert.match(text, /A runtime that ends a run after an allowance is spent cancels the run \(Section 4\): the run fails, no staged state commits, and the run counts under Section 7\.2\.4\./);
+  assert.match(text, /the connector MUST NOT assume a value that the runtime did not send\./);
+  assert.match(text, /It MUST keep enough of each allowance to write the messages that end the run, including `DONE`\./);
+  assert.match(text, /It MUST NOT end the run for elapsed time while it holds unread output that the connector wrote before the allowance ended\./);
+});
+
+test("the resume point is the last STATE before the report, and only the connector can assert it", () => {
+  const text = profileSection("#### 7.2.2 Stop report and resume point", "#### 7.2.3 ");
+  assert.match(text, /"reason": "stream_collection_deferred"/);
+  assert.match(text, /The \*\*resume point\*\* of a stopped stream is the last `STATE` that the connector emitted for that stream before the report\./);
+  assert.match(text, /After the report, it MUST NOT emit a `RECORD`, `STATE`, `DETAIL_GAP`, `DETAIL_GAP_RECOVERED`, `DETAIL_COVERAGE`, `STREAM_EVIDENCE` or `SKIP_RESULT` for that stream, for a stream that depends on it through `state_stream`, or for that stream's boundary in a stream that depends on it through `parent_streams`\./);
+  assert.match(text, /A `SKIP_RESULT` with reason `stream_collection_deferred` and no `planned_stop` member is not a planned stop\./);
+  assert.match(text, /A connector that reads newest first MUST NOT use the newest item as the resume point/);
+  assert.match(text, /A connector MUST NOT report a planned stop unless its last `STATE` for the stream is a valid resume point;/);
+  assert.match(text, /its resume point keeps the watermark of the earlier completed window, the upper bound of the window it is walking, and its position in that walk\./);
+  assert.match(text, /the resume point MUST keep that window's bounds, and the connector MUST NOT advance its watermark beyond the window's upper bound until the walk ends\./);
+  assert.match(text, /The connector MUST emit a `STATE` that can become a resume point only after it has emitted the detail records, gaps and coverage for the parents that `STATE` covers\./);
+  assert.match(text, /a connector that cannot meet it MUST NOT report a planned stop in that run\./);
+  assert.match(text, /A connector MUST NOT emit a delete derived from the absence of a record from a stopped stream\./);
+  assert.match(text, /MUST NOT stop a stream because of a limit that it chose itself\./);
+  assert.match(text, /This does not limit pacing: a connector MAY slow its requests by its own rule\./);
+  assert.match(text, /it reports cause `allowance` only when it expects the next unit of work to leave less of the allowance than it needs to end the run\./);
+  assert.match(text, /the next request would exceed a quota that the source publishes/);
+  assert.match(text, /A connector MUST NOT emit a resume point that differs from the stream's state in `START` unless it covers more of the obligation\./);
+});
+
+test("a stopped stream never counts as complete, never loses unseen records, and never replaces stored records", () => {
+  const text = profileSection("#### 7.2.3 Commit and presentation", "#### 7.2.4 ");
+  assert.match(text, /If any condition fails, the runtime MUST NOT commit that resume point, and the stream keeps its prior committed state\./);
+  assert.match(text, /When all are true and the run ended with successful `DONE`, the runtime MUST commit the resume point/);
+  assert.match(text, /present the stream as complete, or present it as failed;/);
+  assert.match(text, /replace stored records with this run's output for the stream;/);
+  assert.match(text, /report `collected` for its stores under Section 7\.1\./);
+});
+
+test("a stream that stops without progress does not get the same run again", () => {
+  const text = profileSection("#### 7.2.4 Continuation and progress", "#### 7.2.5 ");
+  assert.match(text, /The stream stopped with cause `allowance`, the run met condition 1 of Section 7\.2\.3, and the stream made no progress, unless a state write failed or a generation fence withheld the resume point \(Section 5\.6\.3\)\./);
+  assert.match(text, /A runtime that declines a commit that Section 5\.8 allows after a certified stream-scoped failure therefore records a stall\./);
+  assert.match(text, /The runtime ended the run because an allowance was spent \(Section 7\.2\.1\)\./);
+  assert.match(text, /The runtime records each stall against the stream's committed state, its entry in `START\.scope` and the run's `collection_mode` \(Section 5\.1\)\./);
+  assert.match(text, /A run that neither stalls nor progresses the stream changes no record/);
+  assert.match(text, /After the second stall with the same record, the runtime MUST tell the owner/);
+  assert.match(text, /MUST NOT start a run with that record with an allowance that is not larger than every allowance that stalled there, unless the owner asks for that run\./);
+  assert.match(text, /A larger allowance has no member smaller and at least one member larger; an absent member is larger than any value\./);
+  assert.match(text, /This version does not let a runtime replace stored records from a `full_refresh` obligation that spans runs\./);
+});
+
+test("base-profile rules point to the planned-stop exception where they would otherwise forbid it", () => {
+  assert.match(profileSection("### 5.3 `STATE`", "### 5.4 "), /Section 7\.2\.3 states when the resume point of a stopped stream commits\./);
+  assert.match(profileSection("### 5.5 `SKIP_RESULT`", "`recovery_hint` is OPTIONAL"), /A planned stop that the run negotiated \(Section 7\.2\) is the one case in which the connector does not fail the stream\./);
+  assert.match(profileSection("#### 5.6.1 Obligations and closure", "#### 5.6.2 "), /Section 7\.2\.2 allows coverage for the stopped prefix of a negotiated planned stop without closure evidence\. That is the only exception\./);
+  assert.match(profileSection("### 5.8 `DONE` and checkpoint commit", "#### 5.8.1 "), /For a negotiated planned stop, Section 7\.2\.3 adds conditions for the stopped stream's resume point\./);
+  assert.match(profileSection("### 6.1 Connector conformance", "### 6.2 "), /Section 7\.2 states when a `STATE` before a planned stop can commit as a resume point\./);
+  assert.match(profileSection("### 6.2 Runtime conformance", "### 6.3 "), /for a negotiated planned stop under Section 7\.2\.3\./);
 });
 
 test("coverage inventory requires unique opaque non-empty strings and exact terminal inventory", () => {

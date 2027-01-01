@@ -136,7 +136,7 @@ test("the profile preserves strict 0.3.0 accounting alongside elective store cov
   assert.match(accounting, /same-obligation identity and range refer to Section 5\.6\.1; baseline validity and admission invalidation follow Section 5\.6\.3/);
   assert.match(accounting, /mandatory accounting and outcome checks of Sections 5\.6\.2 through 5\.6\.6, including portable recovery seals where applicable/);
 
-  const runtimeExtensions = section("### 7.2 Runtime-specific extensions").replace(/\s+/g, " ");
+  const runtimeExtensions = section("### 7.3 Runtime-specific extensions").replace(/\s+/g, " ");
   assert.match(runtimeExtensions, /Portable DETAIL_GAP_RECOVERED and START\.detail_debts are instead defined by Section 5\.6\.6/);
   assert.match(runtimeExtensions, /gap_id-only acknowledgments\) are not aliases for this typed seal/);
   const cases = section("### 6.3 Strict-accounting conformance cases");
