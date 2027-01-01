@@ -9,7 +9,7 @@
 	},
 	"connector_key": "perplexity",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/perplexity",
-	"version": "0.1.32",
+	"version": "0.1.33",
 	"display_name": "Perplexity",
 	"brand": {
 		"icon": "icon.svg",
@@ -203,6 +203,7 @@
 				]
 			},
 			"primary_key": ["id"],
+			"cursor_field": "create_time",
 			"consent_time_field": "create_time",
 			"parent_streams": ["conversations"],
 			"selection": {

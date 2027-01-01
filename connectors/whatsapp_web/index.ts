@@ -114,7 +114,7 @@ export const WHATSAPP_LOGIN_MESSAGE = [
 	"WhatsApp on this phone: choose to log in with your phone number on WhatsApp’s page and enter your number. A code appears.",
 	"In WhatsApp, tap the three dots (on an iPhone: Settings), then Linked devices > Link a device > Link with phone number instead. Type the code, then come back here.",
 	"WhatsApp on another phone: open Linked devices > Link a device there and scan the code. Then come back here.",
-	"The link brings your new messages. Older ones come from a backup, if you add one.",
+	"The link brings your new messages. Older ones come from your backup.",
 ].join("\n");
 
 const CHATS = "chats";

@@ -63,22 +63,6 @@ const NON_CHAT: Record<string, string> = {
 // Exact existing gaps, not whole-connector exemptions. A fixed gap must be
 // removed here; a second missing property must be justified independently.
 const KNOWN_GAPS: Record<string, Exception> = {
-	"anthropic/messages": {
-		gaps: ["cursor", "range"],
-		reason: "full export snapshot; no incremental cursor declared",
-	},
-	"anthropic_live/messages": {
-		gaps: ["cursor", "range"],
-		reason: "conversation detail snapshot; no incremental cursor declared",
-	},
-	"character_ai/messages": {
-		gaps: ["cursor", "range"],
-		reason: "chat detail snapshot; no incremental cursor declared",
-	},
-	"perplexity/messages": {
-		gaps: ["cursor", "range"],
-		reason: "thread detail snapshot; no incremental cursor declared",
-	},
 	"twitter_archive/direct_messages": {
 		gaps: ["parent", "actor"],
 		reason:

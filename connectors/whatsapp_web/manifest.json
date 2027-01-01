@@ -84,7 +84,7 @@
 					"label": "Use a computer instead",
 					"platform": "mobile",
 					"posture": "secondary",
-					"detail": "Connect the phone to the computer with a USB cable. On the phone, choose File transfer.\nThis needs a Windows or Linux computer, or an app for Android file transfer on a Mac.\nOn the computer, open the phone’s storage and go to Android > media > com.whatsapp > WhatsApp. Copy the Media folder to the computer."
+					"detail": "Use a Windows or Linux computer, or a Mac with an app for Android file transfer.\nConnect the phone to it with a USB cable. On the phone, choose File transfer.\nOn the computer, open the phone’s storage and go to Android > media > com.whatsapp > WhatsApp. Copy the Media folder to the computer."
 				},
 				{
 					"label": "I lost the 64-digit key",
