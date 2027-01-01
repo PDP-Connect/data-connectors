@@ -32636,7 +32636,7 @@
 				},
 				"connector_key": "whatsapp-web",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/whatsapp-web",
-				"version": "1.0.3",
+				"version": "1.0.4",
 				"display_name": "WhatsApp",
 				"brand": {
 					"icon": "icon.svg",
@@ -32684,47 +32684,71 @@
 								"required": true,
 								"secret": true,
 								"autocomplete": "off",
-								"help_text": "The 64 characters WhatsApp shows when you turn on the encrypted backup with a key instead of a password. Spaces do not matter.",
+								"help_text": "First check that WhatsApp on this phone shows your old chats. If some are missing, don’t go on. A new backup can replace the one that still has them.\nIn WhatsApp, open Settings > Chats > Chat backup > End-to-end encrypted backup. Turn it on.\nTap More options and choose the 64-digit key, not a password or a passkey.\nSave the key where you will find it again, such as a password manager. Nobody can recover it for you.\nThen paste or type it here. Spaces don’t matter.\nIs the backup already protected with a password or a passkey? Open Need help.",
 								"env": ["WHATSAPP_BACKUP_KEY"]
 							}
 						]
 					},
 					"manual_or_upload": {
-						"label": "WhatsApp backup file (msgstore.db.crypt15)",
-						"description": "Optional. A backup on an Android phone has two parts: the file msgstore.db.crypt15 with your messages, and the Media folder beside it with your photos, videos, voice messages and documents. To get your messages and your files, choose both in the same import.",
-						"help_text": "The file alone brings your messages. The Media folder alone brings nothing. An iPhone does not keep this backup as a file.",
+						"label": "WhatsApp backup file",
+						"description": "Bring in your WhatsApp messages from an Android phone. Photos and videos come after that.\nAn iPhone can’t do this. It doesn’t keep the backup as a file.",
+						"help_text": "Tap the button, then open Internal storage > Android > media > com.whatsapp > WhatsApp > Databases.\nChoose msgstore.db.crypt15. Files with a date in the name are older.",
 						"acquisition_methods": [
 							{
-								"label": "1. Turn on the encrypted backup and save its key",
+								"label": "Make a backup",
 								"platform": "mobile",
 								"posture": "primary",
-								"detail": "In WhatsApp open Settings > Chats > Chat backup > Backup settings > End-to-end encrypted backup and turn it on. Under More options choose the 64-digit key, not a password or a passkey. Save the key somewhere safe: WhatsApp cannot give you a lost key back.",
+								"detail": "In WhatsApp, go back to Chat backup and tap Back up.\nCome back here when WhatsApp starts uploading to Google, or says it is done.\nThe file on your phone is ready then. You don’t have to wait for the upload to Google."
+							},
+							{
+								"label": "Add your photos and videos",
+								"platform": "mobile",
+								"posture": "secondary",
+								"detail": "They are in the Media folder. Go up one folder from Databases to find it.\nChoose the whole folder. It also holds your voice messages and documents.\nThis can be many gigabytes. Use Wi-Fi and plug in the phone."
+							},
+							{
+								"label": "Use a computer instead",
+								"platform": "mobile",
+								"posture": "secondary",
+								"detail": "Connect the phone to the computer with a USB cable. On the phone, choose File transfer.\nThis needs a Windows or Linux computer, or an app for Android file transfer on a Mac.\nOn the computer, open the phone’s storage and go to Android > media > com.whatsapp > WhatsApp. Copy the Media folder to the computer."
+							},
+							{
+								"label": "I lost the 64-digit key",
+								"platform": "mobile",
+								"posture": "advanced",
+								"detail": "WhatsApp can’t show it again, and this backup can’t be opened without it.\nWhatsApp’s own guide says how to get a new key. Do that only if this phone shows all your old chats.\nBackups you already have stay locked with the old one.",
 								"help_url": "https://faq.whatsapp.com/490592613091019"
 							},
 							{
-								"label": "2. Make a backup",
+								"label": "My backup has a password or a passkey",
 								"platform": "mobile",
-								"posture": "primary",
-								"detail": "Go back to Chat backup, tap Back up and wait until it is done. \"Include videos in chats\" and the space in your Google account do not matter here. They are only about what WhatsApp uploads to Google. The videos on your phone are in the Media folder either way."
+								"posture": "advanced",
+								"detail": "This import can’t open that. It needs the 64-digit key.\nWhatsApp’s own guide says how to change it. Do that only if this phone shows all your old chats.\nBackups you already have stay locked with the old password or passkey.",
+								"help_url": "https://faq.whatsapp.com/490592613091019"
 							},
 							{
-								"label": "3. Choose the backup file: your messages",
+								"label": "I can’t find or open the file",
 								"platform": "mobile",
-								"posture": "primary",
-								"detail": "In the phone's file app open Internal storage > Android > media > com.whatsapp > WhatsApp > Databases. The file is msgstore.db.crypt15. The files with a date in their names are older backups. If you cannot get to this folder when you choose the file here, copy the file to Downloads with the file app first and choose it there."
+								"posture": "advanced",
+								"detail": "Open the phone’s file app and copy the file into a new folder in Downloads. Then choose it there."
 							},
 							{
-								"label": "4. Choose the Media folder: your photos, videos and files",
+								"label": "I can’t open the Media folder",
 								"platform": "mobile",
-								"posture": "secondary",
-								"detail": "Without this folder you get your messages, but no photos, videos, voice messages or documents. It is beside Databases. Choose the whole Media folder itself, or a ZIP made of it, in the same import as the file. The folder in the ZIP must keep the name Media. On the phone itself, use Chrome to choose the folder. If you cannot get to it here, put the ZIP into Downloads first, or copy the folder into a folder inside Downloads. For a very large folder a computer is steadier: connect the phone by USB, copy the WhatsApp folder to the computer, and choose the file and the Media folder from it there. If you imported the file before without this folder, or the folder was not complete, choose the same file again together with the whole folder: the missing files come, and your messages do not come twice. Some files stay missing even so: those deleted from the phone or never downloaded to it, photos and videos sent to be viewed once, and files larger than your server accepts. Of those large files you get the name and the size."
+								"posture": "advanced",
+								"detail": "Use a computer instead."
 							},
 							{
-								"label": "5. Link WhatsApp when the sync starts",
+								"label": "Some photos or videos are missing",
 								"platform": "mobile",
-								"posture": "primary",
-								"detail": "Skip this if it is linked already. The sync shows WhatsApp's sign-in page. If WhatsApp is on the phone you are using now, choose to link with a phone number there. Then in WhatsApp open Settings > Linked devices > Link a device, choose the phone number there too, and type the code.",
-								"help_url": "https://faq.whatsapp.com/1317564962315842"
+								"posture": "advanced",
+								"detail": "Files you deleted from the phone or never downloaded can’t come. View-once photos and videos can’t either."
+							},
+							{
+								"label": "I have the folder as a ZIP",
+								"platform": "mobile",
+								"posture": "advanced",
+								"detail": "Choose it here instead. The folder inside the ZIP must still be called Media."
 							}
 						],
 						"accepted_file_extensions": [".crypt15"],
