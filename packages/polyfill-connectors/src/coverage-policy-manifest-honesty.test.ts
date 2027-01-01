@@ -297,7 +297,6 @@ const KNOWN_MISSING_REQUIRED = new Map([
 	["google_maps_data_portability.archive_jobs", "69e4ca6b73821cff"], // re-frozen: event-time role edit only
 	["heb.orders", "e101aa13608ba531"],
 	["heb.order_items", "fce890eedac84f8b"],
-	["imessage.messages", "d3da2aabba2487c9"],
 	["linkedin.profile", "3395f862d4b24d20"],
 	["linkedin.experience", "2be57c6594dce57f"],
 	["linkedin.education", "25502e171aedae30"],

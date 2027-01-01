@@ -311,7 +311,7 @@ class Fake implements FakeMessagesWeb {
 			};
 		const url = this.#url;
 		const fake = this;
-		return vm.createContext({
+		const realm: vm.Context = vm.createContext({
 			AbortController,
 			AbortSignal,
 			TextDecoder,
@@ -330,8 +330,12 @@ class Fake implements FakeMessagesWeb {
 						: "";
 				},
 			},
+			// A page that was left runs no more: its client must not go on
+			// listening beside the client of the next page.
 			fetch: (input: string, init: RequestInit = {}) =>
-				this.#fetch(input, init),
+				realm === this.#realm
+					? this.#fetch(input, init)
+					: new Promise<Response>(() => undefined),
 			indexedDB: fakeIndexedDb((name) =>
 				name === DB && this.#paired ? this.#rows() : {},
 			),
@@ -342,6 +346,7 @@ class Fake implements FakeMessagesWeb {
 			setInterval: timer(setInterval),
 			setTimeout: timer(setTimeout),
 		});
+		return realm;
 	}
 
 	#rows(): Record<string, unknown> {

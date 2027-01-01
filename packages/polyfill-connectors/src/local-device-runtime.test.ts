@@ -179,7 +179,7 @@ test("local-device runner resolves the imessage local-collector connector profil
 	assert.deepEqual([...profile.defaultStreams], [...DEFAULT_IMESSAGE_STREAMS]);
 	assert.deepEqual(
 		[...DEFAULT_IMESSAGE_STREAMS],
-		["messages", "participants", "attachments"],
+		["messages", "chats", "participants", "attachments"],
 	);
 });
 
@@ -190,6 +190,7 @@ test("imessage profile START scope carries its declared streams without a token"
 		scope: {
 			streams: [
 				{ name: "messages" },
+				{ name: "chats" },
 				{ name: "participants" },
 				{ name: "attachments" },
 			],

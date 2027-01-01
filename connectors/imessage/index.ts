@@ -18,9 +18,10 @@
  * Incremental for `messages`: a run reads the rows that were added since the
  * last run (by ROWID, because iCloud can add old messages late) and reads the
  * last days again (by message.date, Apple epoch: seconds/nanos since
- * 2001-01-01), because messages can change. `participants` is a full
- * resnapshot each run (mutable_state): every run re-emits the full current
- * set. `attachments` reads every row and every file again on each run, but
+ * 2001-01-01), because messages can change. `chats` and `participants`
+ * are full resnapshots each run (mutable_state); a chat whose record is
+ * unchanged is not sent again, and a full refresh sends every chat.
+ * `attachments` reads every row and every file again on each run, but
  * uploads and sends one only when it is new or something in its record
  * changed; a full refresh sends all of them. Neither query has an incremental
  * cursor (see manifests/imessage.json's incremental:false on both streams).
@@ -106,6 +107,14 @@ export interface MessageRow {
 	is_from_me: number;
 	service: string | null;
 	text: string | null;
+}
+
+interface ChatRow {
+	chat_identifier: string | null;
+	display_name: string | null;
+	id: number;
+	service_name: string | null;
+	style: number | null;
 }
 
 interface ParticipantRow {
@@ -290,6 +299,13 @@ function tableExists(db: DatabaseSync, table: string): boolean {
 		.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?")
 		.get(table);
 	return row !== undefined;
+}
+
+function tableColumns(db: DatabaseSync, table: string): Set<string> {
+	const rows = db
+		.prepare("SELECT name FROM pragma_table_info(?)")
+		.iterate(table) as IterableIterator<{ name: string }>;
+	return new Set(Array.from(rows, (row) => row.name));
 }
 
 export interface MessageRangeQuery {
@@ -741,6 +757,79 @@ async function emitParticipantRows({
 	return emitted;
 }
 
+/** Every row of the chat table. A column that is missing here reads as null. */
+function readChatRows(db: DatabaseSync): IterableIterator<ChatRow> {
+	const columns = tableColumns(db, "chat");
+	const column = (name: string) => (columns.has(name) ? `c.${name}` : "NULL");
+	return db
+		.prepare(
+			`
+        SELECT c.ROWID as id, ${column("display_name")} as display_name,
+               ${column("chat_identifier")} as chat_identifier,
+               ${column("service_name")} as service_name,
+               ${column("style")} as style
+        FROM chat c
+        ORDER BY c.ROWID ASC
+      `,
+		)
+		.iterate() as IterableIterator<ChatRow>;
+}
+
+/** The other people in each chat, sorted, each once. */
+function readChatHandles(db: DatabaseSync): Map<number, Set<string>> {
+	const handles = new Map<number, Set<string>>();
+	if (!(tableExists(db, "chat_handle_join") && tableExists(db, "handle"))) {
+		return handles;
+	}
+	for (const { chat_id, handle } of queryParticipantRows(db)) {
+		if (!handle) continue;
+		const chat = handles.get(chat_id) ?? new Set();
+		handles.set(chat_id, chat.add(handle));
+	}
+	return handles;
+}
+
+// SQLite can hold any type in a column, whatever its declared type is.
+function nonEmpty(value: unknown): string | null {
+	return typeof value === "string" && value.trim() ? value : null;
+}
+
+function chatRecords(db: DatabaseSync): (RecordData & { id: string })[] {
+	const handles = readChatHandles(db);
+	return Array.from(readChatRows(db), (row) => ({
+		id: String(row.id),
+		title:
+			nonEmpty(row.display_name) ??
+			nonEmpty([...(handles.get(row.id) ?? [])].join(", ")) ??
+			nonEmpty(row.chat_identifier),
+		service: nonEmpty(row.service_name),
+		is_group: row.style === 43 ? true : row.style === 45 ? false : null,
+	}));
+}
+
+async function emitChatRecords({
+	chats,
+	emitRecord,
+	isRecordSelected,
+	uploads,
+}: {
+	chats: (RecordData & { id: string })[];
+	emitRecord: (stream: string, data: RecordData) => Promise<void>;
+	isRecordSelected: ((stream: string, data: RecordData) => boolean) | undefined;
+	uploads: UnchangedUploads;
+}): Promise<void> {
+	for (const chat of chats) {
+		if (uploads.isUnchanged(chat.id, chat)) continue;
+		await emitRecord("chats", chat);
+		if (
+			isRecordSelected?.("chats", chat) !== false &&
+			validateRecord("chats", chat).ok
+		) {
+			uploads.remember(chat.id, chat);
+		}
+	}
+}
+
 // Keyed by `attachment.ROWID` alone (not message/chat context): the `id`
 // intentionally identifies the underlying attachment row, which is the
 // unit chat.db actually deduplicates on disk. If the same attachment row is
@@ -1027,9 +1116,7 @@ async function emitAttachmentRows({
 	db: DatabaseSync;
 	delivered: DeliveredBytes;
 	emitRecord: (stream: string, data: RecordData) => Promise<void>;
-	isRecordSelected:
-		| ((stream: string, data: RecordData) => boolean)
-		| undefined;
+	isRecordSelected: ((stream: string, data: RecordData) => boolean) | undefined;
 	maxBytes: number;
 	replacesLists: boolean;
 	reportBlobUploadGap: () => Promise<void>;
@@ -1296,6 +1383,55 @@ if (isMainModule(import.meta.url)) {
 								? "Conversation links could not be read from this message archive."
 								: "Records were read without their conversation links and will be read again on the next run.",
 						recovery_hint: { action: "retry_by_runtime", retryable: true },
+					});
+				}
+			}
+
+			if (requested.has("chats")) {
+				connectorDiagnostic("imessage", "stage_progress", {
+					phase: "index",
+					pass: "collect",
+					stream: "chats",
+					detail: "querying rows",
+				});
+				await progress("Reading your iMessage chats", { stream: "chats" });
+				let chats: ReturnType<typeof chatRecords> | undefined;
+				const hasTable = tableExists(db, "chat");
+				if (hasTable) {
+					try {
+						chats = chatRecords(db);
+					} catch {
+						// The list is only a view of the messages. It never stops them.
+					}
+				}
+				if (!chats) {
+					await emit({
+						type: "SKIP_RESULT",
+						stream: "chats",
+						reason: hasTable ? "chat_table_unreadable" : "chat_table_missing",
+						message: hasTable
+							? "The list of conversations could not be read from this chat.db. The other kinds of data are not affected."
+							: "This chat.db does not expose a chat table; conversation modeling is unavailable on this schema version.",
+					});
+				} else {
+					const saved = state.chats as { fingerprints?: unknown } | undefined;
+					const uploads = new UnchangedUploads(
+						saved?.fingerprints,
+						collectionMode,
+					);
+					await emitChatRecords({
+						chats,
+						emitRecord,
+						isRecordSelected,
+						uploads,
+					});
+					await emit({
+						type: "STATE",
+						stream: "chats",
+						cursor: {
+							synced_at: new Date().toISOString(),
+							fingerprints: uploads.toState(),
+						},
 					});
 				}
 			}

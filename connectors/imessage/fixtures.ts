@@ -44,9 +44,17 @@ export interface FixtureHandle {
 	rowid: number;
 }
 
+export interface FixtureChat {
+	chatIdentifier?: string | null;
+	displayName?: string | Uint8Array | null;
+	rowid: number;
+	serviceName?: string | null;
+	style?: number | bigint | null;
+}
+
 export interface FixtureMessage {
 	attributedBody?: Uint8Array;
-	chatId: number;
+	chatId: number | null;
 	/** null simulates a chat.db row with message.date = NULL. */
 	dateAppleSec: number | bigint | null;
 	dateReadAppleSec?: number | bigint | null;
@@ -70,9 +78,15 @@ export interface FixtureAttachment {
 export interface ChatDbFixtureOptions {
 	attachments?: FixtureAttachment[];
 	chatIds?: number[];
+	chats?: FixtureChat[];
 	handles?: FixtureHandle[];
 	/** Omit attachment/message_attachment_join tables entirely. */
 	includeAttachmentTables?: boolean;
+	/** Omit the chat table entirely. */
+	includeChatTable?: boolean;
+	omitChatColumns?: Array<
+		"chat_identifier" | "display_name" | "service_name" | "style"
+	>;
 	/** Omit chat_handle_join (simulates a schema-version gap). */
 	includeChatHandleJoin?: boolean;
 	/** (chatId, handleRowid) membership pairs. */
@@ -80,15 +94,32 @@ export interface ChatDbFixtureOptions {
 	messages: FixtureMessage[];
 }
 
+const CHAT_COLUMNS = [
+	"display_name",
+	"chat_identifier",
+	"service_name",
+	"style",
+] as const;
+
+function chatColumns(opts: ChatDbFixtureOptions) {
+	return CHAT_COLUMNS.filter(
+		(column) => !opts.omitChatColumns?.includes(column),
+	);
+}
+
 function createSchema(db: Database.Database, opts: ChatDbFixtureOptions): void {
+	if (opts.includeChatTable !== false) {
+		const columns = chatColumns(opts)
+			.map((column) => `${column} ${column === "style" ? "INTEGER" : "TEXT"}`)
+			.join(", ");
+		db.exec(
+			`CREATE TABLE chat (ROWID INTEGER PRIMARY KEY, guid TEXT${columns ? `, ${columns}` : ""});`,
+		);
+	}
 	db.exec(`
     CREATE TABLE handle (
       ROWID INTEGER PRIMARY KEY,
       id TEXT
-    );
-    CREATE TABLE chat (
-      ROWID INTEGER PRIMARY KEY,
-      guid TEXT
     );
     CREATE TABLE message (
       ROWID INTEGER PRIMARY KEY,
@@ -156,10 +187,27 @@ function insertHandles(db: Database.Database, handles: FixtureHandle[]): void {
 	}
 }
 
-function insertChats(db: Database.Database, chatIds: number[]): void {
-	const insertChat = db.prepare("INSERT INTO chat (ROWID, guid) VALUES (?, ?)");
-	for (const chatId of chatIds) {
-		insertChat.run(chatId, `chat-guid-${chatId}`);
+function insertChats(db: Database.Database, opts: ChatDbFixtureOptions): void {
+	if (opts.includeChatTable === false) return;
+	const columns = chatColumns(opts);
+	const insertChat = db.prepare(
+		`INSERT INTO chat (ROWID, guid${columns.map((column) => `, ${column}`).join("")}) VALUES (${["?", "?", ...columns.map(() => "?")].join(", ")})`,
+	);
+	const chats: FixtureChat[] =
+		opts.chats ?? (opts.chatIds ?? []).map((rowid) => ({ rowid }));
+	for (const chat of chats) {
+		const values: Record<string, string | number | bigint | Uint8Array | null> =
+			{
+				chat_identifier: chat.chatIdentifier ?? null,
+				display_name: chat.displayName ?? null,
+				service_name: chat.serviceName ?? null,
+				style: chat.style ?? null,
+			};
+		insertChat.run(
+			chat.rowid,
+			`chat-guid-${chat.rowid}`,
+			...columns.map((column) => values[column] ?? null),
+		);
 	}
 }
 
@@ -187,7 +235,9 @@ function insertMessages(
 			service: m.service ?? "iMessage",
 			text: m.text,
 		});
-		insertChatMessageJoin.run(m.chatId, m.rowid);
+		if (m.chatId !== null) {
+			insertChatMessageJoin.run(m.chatId, m.rowid);
+		}
 	}
 }
 
@@ -228,7 +278,7 @@ export function buildChatDbFixture(
 		db.transaction(() => {
 			createSchema(db, opts);
 			insertHandles(db, opts.handles ?? []);
-			insertChats(db, opts.chatIds ?? []);
+			insertChats(db, opts);
 			insertMessages(db, opts.messages);
 			if (opts.includeChatHandleJoin !== false) {
 				insertMemberships(db, opts.memberships ?? []);

@@ -9,7 +9,7 @@ import { manifestFileNames, manifestPath } from "./connector-paths.ts";
 interface Field {
 	type?: string | string[];
 	format?: string;
-	x_pdpp_role?: string;
+	x_pdpp_role?: string | undefined;
 }
 
 interface Stream {
@@ -17,12 +17,14 @@ interface Stream {
 	primary_key?: string[];
 	cursor_field?: string;
 	schema?: { properties?: Record<string, Field> };
-	relationships?: {
-		name: string;
-		stream: string;
-		foreign_key: string;
-		cardinality: string;
-	}[];
+	relationships?:
+		| {
+				name: string;
+				stream: string;
+				foreign_key: string;
+				cardinality: string;
+		  }[]
+		| undefined;
 	query?: { range_filters?: Record<string, string[]> };
 }
 
@@ -49,6 +51,8 @@ const RANGE_OPERATORS = ["gte", "gt", "lte", "lt"];
 
 // These look like messages by field names alone but are not chat messages.
 const NON_CHAT: Record<string, string> = {
+	"discord_browser/messages":
+		"the person's own posts found by search, without the other side",
 	"slack/message_attachments": "attachment card text, not a message",
 	"slack_browser/message_attachments": "attachment card text, not a message",
 	"x_browser/posts": "public posts and reply threads, not private chat",
@@ -59,50 +63,10 @@ const NON_CHAT: Record<string, string> = {
 // Exact existing gaps, not whole-connector exemptions. A fixed gap must be
 // removed here; a second missing property must be justified independently.
 const KNOWN_GAPS: Record<string, Exception> = {
-	"anthropic/messages": {
-		gaps: ["cursor", "range"],
-		reason: "full export snapshot; no incremental cursor declared",
-	},
-	"anthropic_live/messages": {
-		gaps: ["cursor", "range"],
-		reason: "conversation detail snapshot; no incremental cursor declared",
-	},
-	"character_ai/messages": {
-		gaps: ["cursor", "range"],
-		reason: "chat detail snapshot; no incremental cursor declared",
-	},
-	"discord_browser/messages": {
-		gaps: ["parent", "actor"],
-		reason:
-			"no channel stream or emitted sender field; server is not the channel",
-	},
-	"imessage/messages": {
-		gaps: ["parent", "range"],
-		reason:
-			"no chat stream; participant ids identify chat/handle membership, not chat ids",
-	},
-	"perplexity/messages": {
-		gaps: ["cursor", "range"],
-		reason: "thread detail snapshot; no incremental cursor declared",
-	},
-	"slack/messages": {
-		gaps: ["actor"],
-		reason:
-			"sender is a user/bot identity reference, not a declared actor slot",
-	},
-	"slack_browser/messages": {
-		gaps: ["actor"],
-		reason:
-			"sender is a user/bot identity reference, not a declared actor slot",
-	},
 	"twitter_archive/direct_messages": {
 		gaps: ["parent", "actor"],
-		reason: "no conversation stream and no declared displayable sender",
-	},
-	"whatsapp_web/messages": {
-		gaps: ["parent", "actor", "primary-title"],
 		reason:
-			"no message-to-chat relationship declared; sender is an id and no title role is declared",
+			"the export names neither the conversation nor the sender, only ids",
 	},
 };
 
@@ -120,6 +84,23 @@ function isChatCandidate(stream: Stream): boolean {
 		TEXT_FIELDS.some((field) => field in fields) &&
 		PARENT_FIELDS.some((field) => field in fields)
 	);
+}
+
+// An id is not a name. A reader takes the name from the title of the record
+// that a has_one with this id as its foreign key points at.
+function hasSenderName(stream: Stream, streams: Stream[]): boolean {
+	const [actor] = Object.entries(stream.schema?.properties ?? {}).find(
+		([, field]) => field.x_pdpp_role === "actor",
+	) ?? [""];
+	const person = stream.relationships?.find(
+		(relation) =>
+			relation.cardinality === "has_one" && relation.foreign_key === actor,
+	);
+	if (!person) return !actor.endsWith("_id");
+	return Object.values(
+		streams.find((candidate) => candidate.name === person.stream)?.schema
+			?.properties ?? {},
+	).some((field) => field.x_pdpp_role === "primary-title");
 }
 
 function chatGaps(stream: Stream, streams: Stream[]): Gap[] {
@@ -162,6 +143,8 @@ function chatGaps(stream: Stream, streams: Stream[]): Gap[] {
 		);
 		if (declared.length !== 1 || !isString(declared[0])) gaps.push(role);
 	}
+	if (!gaps.includes("actor") && !hasSenderName(stream, streams))
+		gaps.push("actor");
 	return gaps;
 }
 
@@ -222,5 +205,76 @@ test("an exception does not excuse a fixed gap or an unrelated new gap", () => {
 	);
 	assert.doesNotThrow(() =>
 		assertExactGaps({ "synthetic/messages": ["actor"] }, expected),
+	);
+});
+
+test("a sender id counts only when it leads to a record with a title", () => {
+	const message: Stream = {
+		name: "messages",
+		cursor_field: "sent_at",
+		schema: {
+			properties: {
+				channel_id: { type: "string" },
+				user_id: { type: "string", x_pdpp_role: "actor" },
+				sent_at: { type: "string", format: "date-time" },
+				text: { type: "string", x_pdpp_role: "primary-title" },
+			},
+		},
+		relationships: [
+			{
+				name: "channel",
+				stream: "channels",
+				foreign_key: "channel_id",
+				cardinality: "has_one",
+			},
+			{
+				name: "author",
+				stream: "users",
+				foreign_key: "user_id",
+				cardinality: "has_one",
+			},
+		],
+		query: { range_filters: { sent_at: RANGE_OPERATORS } },
+	};
+	const named = (name: string, role?: string): Stream => ({
+		name,
+		primary_key: ["id"],
+		schema: {
+			properties: {
+				id: { type: "string" },
+				name: { type: "string", x_pdpp_role: role },
+			},
+		},
+	});
+	const channels = named("channels", "primary-title");
+	assert.deepEqual(
+		chatGaps(message, [message, channels, named("users", "primary-title")]),
+		[],
+	);
+	assert.deepEqual(chatGaps(message, [message, channels, named("users")]), [
+		"actor",
+	]);
+	assert.deepEqual(
+		chatGaps(
+			{ ...message, relationships: message.relationships?.slice(0, 1) },
+			[message, channels],
+		),
+		["actor"],
+	);
+});
+
+test("WhatsApp's sender id, which no field name gives away, leads to the contact", () => {
+	const { streams } = JSON.parse(
+		readFileSync(manifestPath("whatsapp_web"), "utf8"),
+	) as Manifest;
+	const messages = streams.find((stream) => stream.name === "messages");
+	assert.equal(messages?.schema?.properties?.author?.x_pdpp_role, "actor");
+	assert.ok(
+		messages?.relationships?.some(
+			(relation) =>
+				relation.cardinality === "has_one" &&
+				relation.foreign_key === "author" &&
+				relation.stream === "contacts",
+		),
 	);
 });
