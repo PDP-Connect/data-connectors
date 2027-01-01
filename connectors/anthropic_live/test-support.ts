@@ -243,15 +243,19 @@ export function harness(convs: Conv[], options: HarnessOptions = {}) {
 			},
 		};
 	}) as unknown as typeof fetch;
+	let evaluating = 0;
+	let savedFetch = globalThis.fetch;
+	let savedLocation: PropertyDescriptor | undefined;
 	const page = {
 		url: () => "https://claude.ai/new",
 		goto: async () => null,
 		evaluate: async (fn: (arg: unknown) => unknown, arg: unknown) => {
-			const savedFetch = globalThis.fetch;
-			const savedLocation = Object.getOwnPropertyDescriptor(
-				globalThis,
-				"location",
-			);
+			// Calls overlap: the first one in saves the globals, the last one out
+			// restores them.
+			if (evaluating++ === 0) {
+				savedFetch = globalThis.fetch;
+				savedLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
+			}
 			Object.defineProperty(globalThis, "location", {
 				configurable: true,
 				value: { origin: "https://claude.ai" },
@@ -260,11 +264,13 @@ export function harness(convs: Conv[], options: HarnessOptions = {}) {
 			try {
 				return await fn(arg);
 			} finally {
-				globalThis.fetch = savedFetch;
-				if (savedLocation) {
-					Object.defineProperty(globalThis, "location", savedLocation);
-				} else {
-					Reflect.deleteProperty(globalThis, "location");
+				if (--evaluating === 0) {
+					globalThis.fetch = savedFetch;
+					if (savedLocation) {
+						Object.defineProperty(globalThis, "location", savedLocation);
+					} else {
+						Reflect.deleteProperty(globalThis, "location");
+					}
 				}
 			}
 		},

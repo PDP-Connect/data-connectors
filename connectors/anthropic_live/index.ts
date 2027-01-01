@@ -66,6 +66,9 @@
  *     pass from the head of the list, so a conversation that arrived or
  *     changed during the drain is read on that run, before the older
  *     history continues; a run that is not resuming makes no extra request.
+ *   - Two conversation reads run at once, and their answers are used in list
+ *     order. The first 429, 5xx or missing answer ends that: the rest of the
+ *     run reads one at a time (see readInTurn).
  *   - A conversation whose messages cannot be read is stored without a message
  *     count, once. If an earlier run can have stored it with one, its record
  *     stays as it is until the messages are read, so a changed title waits too.
@@ -173,6 +176,8 @@ const detailDelayMs = () =>
 	Number(process.env.PDPP_ANTHROPIC_LIVE_DETAIL_DELAY_MS) || 400;
 const detailRetryDelayMs = () =>
 	Number(process.env.PDPP_ANTHROPIC_LIVE_DETAIL_RETRY_DELAY_MS) || 3000;
+/** A rate limit gets this many retry delays (30 s) before the read alone. */
+const RATE_LIMIT_DELAYS = 10;
 /** Light-rendering tries after the full rendering failed. */
 const LIGHT_ATTEMPTS = 2;
 /** How long one full-rendering read may run in the page. */
@@ -515,19 +520,28 @@ interface DetailRead extends ApiResult {
  * times with a growing pause. The light rendering turns tool calls into text
  * blocks, so that conversation's message text differs; the caller reports
  * it. One conversation that cannot be read in full no longer stops the
- * conversations changed after it.
+ * conversations changed after it. `earlier` is the full read's answer when it
+ * was already made.
  */
-async function readConversation(page: Page, path: string): Promise<DetailRead> {
-	const full = await steppedDetailRead(
-		page,
-		`${path}?${DETAIL_QUERY}`,
-		fullReadDeadlineMs(),
-	);
+async function readConversation(
+	page: Page,
+	path: string,
+	earlier?: ApiResult,
+): Promise<DetailRead> {
+	const full = earlier ?? (await readFull(page, path));
 	if (full.status !== 0) return { ...full, light: false };
 	return {
 		...(await readLight(page, `${path}?${LIGHT_DETAIL_QUERY}`)),
 		light: true,
 	};
+}
+
+async function readFull(page: Page, path: string): Promise<ApiResult> {
+	return await steppedDetailRead(
+		page,
+		`${path}?${DETAIL_QUERY}`,
+		fullReadDeadlineMs(),
+	);
 }
 
 async function readLight(
@@ -1777,12 +1791,11 @@ async function readMessagesOf(
 	id: string,
 	listedModel: unknown,
 	label: string,
+	read = () =>
+		readConversation(ctx.page, `${orgPath}/chat_conversations/${id}`),
 ): Promise<ConversationDetail | UnreadableDetail> {
 	await ctx.progress(`Reading ${label}`, { stream: MESSAGES_STREAM });
-	const res = await readConversation(
-		ctx.page,
-		`${orgPath}/chat_conversations/${id}`,
-	);
+	const res = await read();
 	if (res.status === 200 && res.light) {
 		await ctx.progress(
 			`${label[0]?.toUpperCase()}${label.slice(1)} was read without tool details: the full read did not finish`,
@@ -1946,6 +1959,53 @@ export async function runConversationStreams(
 	const notFound = new Set<string>();
 	let unreadableInARow = 0;
 	let anyRead = false;
+	/** Whether the next conversation's read may start before this one's ends. */
+	let readAhead = true;
+	/** The next conversation's full read. Null: it was not made. */
+	let ahead: Promise<ApiResult | null> | null = null;
+	const startRead = async (index: number, item: ListedConversation) => {
+		if (index > 0) await politeDelay(detailDelayMs());
+		return readAhead
+			? await readFull(ctx.page, `${orgPath}/chat_conversations/${item.id}`)
+			: null;
+	};
+	/**
+	 * Read `batch[index]` while the next one is read too, never a third. Each
+	 * read starts after the pause that follows the conversation two before it,
+	 * so both lanes keep the pace of a single one. Called in batch order, and
+	 * only this call's answer is used, so records and positions go out as if
+	 * one conversation was read at a time.
+	 *
+	 * An answer that can mean "too much" (429, 5xx, none) ends reading ahead for
+	 * this run. The conversation is read again with nothing else in flight,
+	 * and that answer counts: a second 429 ends the run.
+	 */
+	const readInTurn = async (
+		index: number,
+		item: ListedConversation,
+	): Promise<DetailRead> => {
+		const started = ahead ?? (index === 0 ? startRead(index, item) : null);
+		const next = batch[index + 1];
+		ahead = readAhead && next ? startRead(index + 1, next) : null;
+		const full = await started;
+		let answer = full ?? undefined;
+		if (!full) {
+			await politeDelay(detailDelayMs());
+		} else if (batch.length > 1 && isRetryableStatus(full.status)) {
+			readAhead = false;
+			await ahead;
+			await politeDelay(
+				detailRetryDelayMs() * (full.status === 429 ? RATE_LIMIT_DELAYS : 1),
+			);
+			// No answer: readConversation goes on to the light rendering.
+			if (full.status !== 0) answer = undefined;
+		}
+		return await readConversation(
+			ctx.page,
+			`${orgPath}/chat_conversations/${item.id}`,
+			answer,
+		);
+	};
 	/** Listed conversations that no run stored yet: their messages failed. */
 	const passed: ListedConversation[] = [];
 	/** Try conversations that earlier runs passed. */
@@ -2182,13 +2242,13 @@ export async function runConversationStreams(
 			}
 			let detail: ConversationDetail | null = null;
 			if (messages) {
-				if (index > 0) await politeDelay(detailDelayMs());
 				const read = await readMessagesOf(
 					ctx,
 					orgPath,
 					item.id,
 					item.raw.model,
 					`conversation ${index + 1} of ${batch.length}`,
+					() => readInTurn(index, item),
 				);
 				if ("problem" in read) {
 					unreadableInARow += 1;
@@ -2320,6 +2380,8 @@ export async function runConversationStreams(
 		}
 		return;
 	} finally {
+		// A stopped run starts no read that still waits for its pause.
+		readAhead = false;
 		for (const [stream, count, reason, what] of [
 			[
 				CONVERSATIONS_STREAM,
