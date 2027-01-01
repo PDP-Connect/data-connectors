@@ -41,8 +41,8 @@ async function loadTarReader() {
   if (disablePaxOverrides) {
     const original = source;
     source = source.replace(
-      "const effective = effectiveMemberMetadata(globalPax, nextPax, rawSize);",
-      "const effective = { path: null, size: rawSize }; // mutation: ignore PAX overrides"
+      "const effective = effectiveMemberMetadata(local?.records, rawHeader.rawSize);",
+      "const effective = { path: null, size: rawHeader.rawSize }; // mutation: ignore PAX overrides"
     );
     assert.notEqual(source, original, "the PAX override mutation matched production source");
   }
@@ -214,7 +214,6 @@ function semanticPaxFixtures(dir) {
   const sizePayload = Buffer.alloc(513, "S");
   const followingPayload = Buffer.from("after-size-boundary");
   const newlinePayload = Buffer.from("newline path bytes");
-  const globalPayload = Buffer.from("global path bytes");
   const precedencePayload = Buffer.from("precedence bytes");
   return [
     {
@@ -236,38 +235,8 @@ function semanticPaxFixtures(dir) {
       ]),
     },
     {
-      label: "global-path-local-reset",
-      ...buildPaxFixture(dir, "global-path-local-reset", [
-        paxHeader("g", [["path", "code/global-name.mjs"]]),
-        paxHeader("x", [["path", "code/local-name.mjs"]]),
-        tarHeaderBlock("first-placeholder", globalPayload.length),
-        padToBlock(globalPayload),
-        tarHeaderBlock("second-placeholder", followingPayload.length),
-        padToBlock(followingPayload),
-      ]),
-    },
-    {
-      label: "global-size-persists",
-      ...buildPaxFixture(dir, "global-size-persists", [
-        paxHeader("g", [["size", "4"]]),
-        tarHeaderBlock("first.bin", 3),
-        padToBlock(Buffer.from("ABCD")),
-        tarHeaderBlock("second.bin", 3),
-        padToBlock(Buffer.from("EFGH")),
-      ]),
-    },
-    {
-      label: "global-path",
-      ...buildPaxFixture(dir, "global-path", [
-        paxHeader("g", [["path", "code/global-name.mjs"]]),
-        tarHeaderBlock("placeholder", globalPayload.length),
-        padToBlock(globalPayload),
-      ]),
-    },
-    {
-      label: "later-and-local-precedence",
+      label: "later-record-precedence",
       ...buildPaxFixture(dir, "precedence", [
-        paxHeader("g", [["path", "code/global.mjs"]]),
         paxHeader("x", [
           ["path", "code/first-local.mjs"],
           ["path", "code/final-local.mjs"],
@@ -418,10 +387,7 @@ test("duplicate normalized regular-file destinations are refused", async () => {
 for (const label of [
   "size-override",
   "newline-path",
-  "global-path",
-  "global-path-local-reset",
-  "global-size-persists",
-  "later-and-local-precedence",
+  "later-record-precedence",
   "informational-keys",
   "leading-bom-path",
 ]) {
@@ -472,6 +438,15 @@ test("malformed and unsupported semantic PAX records are refused", async () => {
           padToBlock(payload),
         ],
       },
+      ...[["path", "code/global.mjs"], ["size", "4"]].map(([key, value]) => ({
+        name: `global-${key}`,
+        expected: new RegExp(`unsupported global PAX ${key}`),
+        parts: [
+          paxHeader("g", [[key, value]]),
+          tarHeaderBlock("placeholder", payload.length),
+          padToBlock(payload),
+        ],
+      })),
       ...["SCHILY.filetype", "LIBARCHIVE.xattr.user.key"].map((key) => ({
         name: key,
         expected: new RegExp(`unsupported PAX key "${key.replaceAll(".", "\\.")}"`),
@@ -617,7 +592,7 @@ test(
       }
     );
     assert.notEqual(child.status, 0, "disabled PAX overrides must fail the semantic fixtures");
-    assert.match(`${child.stdout}\n${child.stderr}`, /AssertionError|Expected values to be strictly deep-equal/);
+    assert.match(`${child.stdout}\n${child.stderr}`, /archive parser metadata disagrees with raw archive/);
   }
 );
 
@@ -961,4 +936,77 @@ test("the column the old reader used is not the size under BSD rendering", () =>
     0,
     "a numeric owner rendered BSD-style contributed zero"
   );
+});
+
+function archiveOf(...parts) {
+  return gzipSync(Buffer.concat([...parts, Buffer.alloc(1024)]));
+}
+
+function memberWith(change, { path = "a", text = "one", type = "0" } = {}) {
+  const body = Buffer.from(text);
+  const block = tarHeaderBlock(path, body.length, type);
+  change(block);
+  repairTarChecksum(block);
+  return Buffer.concat([block, padToBlock(body)]);
+}
+
+const binaryNumber = (lead, ...rest) => {
+  const bytes = Buffer.alloc(8);
+  bytes[0] = lead;
+  bytes.set(rest, 8 - rest.length);
+  return bytes;
+};
+
+for (const [label, change, path = "a"] of [
+  ["the old file type", (block) => (block[156] = 0)],
+  ["a name prefix", (block) => block.write("p/q", 345), "p/q/a"],
+  ["an unusual ustar version without a prefix", (block) => block.write("01", 263)],
+  ["a binary owner number", (block) => binaryNumber(0x80, 1, 1).copy(block, 108)],
+  ["a binary time before 1970", (block) => block.fill(0xff, 136, 148)],
+  ["access and change times after a prefix", (block) => {
+    block.write("p/q", 345);
+    block.write("14700000000 14700000000 ", 476);
+  }, "p/q/a"],
+]) {
+  test(`a member with ${label} is read`, async () => {
+    const entries = await readTarGzEntries(archiveOf(memberWith(change)), { maxUnpackedBytes: 4096 });
+    assert.deepEqual(entries.map((entry) => [entry.path, entry.buffer.toString()]), [[path, "one"]]);
+  });
+}
+
+for (const [label, change, expected] of [
+  ["a prefix and an unusual ustar version", (block) => {
+    block.write("01", 263);
+    block.write("p", 345);
+  }, /unsupported ustar version/],
+  ["bytes after the end of its name", (block) => block.write("z", 10), /member name with bytes after its end/],
+  ["bytes after the end of its prefix", (block) => block.write("p\0z", 345), /name prefix with bytes after its end/],
+  ["a link name", (block) => block.write("b", 157), /link name/],
+  ["bytes later in the link name field", (block) => block.write("b", 200), /link name/],
+  ...[["mode", 100], ["owner", 108], ["group", 116], ["time", 136], ["device major", 329], ["device minor", 337], ["access time", 476], ["change time", 488]]
+    .flatMap(([field, offset]) => [
+      [`an invalid binary number for its ${field}`, (block) => binaryNumber(0x81, 1).copy(block, offset), /unreadable number/],
+      [`too large a number for its ${field}`, (block) => binaryNumber(0x80, 255, 255, 255, 255, 255, 255, 255).copy(block, offset), /unreadable number/],
+    ]),
+]) {
+  test(`a member with ${label} is refused`, async () => {
+    await assert.rejects(
+      () => readTarGzEntries(archiveOf(memberWith(change)), { maxUnpackedBytes: 4096 }),
+      expected
+    );
+  });
+}
+
+test("an extended header without a name is refused", async () => {
+  const header = memberWith((block) => block.fill(0, 0, 100), { type: "x", text: "13 comment=c\n" });
+  await assert.rejects(
+    () => readTarGzEntries(archiveOf(header, memberWith(() => {})), { maxUnpackedBytes: 4096 }),
+    /extended header without a name/
+  );
+});
+
+test("a wrong header checksum is refused", async () => {
+  const member = memberWith(() => {});
+  member[0] = 0x62;
+  await assert.rejects(() => readTarGzEntries(archiveOf(member), { maxUnpackedBytes: 4096 }), /checksum/);
 });
