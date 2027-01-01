@@ -336,7 +336,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/google_messages/phone.test.ts",
-			line: 641,
+			line: 561,
+			column: 40,
+			category: "bounded_retry_polling",
+			note: "Waits until the late answer was acknowledged.",
+		},
+		{
+			path: "connectors/google_messages/phone.test.ts",
+			line: 643,
 			column: 3,
 			category: "test_assertion_sequencing",
 			note: "Each fetch is asserted before the next is made.",
@@ -10437,7 +10444,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/github/whole-history.test.ts",
-			line: 223,
+			line: 227,
 			column: 17,
 			category: "test_assertion_sequencing",
 			note: "capped starred list test: each run starts from the saved position the previous run left",
@@ -10514,7 +10521,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/github/several-syncs.test.ts",
-			line: 292,
+			line: 296,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "Each sync starts from what the sync before it saved, so the syncs run one after the other.",

@@ -6,7 +6,7 @@
 // the badges of a profile page that could not be read this time.
 
 import assert from "node:assert/strict";
-import { type TestContext, test } from "node:test";
+import { mock, type TestContext, test } from "node:test";
 import type { StreamScope } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
@@ -19,6 +19,10 @@ import {
 	createGithubHttpGovernor,
 	type StreamCtx,
 } from "./index.ts";
+
+// The made-up history ends in 2026, and the connector asks year by year up to
+// today. Without a fixed day these tests fail from each new year on.
+mock.timers.enable({ apis: ["Date"], now: Date.UTC(2026, 11, 15, 12) });
 
 type Reply = (url: URL, body: string) => unknown;
 type Collect = (ctx: StreamCtx) => Promise<void>;
