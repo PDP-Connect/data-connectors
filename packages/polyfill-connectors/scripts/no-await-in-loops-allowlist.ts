@@ -10437,7 +10437,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/github/whole-history.test.ts",
-			line: 223,
+			line: 227,
 			column: 17,
 			category: "test_assertion_sequencing",
 			note: "capped starred list test: each run starts from the saved position the previous run left",
@@ -10514,7 +10514,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "connectors/github/several-syncs.test.ts",
-			line: 292,
+			line: 296,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "Each sync starts from what the sync before it saved, so the syncs run one after the other.",
