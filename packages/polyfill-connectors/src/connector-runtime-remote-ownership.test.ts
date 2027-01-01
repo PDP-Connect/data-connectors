@@ -28,6 +28,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { type BrowserContext, chromium } from "playwright";
+import { WebSocket, WebSocketServer } from "ws";
+import { POPUP_HAR_PRELOAD } from "./scenario/remote-popup-har.ts";
 
 const FIXTURE = join(
 	import.meta.dirname,
@@ -65,6 +67,10 @@ function runFixture(env: Record<string, string>): Promise<ChildResult> {
 		"PDPP_CAPTURE_ON_FAILURE",
 	]) {
 		delete childEnv[key];
+	}
+	// As `scenario-record` runs a connector when it records a browser HAR.
+	if (env.PDPP_SCENARIO_HAR_RECORD_PATH) {
+		childEnv.NODE_OPTIONS = `--import ${POPUP_HAR_PRELOAD}`;
 	}
 	for (const key of [
 		"PDPP_SCENARIO_HAR_RECORD_PATH",
@@ -134,6 +140,7 @@ test("connector runs attached to an external browser close only their own pages"
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-remote-ownership-"));
 	let remote: BrowserContext | null = null;
 	let userTabs = 0;
+	let providerRequests = 0;
 	const site = createHttpServer((req, res) => {
 		const path = new URL(req.url ?? "/", "http://localhost").pathname;
 		if (path === "/open-user-tab") {
@@ -156,9 +163,12 @@ test("connector runs attached to an external browser close only their own pages"
 			return;
 		}
 		if (path === "/provider") {
+			providerRequests += 1;
 			res
 				.writeHead(200, { "content-type": "text/html" })
-				.end("<html><body>provider sign-in</body></html>");
+				.end(
+					'<html><body><p id="provider-marker">fixture provider page</p></body></html>',
+				);
 			return;
 		}
 		res
@@ -212,6 +222,7 @@ test("connector runs attached to an external browser close only their own pages"
 		const storageStatePath = join(dir, `run-${String(index + 1)}-state.json`);
 		// Runs share one browser and must not overlap: each one asserts on the
 		// tabs the previous runs left behind.
+		const providerCountBefore = providerRequests;
 		const result = await runFixture({
 			...baseEnv,
 			...(run.fail ? { PDPP_OWNERSHIP_FIXTURE_FAIL: "1" } : {}),
@@ -250,19 +261,34 @@ test("connector runs attached to an external browser close only their own pages"
 		);
 
 		if (run.record) {
-			// Attached CDP HAR can miss a popup's first navigation; see README.md's "Attached CDP HAR recording" section (#523).
-			// Direct window.open(providerUrl) under attached-CDP HAR recording is not covered here; #523 owns its regression test.
+			// The popup opens blank because an attached recorder can miss a
+			// popup's first page (#523); the last test in this file forces that.
 			const har = JSON.parse(await readFile(harPath, "utf8")) as {
-				log: { entries: { request: { url: string } }[] };
+				log: {
+					_pdppMissedRequests?: string[];
+					_pdppNotChecked?: boolean;
+					entries: { request: { url: string } }[];
+				};
 			};
+			assert.deepEqual(
+				[har.log._pdppMissedRequests, har.log._pdppNotChecked],
+				[undefined, undefined],
+				`${run.label}: nothing was missed, so the recording says nothing`,
+			);
 			const harUrls = har.log.entries.map((entry) => entry.request.url);
 			assert.ok(
 				harUrls.includes(`${baseUrl}/run`),
 				`${run.label}: HAR must hold the run page request`,
 			);
+			const actualProviderRequests = providerRequests - providerCountBefore;
 			assert.ok(
-				harUrls.includes(`${baseUrl}/provider`),
-				`${run.label}: HAR must hold the popup request`,
+				actualProviderRequests > 0,
+				`${run.label}: fixture served the provider`,
+			);
+			assert.equal(
+				harUrls.filter((url) => url === `${baseUrl}/provider`).length,
+				actualProviderRequests,
+				`${run.label}: count of observed fixture requests must match the HAR`,
 			);
 			const state = JSON.parse(await readFile(storageStatePath, "utf8")) as {
 				cookies: { name: string; value: string }[];
@@ -291,6 +317,18 @@ test("connector runs attached to an external browser close only their own pages"
 		const page = await replay.newPage();
 		await page.goto(`${baseUrl}/run`);
 		assert.equal(await page.textContent("#marker"), "fixture run page");
+		// Replay only: the synthetic provider's body must be available offline.
+		// This does not remove the attached recorder's blank-popup workaround.
+		const [popup] = await Promise.all([
+			page.waitForEvent("popup"),
+			page.evaluate((url) => {
+				window.open(url, "fixture-replay");
+			}, `${baseUrl}/provider`),
+		]);
+		assert.equal(
+			await popup.locator("#provider-marker").textContent(),
+			"fixture provider page",
+		);
 		const cookies = await replay.cookies(baseUrl);
 		assert.ok(cookies.some((cookie) => cookie.name === "fixture_session"));
 	} finally {
@@ -460,5 +498,147 @@ test("a download on a fresh run page is recorded into the HAR before recording r
 		pageUrls(browserContext).filter((url) => url.startsWith(baseUrl)).length,
 		0,
 		"the recording run closes its owned page after recording release",
+	);
+});
+
+/**
+ * A CDP endpoint in front of `target` that, after `slowDown()`, delays every
+ * message in both directions.
+ */
+async function delayingCdpProxy(
+	target: string,
+	delayMs: number,
+): Promise<{ close: () => void; slowDown: () => void; url: string }> {
+	const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+	let slow = false;
+	const later = (send: () => void): void => {
+		if (slow) {
+			setTimeout(send, delayMs);
+		} else {
+			send();
+		}
+	};
+	server.on("connection", (client) => {
+		const upstream = new WebSocket(target, { perMessageDeflate: false });
+		const early: string[] = [];
+		client.on("message", (data) => {
+			const message = String(data);
+			if (upstream.readyState === WebSocket.OPEN) {
+				later(() => upstream.send(message));
+			} else {
+				early.push(message);
+			}
+		});
+		upstream.on("open", () => {
+			for (const message of early.splice(0)) {
+				upstream.send(message);
+			}
+		});
+		upstream.on("message", (data) => {
+			const message = String(data);
+			later(() => client.send(message));
+		});
+		upstream.on("close", () => client.close());
+		client.on("close", () => upstream.close());
+	});
+	await new Promise<void>((resolve) => {
+		server.once("listening", resolve);
+	});
+	const address = server.address();
+	assert.ok(address && typeof address !== "string");
+	return {
+		close: () => server.close(),
+		slowDown: () => {
+			slow = true;
+		},
+		url: `ws://127.0.0.1:${String(address.port)}`,
+	};
+}
+
+test("a popup's first page that the recorder missed is listed, not added", async (t) => {
+	const dir = await mkdtemp(join(tmpdir(), "pdpp-remote-popup-miss-"));
+	let slowDown = (): void => undefined;
+	const served: string[] = [];
+	const bodies: Record<string, [string, string]> = {
+		"/run": [
+			"text/html",
+			"<button id=\"provider\" onclick=\"window.open('/start?token=1', 'provider')\">Sign in</button>",
+		],
+		"/provider": [
+			"text/html",
+			'<link rel="stylesheet" href="/provider.css"><script src="/provider.js"></script><p>provider</p>',
+		],
+		"/provider.css": ["text/css", "p { color: red }"],
+		"/provider.js": ["text/javascript", "window.providerScriptRan = true;"],
+	};
+	const site = createHttpServer((req, res) => {
+		const path = new URL(req.url ?? "/", "http://localhost").pathname;
+		served.push(path);
+		if (path === "/open-user-tab") {
+			// The fixture's last request before it clicks.
+			slowDown();
+			res.writeHead(200, { "content-type": "text/plain" }).end("run-1");
+			return;
+		}
+		if (path === "/start") {
+			res.writeHead(302, { location: "/provider" }).end();
+			return;
+		}
+		const [type, body] = bodies[path] ?? ["text/plain", ""];
+		res
+			.writeHead(200, { "content-type": type, "cache-control": "no-store" })
+			.end(body);
+	});
+	await new Promise<void>((resolve) => {
+		site.listen(0, "127.0.0.1", resolve);
+	});
+	const siteAddress = site.address();
+	assert.ok(siteAddress && typeof siteAddress !== "string");
+	const baseUrl = `http://127.0.0.1:${String(siteAddress.port)}`;
+	const cdpPort = await freeLoopbackPort();
+	// The owner of the browser is a second client, with no delay.
+	const owner = await chromium.launchPersistentContext(join(dir, "profile"), {
+		args: [`--remote-debugging-port=${String(cdpPort)}`],
+	});
+	const { webSocketDebuggerUrl } = (await (
+		await fetch(`http://127.0.0.1:${String(cdpPort)}/json/version`)
+	).json()) as { webSocketDebuggerUrl: string };
+	const proxy = await delayingCdpProxy(webSocketDebuggerUrl, 20);
+	slowDown = proxy.slowDown;
+	t.after(async () => {
+		await owner.close().catch(() => undefined);
+		proxy.close();
+		site.close();
+		await rm(dir, { recursive: true, force: true });
+	});
+
+	const harPath = join(dir, "run.har");
+	const result = await runFixture({
+		[REMOTE_CDP_ENV]: proxy.url,
+		PDPP_OWNERSHIP_FIXTURE_BASE_URL: baseUrl,
+		PDPP_REMOTE_CDP_SKIP_PAGE_CLEANUP: "1",
+		PDPP_SCENARIO_HAR_RECORD_PATH: harPath,
+	});
+	assert.equal(result.done?.status, "succeeded", result.output);
+	const har = JSON.parse(await readFile(harPath, "utf8")) as {
+		log: {
+			_pdppMissedRequests?: string[];
+			entries: { request: { url: string } }[];
+		};
+	};
+	assert.ok(
+		!har.log.entries.some((e) => e.request.url === `${baseUrl}/provider`),
+		"the delay makes the recorder miss the popup's first page, and it is not added",
+	);
+	const paths = ["/start", "/provider", "/provider.css", "/provider.js"];
+	assert.deepEqual(
+		har.log._pdppMissedRequests?.toSorted(),
+		paths.map((path) => `${baseUrl}${path}`).toSorted(),
+		result.output,
+	);
+	assert.deepEqual(
+		paths.map((path) => served.filter((hit) => hit === path).length),
+		[1, 1, 1, 1],
+		"checking the window sends the site nothing",
 	);
 });
