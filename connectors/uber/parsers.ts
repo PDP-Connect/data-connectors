@@ -43,7 +43,8 @@ const FARE_LINE_ITEM_RE =
 	/data-testid="fare_line_item_label_([a-z0-9_]+)"[^>]*>([^<]+)<[\s\S]*?data-testid="fare_line_item_amount_\1"[^>]*>([^<]+)</g;
 const CURRENCY_CODE_RE = /(?<![A-Z])[A-Z]{3}(?![A-Z$])/;
 const CURRENCY_CODES = new Set(Intl.supportedValuesOf("currency"));
-const CURRENCY_SYMBOL_RE = /[A-Z]{1,2}\$|CN¥|(?<![A-Z])[€£¥₹₩]/;
+const CURRENCY_SYMBOL_RE =
+	/[A-Z]{1,2}\$|CN¥|(?<![A-Z])[€£¥₹₩₪₽₺฿₫₦₱₴]|zł|Kč|(?<![A-Za-z])(?:Ft(?![A-Za-z])|R(?=\s?\d))/;
 const CURRENCY_SYMBOL_TO_CODE: Record<string, string> = {
 	US$: "USD",
 	CA$: "CAD",
@@ -58,10 +59,24 @@ const CURRENCY_SYMBOL_TO_CODE: Record<string, string> = {
 	NT$: "TWD",
 	"₹": "INR",
 	"₩": "KRW",
+	"₪": "ILS",
+	"₽": "RUB",
+	"₺": "TRY",
+	"฿": "THB",
+	"₫": "VND",
+	"₦": "NGN",
+	"₱": "PHP",
+	"₴": "UAH",
+	zł: "PLN",
+	Kč: "CZK",
+	Ft: "HUF",
+	R: "ZAR",
 };
 /** A bare "$", which names no country, before a number ("$1,234.50"). */
 const BARE_DOLLAR_RE =
 	/(?<![A-Z])\$\s*[-−–]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?(?![\d.,])/;
+/** Rupees of several countries, every one with two decimals. */
+const RUPEE_RE = /(?<![A-Za-z])Rs(?![A-Za-z])|₨/;
 const TWO_DECIMAL_RE = /[.,](\d{1,2})$/;
 const THREE_DECIMAL_RE = /[.,](\d{1,3})$/;
 const FOUR_DECIMAL_RE = /[.,](\d{1,4})$/;
@@ -98,7 +113,9 @@ export function parseCurrencyCents(
 			code ||
 			fraction ||
 			(!whole.includes(".") &&
-				(text.includes("$") || AMOUNT_ONLY_RE.test(text)))
+				(text.includes("$") ||
+					RUPEE_RE.test(text) ||
+					AMOUNT_ONLY_RE.test(text)))
 		)
 	) {
 		return null;
