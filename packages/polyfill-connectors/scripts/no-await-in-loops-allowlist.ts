@@ -9023,7 +9023,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/adaptive-lane.ts",
-			line: 492,
+			line: 484,
 			column: 20,
 			category: "bounded_retry_polling",
 			note: "runAttempt(): each retry is classified from the previous attempt before choosing whether to continue.",
