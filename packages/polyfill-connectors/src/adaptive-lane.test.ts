@@ -513,7 +513,9 @@ test("adaptive lane cancellation rejects queued and sleeping retry work", async 
 	);
 });
 
-test("adaptive lane stop settles every waiting caller with its cancellation reason", { timeout: 1000 }, async () => {
+test("adaptive lane stop settles every waiting caller with its cancellation reason", {
+	timeout: 1000,
+}, async () => {
 	const activeGate = deferred<string>();
 	let waitingStarts = 0;
 	const lane = createAdaptiveLane<string>({
