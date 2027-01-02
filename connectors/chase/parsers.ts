@@ -8,6 +8,7 @@
 import { createHash } from "node:crypto";
 import { pathToFileURL } from "node:url";
 import { parseHTML } from "linkedom";
+import { currencyMinorUnits } from "../../packages/polyfill-connectors/src/currency-minor-units.ts";
 import { parseIsoInstant } from "../../packages/polyfill-connectors/src/time-range.ts";
 import type {
 	ActivityChoice,
@@ -1077,11 +1078,11 @@ function extractTransactions(
 	const transactions: QfxTransaction[] = [];
 	for (const t of txnArray) {
 		const amtStr = (ofxString(ofxGet(t, "TRNAMT")) ?? "").trim();
-		const amountCents = Math.round(Number(amtStr) * CENTS_MULTIPLIER);
+		const txnCurrency = transactionCurrency(t, currency);
+		const amountCents = currencyMinorUnits(Number(amtStr), txnCurrency);
 		const fitid = ofxString(ofxGet(t, "FITID")) ?? "";
 		const date = ofxDateToIso(ofxGet(t, "DTPOSTED"));
 		const parsedDate = date ? Date.parse(`${date}T00:00:00.000Z`) : Number.NaN;
-		const txnCurrency = transactionCurrency(t, currency);
 		if (
 			!(
 				txnCurrency &&
@@ -1144,9 +1145,9 @@ function extractBalance(
 		balance: {
 			as_of: asOf,
 			ledger_cents:
-				ledgerAmt === null ? null : Math.round(ledgerAmt * CENTS_MULTIPLIER),
+				ledgerAmt === null ? null : currencyMinorUnits(ledgerAmt, currency),
 			available_cents:
-				availAmt === null ? null : Math.round(availAmt * CENTS_MULTIPLIER),
+				availAmt === null ? null : currencyMinorUnits(availAmt, currency),
 			currency,
 		},
 	};

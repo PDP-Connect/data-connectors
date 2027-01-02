@@ -18,6 +18,10 @@
 
 import { parseHTML } from "linkedom";
 import type { RecordData } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import {
+	currencyMinorDigits,
+	currencyMinorUnits,
+} from "../../packages/polyfill-connectors/src/currency-minor-units.ts";
 import type {
 	UberActivity,
 	UberFareBreakdownLine,
@@ -33,12 +37,13 @@ const AMOUNT_GROUPED_RE = /^\d{1,3}(?:[.,'’\s]\d{2,3})*[.,'’\s]\d{3}$|^\d+$/
 /** "-€6.44", "–6,44 €" (long dash), "6,44- €", "6,44 €-" or "(€6.44)". */
 const AMOUNT_NEGATIVE_RE = /^\D*[-−–]|\d\s*[-−–]\D{0,4}$|[-−–]$|^\(.*\)$/;
 const NON_DIGIT_RE = /\D/g;
+const AMOUNT_ONLY_RE = /^[\s()+−–\-\d.,'’]+$/;
 const TRIP_URL_UUID_RE = /\/trips\/([a-f0-9-]+)/i;
 const FARE_LINE_ITEM_RE =
 	/data-testid="fare_line_item_label_([a-z0-9_]+)"[^>]*>([^<]+)<[\s\S]*?data-testid="fare_line_item_amount_\1"[^>]*>([^<]+)</g;
 const CURRENCY_CODE_RE = /(?<![A-Z])[A-Z]{3}(?![A-Z$])/;
 const CURRENCY_CODES = new Set(Intl.supportedValuesOf("currency"));
-const CURRENCY_SYMBOL_RE = /[A-Z]{1,2}\$|CN¥|(?<![A-Z])[€£¥]/;
+const CURRENCY_SYMBOL_RE = /[A-Z]{1,2}\$|CN¥|(?<![A-Z])[€£¥₹₩]/;
 const CURRENCY_SYMBOL_TO_CODE: Record<string, string> = {
 	US$: "USD",
 	CA$: "CAD",
@@ -50,28 +55,22 @@ const CURRENCY_SYMBOL_TO_CODE: Record<string, string> = {
 	"£": "GBP",
 	"¥": "JPY",
 	"CN¥": "CNY",
+	NT$: "TWD",
+	"₹": "INR",
+	"₩": "KRW",
 };
 /** A bare "$", which names no country, before a number ("$1,234.50"). */
 const BARE_DOLLAR_RE =
 	/(?<![A-Z])\$\s*[-−–]?(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d{2})?(?![\d.,])/;
-/** The currencies with three decimals in ISO 4217 (list of 2026-09-17), but
- *  not the Iraqi dinar: it is written in whole dinars, so "IQD 5,000" is 5000. */
-const THREE_DECIMAL_CURRENCIES = new Set([
-	"BHD",
-	"JOD",
-	"KWD",
-	"LYD",
-	"OMR",
-	"TND",
-]);
+const TWO_DECIMAL_RE = /[.,](\d{1,2})$/;
+const THREE_DECIMAL_RE = /[.,](\d{1,3})$/;
+const FOUR_DECIMAL_RE = /[.,](\d{1,4})$/;
 
 /**
- * A shown amount ("$18.42", "40,95 €", "1.234,50 €", "¥1,500") -> the amount
- * times 100, in every currency, because the app divides every amount by 100.
- * The last separator is the decimal point when the digits after it fit the
- * currency's decimals; every other separator groups thousands. Null when the
- * text is no amount, or when "3.500" has no known currency: it can be 3500 or
- * 3.5.
+ * A shown amount ("$18.42", "40,95 €", "1.234,50 €", "¥1,500") in its
+ * currency's smallest unit. The last separator is the decimal point when the
+ * digits after it fit the displayed currency; other separators group thousands.
+ * Uber shows whole Iraqi dinars even though the standard has three decimals.
  */
 export function parseCurrencyCents(
 	raw: string | null | undefined,
@@ -82,23 +81,33 @@ export function parseCurrencyCents(
 		return null;
 	}
 	const code = parseCurrencyCode(text);
-	const fraction =
-		number.match(
-			code && THREE_DECIMAL_CURRENCIES.has(code)
-				? /[.,](\d{1,3})$/
-				: /[.,](\d{1,2})$/,
-		)?.[1] ?? "";
+	const digits = currencyMinorDigits(code);
+	const decimalPattern =
+		digits === 4
+			? FOUR_DECIMAL_RE
+			: digits === 3 && code !== "IQD"
+				? THREE_DECIMAL_RE
+				: TWO_DECIMAL_RE;
+	const fraction = number.match(decimalPattern)?.[1] ?? "";
 	const whole = fraction ? number.slice(0, -fraction.length - 1) : number;
+	// Keep bare-dollar values and unambiguous plain numbers from the current
+	// parser, but not an unknown symbol followed by a whole amount.
 	if (
 		!AMOUNT_GROUPED_RE.test(whole) ||
-		!(code || fraction || !whole.includes("."))
+		!(
+			code ||
+			fraction ||
+			(!whole.includes(".") &&
+				(text.includes("$") || AMOUNT_ONLY_RE.test(text)))
+		)
 	) {
 		return null;
 	}
-	const cents = Math.round(
-		Number(`${whole.replace(NON_DIGIT_RE, "")}.${fraction}`) * 100,
+	const units = currencyMinorUnits(
+		Number(`${whole.replace(NON_DIGIT_RE, "")}.${fraction}`),
+		code,
 	);
-	return AMOUNT_NEGATIVE_RE.test(text) ? -cents : cents;
+	return AMOUNT_NEGATIVE_RE.test(text) ? -units : units;
 }
 
 /**
@@ -110,7 +119,7 @@ export function parseCurrencyCode(
 	raw: string | null | undefined,
 ): string | null {
 	const code = raw?.match(CURRENCY_CODE_RE)?.[0];
-	if (code && CURRENCY_CODES.has(code)) {
+	if (code && (CURRENCY_CODES.has(code) || currencyMinorDigits(code) !== 2)) {
 		return code;
 	}
 	const symbol = raw?.match(CURRENCY_SYMBOL_RE)?.[0];

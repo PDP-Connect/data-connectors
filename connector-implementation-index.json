@@ -4459,7 +4459,7 @@
 				},
 				"connector_key": "chase",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/chase",
-				"version": "0.2.49",
+				"version": "0.2.50",
 				"display_name": "Chase",
 				"brand": {
 					"icon": "icon.svg",
@@ -25490,7 +25490,7 @@
 				},
 				"connector_key": "shopify",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/shopify",
-				"version": "0.2.61",
+				"version": "0.2.62",
 				"display_name": "Shop",
 				"brand": {
 					"icon": "icon.svg",
@@ -31069,7 +31069,7 @@
 				},
 				"connector_key": "uber",
 				"manifest_uri": "https://registry.pdpp.dev/connectors/uber",
-				"version": "1.0.55",
+				"version": "1.0.56",
 				"display_name": "Uber",
 				"brand": {
 					"icon": "icon.svg",

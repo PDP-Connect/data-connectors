@@ -16,6 +16,7 @@
 // `lineItems.nodes[].productTitle` are resolved through their own `__ref`s.
 
 import { parseHTML } from "linkedom";
+import { currencyMinorUnits } from "../../packages/polyfill-connectors/src/currency-minor-units.ts";
 import type { ApolloCache, ApolloCacheEntry, ParsedOrder } from "./types.ts";
 import { isApolloRef } from "./types.ts";
 
@@ -50,7 +51,6 @@ export function canonicalShopUrl(value: string): string {
 	return value;
 }
 
-const CENTS_PER_UNIT = 100;
 const SHOP_ISO_DATETIME_RE = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/;
 
 function isValidShopDateTime(value: unknown): value is string {
@@ -256,8 +256,9 @@ export function parseDomOrderCardsWithCoverage(html: string): DomOrderCoverage {
 			? Number((money[1] ?? money[2] ?? "").replaceAll(",", ""))
 			: Number.NaN;
 		const status = readDomOrderStatus(card);
+		const currency = money ? (money[3]?.toUpperCase() ?? "USD") : null;
 		orders.push({
-			currency: money ? (money[3]?.toUpperCase() ?? "USD") : null,
+			currency,
 			detailUrl: canonicalShopUrl(orderUrl.href),
 			id: canonicalShopUrl(orderUrl.href),
 			itemCount: itemCount ? Number(itemCount[1]) : null,
@@ -266,7 +267,9 @@ export function parseDomOrderCardsWithCoverage(html: string): DomOrderCoverage {
 			orderNumber: null,
 			placedAt: null,
 			status,
-			totalCents: Number.isFinite(amount) ? Math.round(amount * 100) : null,
+			totalCents: Number.isFinite(amount)
+				? currencyMinorUnits(amount, currency)
+				: null,
 		});
 	}
 	return { orders, unkeyedCardCount };
@@ -760,7 +763,7 @@ function parseOrderWithCoverage(
 			Number.isFinite(parsed) &&
 			(typeof amount !== "string" || amount.trim().length > 0)
 		) {
-			totalCents = Math.round(parsed * CENTS_PER_UNIT);
+			totalCents = currencyMinorUnits(parsed, price.currencyCode);
 			fields.push(field("total", "READ"));
 		} else {
 			fields.push(field("total", "UNAVAILABLE", "malformed_value"));
