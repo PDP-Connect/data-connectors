@@ -1459,9 +1459,7 @@ function resolveConnector(args: CliArgs): ResolvedConnector {
  * the same `ok: false` failure path as every other recording failure.
  */
 export type ProtocolViolationReason =
-	| "nonzero_exit_after_done"
-	| "multiple_done"
-	| "message_after_done";
+	"nonzero_exit_after_done" | "multiple_done" | "message_after_done";
 
 /** Computes `ProtocolViolationReason` from one subprocess run's observed
  *  exit — see that type's doc comment for the rationale. Split out of

@@ -46,13 +46,7 @@ const OUT_DIR = join(PKG_ROOT, "generated");
 // ─── JSON Schema (manifest subset) types ────────────────────────────────
 
 type JsonSchemaType =
-	| "object"
-	| "string"
-	| "number"
-	| "integer"
-	| "boolean"
-	| "array"
-	| "null";
+	"object" | "string" | "number" | "integer" | "boolean" | "array" | "null";
 
 interface JsonSchema {
 	enum?: unknown[];

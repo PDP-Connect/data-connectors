@@ -4,10 +4,7 @@
 import PQueue from "p-queue";
 
 export type AdaptiveLaneOutcomeKind =
-	| "ok"
-	| "retryable"
-	| "rate_limited"
-	| "terminal";
+	"ok" | "retryable" | "rate_limited" | "terminal";
 export type AdaptiveLanePressureKind = "rate_limited" | "transient_error";
 
 export interface AdaptiveLanePressure {

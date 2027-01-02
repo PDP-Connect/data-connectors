@@ -422,8 +422,7 @@ export interface ObservationIngestSnapshot {
 
 /** What happened to one `OBSERVATION` line. */
 export type ObservationIngestOutcome =
-	| { accepted: ConnectorRunRecordFact }
-	| { discarded: ProtocolViolationReason };
+	{ accepted: ConnectorRunRecordFact } | { discarded: ProtocolViolationReason };
 
 export interface ObservationIngest {
 	/** One parsed standard-output object whose `type` is `OBSERVATION`. */

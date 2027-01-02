@@ -20,14 +20,14 @@
  * O(files) text pass costing milliseconds, where a full program build would
  * cost tens of seconds.
  *
- * ## Why the `typescript/unstable/ast` entry point
+ * ## Why the `typescript/ast` entry point
  *
  * TypeScript 7 is the native (Go) port. Its default export is ONLY
  * `{ version, versionMajorMinor }` — the entire TS 5-era compiler API
  * (`ts.preProcessFile`, `ts.createSourceFile`, `ts.createProgram`) does not
  * exist on it, and `import ts from "typescript"` then reaching for any of
  * them fails at runtime, not at typecheck. The scanner is reachable only via
- * the `typescript/unstable/ast` subpath export. Two shape differences from
+ * the `typescript/ast` subpath export. Two shape differences from
  * the TS 5 API that silently hang or mis-parse if assumed:
  *   - `createScanner(skipTrivia, languageVariant?, text?, ...)` takes NO
  *     leading `ScriptTarget` argument. Passing one shifts every parameter,
@@ -35,18 +35,14 @@
  *   - The end token is `SyntaxKind.EndOfFile`, not `EndOfFileToken`. The
  *     latter is `undefined` here, so a loop comparing against it never
  *     terminates.
- * `unstable` is upstream's name for it; it is the only shipped route to a
- * scanner, and MODULE_KEYWORD_KINDS below is pinned by a test that fails
+ * TypeScript 7.1 exposes the scanner through this stable subpath (replacing
+ * the earlier unstable export). MODULE_KEYWORD_KINDS is pinned by a test that fails
  * loudly if these kinds ever move.
  */
 
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
-import {
-	createScanner,
-	LanguageVariant,
-	SyntaxKind,
-} from "typescript/unstable/ast";
+import { createScanner, LanguageVariant, SyntaxKind } from "typescript/ast";
 
 export interface ModuleNode {
 	/** Direct static dependencies, package-relative. `dynamic` marks an `import()`/`require()` edge. */

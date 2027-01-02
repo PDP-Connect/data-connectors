@@ -82,8 +82,7 @@ export interface AbsentLoginCredentials {
 }
 
 export type LoginCredentialsResolution =
-	| AbsentLoginCredentials
-	| ResolvedLoginCredentials;
+	AbsentLoginCredentials | ResolvedLoginCredentials;
 
 /**
  * Field names, as they appear in the runtime-resolved `credentials` object,

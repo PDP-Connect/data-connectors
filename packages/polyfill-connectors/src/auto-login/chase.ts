@@ -134,14 +134,9 @@ interface HandleChaseOtpArgs extends EnsureChaseSessionArgs {
 }
 
 type ChaseLoginStage =
-	| "before_otp_submit"
-	| "after_otp_submit"
-	| "final_session_probe";
+	"before_otp_submit" | "after_otp_submit" | "final_session_probe";
 type ChaseBrowserSurfaceState =
-	| "open"
-	| "page_closed"
-	| "context_closed"
-	| "browser_disconnected";
+	"open" | "page_closed" | "context_closed" | "browser_disconnected";
 
 interface ChaseBrowserSurfaceMonitor {
 	browserDisconnected: () => boolean;

@@ -21,11 +21,11 @@ copy instead.
 
 ## What's checked in and its exact source
 
-| Stand-in file | Source path | Source commit |
-|---|---|---|
-| `runtime/recovery-reason-codes.ts` | `reference-implementation/runtime/recovery-reason-codes.ts` | `e6135fb2fc8dbc5ac38dd7609a6c2a544b394e72` (`PDP-Connect/pdpp`, branch `move-r-pdpp-removal`) |
-| `runtime/stderr-redact.ts` | `reference-implementation/runtime/stderr-redact.ts` | `c0357945b2f6925f84a4f6c1b23491890f72ee4b` (`PDP-Connect/pdpp`, `origin/main`) |
-| `runtime/connector-gap-bounding.ts` | `reference-implementation/runtime/connector-gap-bounding.ts` (PARTIAL — see below) | `c0357945b2f6925f84a4f6c1b23491890f72ee4b` (`PDP-Connect/pdpp`, `origin/main`) |
+| Stand-in file                       | Source path                                                                        | Source commit                                                                                 |
+| ----------------------------------- | ---------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------- |
+| `runtime/recovery-reason-codes.ts`  | `reference-implementation/runtime/recovery-reason-codes.ts`                        | `e6135fb2fc8dbc5ac38dd7609a6c2a544b394e72` (`PDP-Connect/pdpp`, branch `move-r-pdpp-removal`) |
+| `runtime/stderr-redact.ts`          | `reference-implementation/runtime/stderr-redact.ts`                                | `c0357945b2f6925f84a4f6c1b23491890f72ee4b` (`PDP-Connect/pdpp`, `origin/main`)                |
+| `runtime/connector-gap-bounding.ts` | `reference-implementation/runtime/connector-gap-bounding.ts` (PARTIAL — see below) | `c0357945b2f6925f84a4f6c1b23491890f72ee4b` (`PDP-Connect/pdpp`, `origin/main`)                |
 
 `recovery-reason-codes.ts` and `stderr-redact.ts` are byte-identical copies, confirmed by diff
 against the source commit before copying.

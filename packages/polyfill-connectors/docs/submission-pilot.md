@@ -40,12 +40,12 @@ page; the connector controls pagination through its normal code.
 
 Additional case fields and shared assertions:
 
-| Case | Fields | Required observation |
-| --- | --- | --- |
-| `refresh` | `records: [{stream, key, op?}]` | Every required manifest stream has nonempty expected records. Both runs emit exactly those identities. Run two receives run one's actual STATE. Values remain equal; operations match the fixture (`op` defaults to `upsert`). |
-| `deletions` | `deleted: [{stream, key}]` | Every named deleted source item reaches a RECORD with `op: "delete"` and the original key. |
-| `text` | `values: [{stream, key, field: ["body"], source: "..."}]` | The expected string occurs in provider input. The corpus includes actual forbidden C0/C1 characters and ambiguous literal escapes. The matching output must be a live upsert. Emitted inline text satisfies the transport character contract and decodes exactly through the public canonical codec. |
-| `counts` | `stream`, `total: ["total_count"]`, `items: ["results"]`, `records: [{stream, key, op?}]` | Select only that stream. Each response exposes the declared total and item-array paths. The largest total exceeds the nonzero returned inventory. Expected identities and operations cover every valid returned row. Collection succeeds with those rows, incomplete DETAIL_COVERAGE accounting for the advertised total, and no STATE for the stream. |
+| Case        | Fields                                                                                    | Required observation                                                                                                                                                                                                                                                                                                                                   |
+| ----------- | ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `refresh`   | `records: [{stream, key, op?}]`                                                           | Every required manifest stream has nonempty expected records. Both runs emit exactly those identities. Run two receives run one's actual STATE. Values remain equal; operations match the fixture (`op` defaults to `upsert`).                                                                                                                         |
+| `deletions` | `deleted: [{stream, key}]`                                                                | Every named deleted source item reaches a RECORD with `op: "delete"` and the original key.                                                                                                                                                                                                                                                             |
+| `text`      | `values: [{stream, key, field: ["body"], source: "..."}]`                                 | The expected string occurs in provider input. The corpus includes actual forbidden C0/C1 characters and ambiguous literal escapes. The matching output must be a live upsert. Emitted inline text satisfies the transport character contract and decodes exactly through the public canonical codec.                                                   |
+| `counts`    | `stream`, `total: ["total_count"]`, `items: ["results"]`, `records: [{stream, key, op?}]` | Select only that stream. Each response exposes the declared total and item-array paths. The largest total exceeds the nonzero returned inventory. Expected identities and operations cover every valid returned row. Collection succeeds with those rows, incomplete DETAIL_COVERAGE accounting for the advertised total, and no STATE for the stream. |
 
 `field`, `total` and `items` are arrays of object keys or array indices. Derive
 expected identities and source text from provider fixtures, never from collected
@@ -58,12 +58,23 @@ must also be supplied in the file:
 
 ```json
 {
-  "streams": ["items"],
-  "responses": [{
-    "url": "https://fixture.invalid/items",
-    "body": {"results": [{"id": "a", "body": "A\u0001B\u0092 literal \\u0001"}]}
-  }],
-  "values": [{"stream": "items", "key": "a", "field": ["body"], "source": "A\u0001B\u0092 literal \\u0001"}]
+	"streams": ["items"],
+	"responses": [
+		{
+			"url": "https://fixture.invalid/items",
+			"body": {
+				"results": [{ "id": "a", "body": "A\u0001B\u0092 literal \\u0001" }]
+			}
+		}
+	],
+	"values": [
+		{
+			"stream": "items",
+			"key": "a",
+			"field": ["body"],
+			"source": "A\u0001B\u0092 literal \\u0001"
+		}
+	]
 }
 ```
 
@@ -73,7 +84,12 @@ The four findings apply only when the manifest declares at least one required ne
 inline text or inventory total, the corresponding case can instead contain:
 
 ```json
-{"not_applicable": {"reason": "The provider exposes no source inventory total.", "reference": "https://provider.example/api-reference"}}
+{
+	"not_applicable": {
+		"reason": "The provider exposes no source inventory total.",
+		"reference": "https://provider.example/api-reference"
+	}
+}
 ```
 
 This author assertion produces a visible ADVISORY, never PASS. The submission

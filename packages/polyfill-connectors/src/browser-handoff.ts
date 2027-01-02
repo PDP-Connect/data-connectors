@@ -206,11 +206,7 @@ function generateInteractionId(): string {
 // ─── Browser-interaction target registration ────────────────────────────────
 
 export type ManualActionReason =
-	| "login"
-	| "2fa"
-	| "captcha"
-	| "oauth_popup"
-	| "manual_action";
+	"login" | "2fa" | "captcha" | "oauth_popup" | "manual_action";
 
 export interface PrepareBrowserInteractionTargetArgs {
 	/**

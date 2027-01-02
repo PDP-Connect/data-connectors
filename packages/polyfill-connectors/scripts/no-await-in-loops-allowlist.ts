@@ -9023,7 +9023,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/adaptive-lane.ts",
-			line: 495,
+			line: 492,
 			column: 20,
 			category: "bounded_retry_polling",
 			note: "runAttempt(): each retry is classified from the previous attempt before choosing whether to continue.",
@@ -9044,14 +9044,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/auto-login/chase.ts",
-			line: 265,
+			line: 260,
 			column: 30,
 			category: "ordered_browser_interaction",
 			note: "Promise.all(): sequential Playwright action against the shared page/context",
 		},
 		{
 			path: "src/auto-login/chase.ts",
-			line: 450,
+			line: 445,
 			column: 19,
 			category: "bounded_retry_polling",
 			note: "Promise.race(): poll loop waiting for the console OTP reply or the owner finishing sign-in in the page",
@@ -9471,14 +9471,14 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/connector-runtime.ts",
-			line: 1519,
+			line: 1517,
 			column: 4,
 			category: "ordered_protocol_emission",
 			note: "run(): report each unsupported bounded stream's SKIP_RESULT before collection starts",
 		},
 		{
 			path: "src/connector-runtime.ts",
-			line: 2618,
+			line: 2616,
 			column: 7,
 			category: "shared_mutable_accumulator",
 			note: "closeBrowserContextPagesExcept(): loop body mutates a shared closed accumulator the next iteration reads",

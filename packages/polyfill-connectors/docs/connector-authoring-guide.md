@@ -13,12 +13,21 @@ import { runConnector } from "../../packages/polyfill-connectors/src/connector-r
 import { validateRecord } from "./schemas.ts";
 
 runConnector({
-  name: "notion",
-  validateRecord,
-  retryablePattern: /ECONN|fetch failed|rate_limited/i,
-  async collect({ scope, state, requested, emit, emitRecord, progress, sendInteraction, emittedAt }) {
-    // collection logic only
-  },
+	name: "notion",
+	validateRecord,
+	retryablePattern: /ECONN|fetch failed|rate_limited/i,
+	async collect({
+		scope,
+		state,
+		requested,
+		emit,
+		emitRecord,
+		progress,
+		sendInteraction,
+		emittedAt,
+	}) {
+		// collection logic only
+	},
 });
 ```
 
@@ -26,29 +35,33 @@ A browser connector adds `browser: { profileName }`, `ensureSession` and optiona
 
 ```ts
 runConnector({
-  name: "amazon",
-  validateRecord,
-  browser: { profileName: "amazon" },
-  async ensureSession({ context, page, sendInteraction }) { /* ... */ },
-  async collect({ page, scope, state, emitRecord, capture }) { /* ... */ },
+	name: "amazon",
+	validateRecord,
+	browser: { profileName: "amazon" },
+	async ensureSession({ context, page, sendInteraction }) {
+		/* ... */
+	},
+	async collect({ page, scope, state, emitRecord, capture }) {
+		/* ... */
+	},
 });
 ```
 
 The runtime passes these values to `collect()`:
 
-| param | what it is |
-|---|---|
-| `scope` | the `START.scope` object |
-| `state` | the stream-keyed state map from `START.state` |
-| `requested` | `Map<streamName, streamScope>` built from `scope.streams`; test `requested.has("orders")` before work for a stream |
-| `emit` | `(msg) => Promise<void>`; raw emit for STATE, PROGRESS and SKIP_RESULT |
-| `emitRecord` | `(stream, data) => Promise<void>`; filters, validates and counts a record. A record that fails `validateRecord` becomes a SKIP_RESULT with reason `shape_check_failed` |
-| `progress` | `(message, extra?) => Promise<void>`; emits PROGRESS |
-| `sendInteraction` | `({ kind, message, schema?, timeout_seconds? }) => Promise<response>`; the runtime fills `type` and `request_id`. `kind` is one of `credentials`, `otp` and `manual_action`, and the manifest declares each one in `capabilities.human_interaction` |
-| `reportStreamFailure` | `(stream, message, options?) => Promise<void>`; reports one stream's failure while independent streams finish. The terminal DONE becomes `failed` |
-| `capture` | `null` unless `PDPP_CAPTURE_FIXTURES=1` or `PDPP_CAPTURE_ON_FAILURE=1`, and also when the capture folder cannot be made; otherwise exposes `captureDom(page, label)`, `captureHttp(label, body, meta)` and `captureLocatorProbe(page, label, probes)` |
-| `emittedAt` | one ISO timestamp for the run; put it on every record that needs a collection time |
-| `page`, `context` | present when `browser` is set |
+| param                 | what it is                                                                                                                                                                                                                                            |
+| --------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `scope`               | the `START.scope` object                                                                                                                                                                                                                              |
+| `state`               | the stream-keyed state map from `START.state`                                                                                                                                                                                                         |
+| `requested`           | `Map<streamName, streamScope>` built from `scope.streams`; test `requested.has("orders")` before work for a stream                                                                                                                                    |
+| `emit`                | `(msg) => Promise<void>`; raw emit for STATE, PROGRESS and SKIP_RESULT                                                                                                                                                                                |
+| `emitRecord`          | `(stream, data) => Promise<void>`; filters, validates and counts a record. A record that fails `validateRecord` becomes a SKIP_RESULT with reason `shape_check_failed`                                                                                |
+| `progress`            | `(message, extra?) => Promise<void>`; emits PROGRESS                                                                                                                                                                                                  |
+| `sendInteraction`     | `({ kind, message, schema?, timeout_seconds? }) => Promise<response>`; the runtime fills `type` and `request_id`. `kind` is one of `credentials`, `otp` and `manual_action`, and the manifest declares each one in `capabilities.human_interaction`   |
+| `reportStreamFailure` | `(stream, message, options?) => Promise<void>`; reports one stream's failure while independent streams finish. The terminal DONE becomes `failed`                                                                                                     |
+| `capture`             | `null` unless `PDPP_CAPTURE_FIXTURES=1` or `PDPP_CAPTURE_ON_FAILURE=1`, and also when the capture folder cannot be made; otherwise exposes `captureDom(page, label)`, `captureHttp(label, body, meta)` and `captureLocatorProbe(page, label, probes)` |
+| `emittedAt`           | one ISO timestamp for the run; put it on every record that needs a collection time                                                                                                                                                                    |
+| `page`, `context`     | present when `browser` is set                                                                                                                                                                                                                         |
 
 The runtime owns protocol plumbing, so a connector does not read `process.stdin`, wrap stringify and emit, call `flushAndExit` or write `main().catch`. A protocol need that the runtime does not meet is a change to the runtime.
 
@@ -80,7 +93,9 @@ When tests import `index.ts`, wrap the `runConnector` call so the runtime does n
 import { isMainModule } from "@pdpp/connector-protocol";
 
 if (isMainModule(import.meta.url)) {
-  runConnector({ /* ... */ });
+	runConnector({
+		/* ... */
+	});
 }
 ```
 
@@ -196,14 +211,17 @@ Avoid these patterns:
 
 ```js
 // Fragile: text regex
-const shipMatch = summaryBox.innerText.match(/Ship to\s+(.+?)\s+Payment method/i);
+const shipMatch = summaryBox.innerText.match(
+	/Ship to\s+(.+?)\s+Payment method/i,
+);
 
 // Better: structural lookup
 const shipBlock = summaryBox.querySelector('[data-component="shipTo"]');
 const shipping_address = shipBlock?.innerText.trim() || null;
 
 // Best: field-specific children
-const recipient_name = shipBlock?.querySelector(".recipient")?.innerText.trim() || null;
+const recipient_name =
+	shipBlock?.querySelector(".recipient")?.innerText.trim() || null;
 const street = shipBlock?.querySelector(".line1")?.innerText.trim() || null;
 ```
 
@@ -230,14 +248,18 @@ You cannot run a new connector against a new user's account ahead of time. Tight
 
 ```ts
 export const orderSchema = z.object({
-  id: z.string().min(5).max(40),
-  recipient_name: pdppSafeText.min(2).max(80)
-    .refine((s) => !/[$\t\n]|Buy it again/i.test(s), { message: "cruft" })
-    .nullable(),
-  payment_method_summary: pdppSafeText
-    .refine((s) => !/Unable to display|\$\d/i.test(s), { message: "non-answer" })
-    .nullable(),
-  order_total_cents: z.number().int().min(0).max(10_000_000).nullable(),
+	id: z.string().min(5).max(40),
+	recipient_name: pdppSafeText
+		.min(2)
+		.max(80)
+		.refine((s) => !/[$\t\n]|Buy it again/i.test(s), { message: "cruft" })
+		.nullable(),
+	payment_method_summary: pdppSafeText
+		.refine((s) => !/Unable to display|\$\d/i.test(s), {
+			message: "non-answer",
+		})
+		.nullable(),
+	order_total_cents: z.number().int().min(0).max(10_000_000).nullable(),
 });
 ```
 
@@ -298,7 +320,10 @@ Use `pdppSafeText` instead of bare `z.string()` for every text field in `schemas
 
 ```ts
 import { z } from "zod";
-import { pdppSafeText, nullablePdppSafeText } from "@pdpp/connector-protocol/pdpp-safe-text";
+import {
+	pdppSafeText,
+	nullablePdppSafeText,
+} from "@pdpp/connector-protocol/pdpp-safe-text";
 
 const titleSchema = pdppSafeText.max(500).nullable();
 const bodyTextSchema = pdppSafeText.max(10_000_000).nullable();
@@ -311,22 +336,31 @@ Each text field declares its intent: `pdppSafeText` for human-readable text, `z.
 ### Parse-time pattern
 
 ```ts
-import { safeTextPreview, PDPP_PREVIEW_MAX_CHARS } from "@pdpp/connector-protocol/safe-text-preview";
+import {
+	safeTextPreview,
+	PDPP_PREVIEW_MAX_CHARS,
+} from "@pdpp/connector-protocol/safe-text-preview";
 
-export function textPreview(s: unknown, max = PDPP_PREVIEW_MAX_CHARS): string | null {
-  return safeTextPreview(s, max).preview;
+export function textPreview(
+	s: unknown,
+	max = PDPP_PREVIEW_MAX_CHARS,
+): string | null {
+	return safeTextPreview(s, max).preview;
 }
 
 export function payloadOutputPreview(
-  output: unknown,
-  max = PDPP_PREVIEW_MAX_CHARS,
+	output: unknown,
+	max = PDPP_PREVIEW_MAX_CHARS,
 ): { preview: string | null; binaryReason: string | null } {
-  let toPreview: unknown = output;
-  if (typeof output !== "string" && output !== null && output !== undefined) {
-    toPreview = JSON.stringify(output);
-  }
-  const r = safeTextPreview(toPreview, max);
-  return { preview: r.preview, binaryReason: r.kind === "binary" ? r.reason : null };
+	let toPreview: unknown = output;
+	if (typeof output !== "string" && output !== null && output !== undefined) {
+		toPreview = JSON.stringify(output);
+	}
+	const r = safeTextPreview(toPreview, max);
+	return {
+		preview: r.preview,
+		binaryReason: r.kind === "binary" ? r.reason : null,
+	};
 }
 ```
 
@@ -336,9 +370,9 @@ export function payloadOutputPreview(
 
 When a payload can be binary (shell stdout, a tool result, a clipboard capture, an attachment), pair the preview field with a sibling `<field>_binary_reason` field.
 
-| field | type | value |
-|---|---|---|
-| `output` | text | `safeTextPreview().preview`, or `null` |
+| field                  | type | value                                                                                                                   |
+| ---------------------- | ---- | ----------------------------------------------------------------------------------------------------------------------- |
+| `output`               | text | `safeTextPreview().preview`, or `null`                                                                                  |
 | `output_binary_reason` | text | the helper's `reason` string (for example `"U+0000 at offset 342"`) when it returned `kind: "binary"`; otherwise `null` |
 
 1. When `safeTextPreview()` returns `kind: "binary"`, set the preview to `null` and `<field>_binary_reason` to `result.reason`.
@@ -360,13 +394,13 @@ A readable field is not a queryable field. The reference server acts on what the
 
 A stream's `query` block has independent axes. None implies another:
 
-| Axis | Declaration | Enables |
-|---|---|---|
-| Lexical search | `query.search.lexical_fields: [field, ...]` | keyword match on a string field |
-| Semantic search | `query.search.semantic_fields: [field, ...]` | meaning-based match on title, body, note, memo, caption or description text |
-| Range filter | `query.range_filters: { field: ["gte","gt","lte","lt"] }` | bounded reads over a numeric or date field |
-| Time buckets | `query.aggregations.group_by_time: [field, ...]` | count-over-time charts |
-| Facet | `query.aggregations.group_by: [field, ...]` | grouped counts over a stable scalar field |
+| Axis            | Declaration                                               | Enables                                                                     |
+| --------------- | --------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Lexical search  | `query.search.lexical_fields: [field, ...]`               | keyword match on a string field                                             |
+| Semantic search | `query.search.semantic_fields: [field, ...]`              | meaning-based match on title, body, note, memo, caption or description text |
+| Range filter    | `query.range_filters: { field: ["gte","gt","lte","lt"] }` | bounded reads over a numeric or date field                                  |
+| Time buckets    | `query.aggregations.group_by_time: [field, ...]`          | count-over-time charts                                                      |
+| Facet           | `query.aggregations.group_by: [field, ...]`               | grouped counts over a stable scalar field                                   |
 
 ### Rules for valid declarations
 
@@ -417,22 +451,22 @@ Use this pattern when a stream re-derives full records on every run from a sourc
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
 
 const cursor = openFingerprintCursor(state.workspace, {
-  excludeFromFingerprint: ["fetched_at"],
+	excludeFromFingerprint: ["fetched_at"],
 });
 
 for (const row of workspaceRows) {
-  const record = buildWorkspaceRecord(row);
-  if (cursor.shouldEmit(record)) {
-    await emitRecord("workspace", record);
-  }
+	const record = buildWorkspaceRecord(row);
+	if (cursor.shouldEmit(record)) {
+		await emitRecord("workspace", record);
+	}
 }
 
 cursor.dropUnseenIds(); // full-scan streams only
 
 await emit({
-  type: "STATE",
-  stream: "workspace",
-  cursor: { synced_at: emittedAt, fingerprints: cursor.toState() },
+	type: "STATE",
+	stream: "workspace",
+	cursor: { synced_at: emittedAt, fingerprints: cursor.toState() },
 });
 ```
 
@@ -532,14 +566,14 @@ A live run is the only chance to snapshot real DOM and API shapes. Capture fixtu
 
 Every connector that uses `runConnector()` captures when `PDPP_CAPTURE_FIXTURES=1` is set. `PDPP_CAPTURE_ON_FAILURE=1` captures during the run and deletes the raw directory when the run succeeds; with both set, `PDPP_CAPTURE_FIXTURES` wins. The root is `connectors/<key>/fixtures/raw/<runId>/`, or `<PDPP_CAPTURE_ROOT_DIR>/<key>/raw/<runId>/` when `PDPP_CAPTURE_ROOT_DIR` is set. The capture directory holds these paths.
 
-| Path | What it holds |
-|---|---|
-| `records/<stream>.jsonl` | every emitted RECORD.data, captured automatically |
-| `dom/<label>.html` | DOM snapshots, when the connector calls `capture.captureDom(page, label)` |
-| `aria/<label>.aria.yml` | ARIA snapshots for semantic selector design, to the depth in `PDPP_CAPTURE_ARIA_DEPTH` (default 8) |
-| `locators/<label>.json` | locator probe results, when the connector calls `capture.captureLocatorProbe(page, label, probes)` |
-| `http/<nnnn>-<label>.json` | HTTP response bodies, when an API connector calls `capture.captureHttp(label, body, meta)` |
-| `traces/` | Playwright trace chunks, flushed at each capture checkpoint |
+| Path                       | What it holds                                                                                      |
+| -------------------------- | -------------------------------------------------------------------------------------------------- |
+| `records/<stream>.jsonl`   | every emitted RECORD.data, captured automatically                                                  |
+| `dom/<label>.html`         | DOM snapshots, when the connector calls `capture.captureDom(page, label)`                          |
+| `aria/<label>.aria.yml`    | ARIA snapshots for semantic selector design, to the depth in `PDPP_CAPTURE_ARIA_DEPTH` (default 8) |
+| `locators/<label>.json`    | locator probe results, when the connector calls `capture.captureLocatorProbe(page, label, probes)` |
+| `http/<nnnn>-<label>.json` | HTTP response bodies, when an API connector calls `capture.captureHttp(label, body, meta)`         |
+| `traces/`                  | Playwright trace chunks, flushed at each capture checkpoint                                        |
 
 Opt in to DOM capture from a browser connector, and guard the handle because it is `null` when capture is off:
 
@@ -577,10 +611,14 @@ For free-form text that deterministic rules cannot classify, have a reviewer (a 
 
 ```json
 {
-  "version": 1,
-  "redactions": [
-    { "text": "Alice Example", "replacement": "[REDACTED_NAME]", "reason": "person name in delivery status" }
-  ]
+	"version": 1,
+	"redactions": [
+		{
+			"text": "Alice Example",
+			"replacement": "[REDACTED_NAME]",
+			"reason": "person name in delivery status"
+		}
+	]
 }
 ```
 
@@ -592,8 +630,12 @@ The mode stops on any gap. Every raw file needs a plan, every replacement matche
 
 ```ts
 export const scrubRules = [
-  { pattern: /\b\d{3}-\d{7}-\d{7}\b/g, replacement: "111-2222222-3333333", scope: "all" },
-  { pattern: /u\/[A-Za-z0-9_-]+/g, replacement: "u/anon", scope: "all" },
+	{
+		pattern: /\b\d{3}-\d{7}-\d{7}\b/g,
+		replacement: "111-2222222-3333333",
+		scope: "all",
+	},
+	{ pattern: /u\/[A-Za-z0-9_-]+/g, replacement: "u/anon", scope: "all" },
 ];
 ```
 
@@ -719,20 +761,23 @@ The uploader helper behaves as follows.
 
 ```json
 {
-  "blob_ref": {
-    "type": ["object", "null"],
-    "properties": {
-      "blob_id":    { "type": "string" },
-      "mime_type":  { "type": "string" },
-      "size_bytes": { "type": "integer" },
-      "sha256":     { "type": "string" }
-    },
-    "required": ["blob_id", "mime_type", "size_bytes", "sha256"],
-    "additionalProperties": true
-  },
-  "content_sha256":   { "type": ["string", "null"] },
-  "hydration_status": { "type": "string", "enum": ["hydrated", "failed", "deferred", "too_large"] },
-  "hydration_error":  { "type": ["string", "null"] }
+	"blob_ref": {
+		"type": ["object", "null"],
+		"properties": {
+			"blob_id": { "type": "string" },
+			"mime_type": { "type": "string" },
+			"size_bytes": { "type": "integer" },
+			"sha256": { "type": "string" }
+		},
+		"required": ["blob_id", "mime_type", "size_bytes", "sha256"],
+		"additionalProperties": true
+	},
+	"content_sha256": { "type": ["string", "null"] },
+	"hydration_status": {
+		"type": "string",
+		"enum": ["hydrated", "failed", "deferred", "too_large"]
+	},
+	"hydration_error": { "type": ["string", "null"] }
 }
 ```
 

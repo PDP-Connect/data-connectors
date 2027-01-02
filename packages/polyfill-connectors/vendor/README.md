@@ -36,7 +36,6 @@ rejected outright rather than treated as a partial win.
   contract package (route manifests, OpenAPI generation, validators) — this stand-in carries only
   a minimal subset, documented in full in `../src/reference-implementation-stand-in/`'s sibling
   and this file's provenance table below:
-
   - `common/index.ts` — `canonicalTerminalRunCommitEnvelope`/`canonicalTerminalRunCommitJson`,
     the one function `collector-runtime`'s non-test code (`src/local-device-client.ts`) actually
     calls.
@@ -57,12 +56,12 @@ rejected outright rather than treated as a partial win.
 
   Provenance for every copied file:
 
-  | Stand-in file | Source path | Source commit |
-  |---|---|---|
-  | `common/index.ts` | `packages/reference-contract/src/common/terminal-run-commit.ts` | `ebca7829c719123277ce03c5e46b50716347eb16` (`PDP-Connect/pdpp`, locale-independent terminal commit stream ordering in version 1) |
-  | `evidence/coherence.ts` | `packages/reference-contract/src/evidence/coherence.ts` | `27f6eb6a6fae671a04835c145e869efa8d457c9f` (`PDP-Connect/pdpp`, branch `manifest-reconciliation`) |
-  | `evidence/collection-scope.ts` | `packages/reference-contract/src/evidence/collection-scope.ts` | `27f6eb6a6fae671a04835c145e869efa8d457c9f` |
-  | `evidence/index.ts` | hand-written barrel, not copied from the real package | n/a |
+  | Stand-in file                  | Source path                                                     | Source commit                                                                                                                    |
+  | ------------------------------ | --------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
+  | `common/index.ts`              | `packages/reference-contract/src/common/terminal-run-commit.ts` | `ebca7829c719123277ce03c5e46b50716347eb16` (`PDP-Connect/pdpp`, locale-independent terminal commit stream ordering in version 1) |
+  | `evidence/coherence.ts`        | `packages/reference-contract/src/evidence/coherence.ts`         | `27f6eb6a6fae671a04835c145e869efa8d457c9f` (`PDP-Connect/pdpp`, branch `manifest-reconciliation`)                                |
+  | `evidence/collection-scope.ts` | `packages/reference-contract/src/evidence/collection-scope.ts`  | `27f6eb6a6fae671a04835c145e869efa8d457c9f`                                                                                       |
+  | `evidence/index.ts`            | hand-written barrel, not copied from the real package           | n/a                                                                                                                              |
 
   This tarball remains a minimal private stand-in, not an independent contract implementation.
   Delete it once the real `@pdpp/reference-contract` is available to this repo.

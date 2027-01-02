@@ -4,16 +4,16 @@ This note describes the current `polyfill-connectors` implementation and the `@p
 
 ## Current entry points
 
-| Surface | Entry point |
-| --- | --- |
-| Connector runtime | `@pdpp/polyfill-connectors/connector-runtime` |
-| Connector protocol types | `@pdpp/connector-protocol/connector-runtime-protocol` |
-| Connector definition | `@pdpp/connector-protocol/collector-definition` |
-| Collector runtime and placement | `@pdpp/collector-runtime` |
-| Authentication helpers | `@pdpp/connector-protocol/auth` |
-| Option schema resolver | `@pdpp/polyfill-connectors/connector-options-schema` |
-| Option-kind registry | `@pdpp/polyfill-connectors/connector-config-option-kind-registry` |
-| Manifest schema (bindings) | [`schemas/connector-manifest.schema.json`](../../../schemas/connector-manifest.schema.json) |
+| Surface                         | Entry point                                                                                 |
+| ------------------------------- | ------------------------------------------------------------------------------------------- |
+| Connector runtime               | `@pdpp/polyfill-connectors/connector-runtime`                                               |
+| Connector protocol types        | `@pdpp/connector-protocol/connector-runtime-protocol`                                       |
+| Connector definition            | `@pdpp/connector-protocol/collector-definition`                                             |
+| Collector runtime and placement | `@pdpp/collector-runtime`                                                                   |
+| Authentication helpers          | `@pdpp/connector-protocol/auth`                                                             |
+| Option schema resolver          | `@pdpp/polyfill-connectors/connector-options-schema`                                        |
+| Option-kind registry            | `@pdpp/polyfill-connectors/connector-config-option-kind-registry`                           |
+| Manifest schema (bindings)      | [`schemas/connector-manifest.schema.json`](../../../schemas/connector-manifest.schema.json) |
 
 `runConnector()` owns standard input, standard output, record validation, scope filtering, counters, interaction messages, and terminal `DONE` output. The runtime in `src/` also owns browser lifecycle, tracing, fixture capture, retryable-error classification and auth resolution.
 
@@ -39,17 +39,17 @@ The connector runtime reads the first input line as `START`. It checks only `typ
 
 The current packages define the extensions in the table below outside portable v0.1. A detail gap is a per-record marker that the detail of a listed record was not collected, so a later run can retry it. A bounded-horizon fact says that the provider stopped serving older history.
 
-| Extension | Purpose |
-| --- | --- |
-| `START.detail_gaps`, `START.recovery_only` | Start a detail-gap recovery lane. |
-| `START.streamsToBackfill` | Select runtime-managed backfill streams. |
-| `BLOB` message and capability | Transfer a bounded binary payload to the host. |
-| `ASSISTANCE`, `ASSISTANCE_STATUS` | Non-blocking owner assistance. |
-| `DETAIL_GAPS_PAGE_REQUEST`, `DETAIL_GAPS_PAGE_RESPONSE` | Page runtime-owned detail gaps. |
-| `DETAIL_GAP_ATTEMPTED`, `DETAIL_GAP_RECOVERED` | Record detail-gap lifecycle events. |
-| `DETAIL_COVERAGE.considered`, `.covered`, `.optional_skip_keys` | Add implementation coverage projections. |
-| `SKIP_RESULT.boundary_claim`, `.continuation`, `.diagnostics` | Add bounded-horizon and diagnostic facts. |
-| `PROGRESS.provider_budget`, `.collection_rate` | Report provider and rate-governor state. |
+| Extension                                                       | Purpose                                        |
+| --------------------------------------------------------------- | ---------------------------------------------- |
+| `START.detail_gaps`, `START.recovery_only`                      | Start a detail-gap recovery lane.              |
+| `START.streamsToBackfill`                                       | Select runtime-managed backfill streams.       |
+| `BLOB` message and capability                                   | Transfer a bounded binary payload to the host. |
+| `ASSISTANCE`, `ASSISTANCE_STATUS`                               | Non-blocking owner assistance.                 |
+| `DETAIL_GAPS_PAGE_REQUEST`, `DETAIL_GAPS_PAGE_RESPONSE`         | Page runtime-owned detail gaps.                |
+| `DETAIL_GAP_ATTEMPTED`, `DETAIL_GAP_RECOVERED`                  | Record detail-gap lifecycle events.            |
+| `DETAIL_COVERAGE.considered`, `.covered`, `.optional_skip_keys` | Add implementation coverage projections.       |
+| `SKIP_RESULT.boundary_claim`, `.continuation`, `.diagnostics`   | Add bounded-horizon and diagnostic facts.      |
+| `PROGRESS.provider_budget`, `.collection_rate`                  | Report provider and rate-governor state.       |
 
 A connector that depends on one of these fields also depends on the package or runtime extension that defines it. It cannot claim that dependency as portable Collection Profile behavior.
 
@@ -57,22 +57,22 @@ A connector that depends on one of these fields also depends on the package or r
 
 `schemas/connector-manifest.schema.json` validates `runtime_requirements` only. No local validator checks the rest of a Collection Profile manifest against Section 3.
 
-| Profile requirement | Current package status |
-| --- | --- |
-| Binding registry | The packaged collector capability profile advertises `network`, `browser`, `filesystem`, and `local_device`. It does not advertise `desktop_session`, which `signal` requires. `local_device` is a runtime mode in the profile, not a binding. |
-| Filesystem inputs | No manifest declares `filesystem.inputs` yet, and no runtime confines a connector to declared inputs. |
-| Catalog projection of inputs | The catalog carries no `inputs` or `rationale`. A versioned catalog is needed before it can. |
-| Runtime clock | The `StartMessage` type has no `now` field and the connector runtime does not read one. |
-| Exactly one `START` | The first line is checked. A later `START` is not rejected by the connector-side runtime. |
-| Scope stream enforcement | A non-empty scope is required. `emitRecord()` does not reject an undeclared stream or project `fields`. The parent runtime is expected to enforce both before durable write. |
-| Record envelope | The parent runtime is expected to check key, data, operation, and ISO 8601 `emitted_at`. The ingest path remains responsible for schema and record-identity checks. |
-| Interaction timeout | The package interaction handler accepts `timeout`. The connector-protocol type declares `error` instead. |
-| State durability | The connector-side runtime emits state. The parent runtime owns durable writes and commit decisions. |
-| Recovery-hint vocabulary | The package types admit arbitrary action strings. They do not enforce the portable closed set. |
-| Protocol capabilities | The `STREAM_EVIDENCE` and `BLOB` types and the placement gate exist. The packaged collector capability profile advertises neither, although `anthropic` declares `BLOB`. |
-| `OBSERVATION` (profile 0.2.0) | Implemented in this package only. `@pdpp/connector-protocol` does not list the capability, and no manifest declares it. |
-| Recovery-hint gate (Section 5.11) | `connector-dev` and `diagnose` present hints through the gate. This repository applies it nowhere else. |
-| Terminal status | Connector-protocol types expose only `succeeded` and `failed`. |
+| Profile requirement               | Current package status                                                                                                                                                                                                                         |
+| --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Binding registry                  | The packaged collector capability profile advertises `network`, `browser`, `filesystem`, and `local_device`. It does not advertise `desktop_session`, which `signal` requires. `local_device` is a runtime mode in the profile, not a binding. |
+| Filesystem inputs                 | No manifest declares `filesystem.inputs` yet, and no runtime confines a connector to declared inputs.                                                                                                                                          |
+| Catalog projection of inputs      | The catalog carries no `inputs` or `rationale`. A versioned catalog is needed before it can.                                                                                                                                                   |
+| Runtime clock                     | The `StartMessage` type has no `now` field and the connector runtime does not read one.                                                                                                                                                        |
+| Exactly one `START`               | The first line is checked. A later `START` is not rejected by the connector-side runtime.                                                                                                                                                      |
+| Scope stream enforcement          | A non-empty scope is required. `emitRecord()` does not reject an undeclared stream or project `fields`. The parent runtime is expected to enforce both before durable write.                                                                   |
+| Record envelope                   | The parent runtime is expected to check key, data, operation, and ISO 8601 `emitted_at`. The ingest path remains responsible for schema and record-identity checks.                                                                            |
+| Interaction timeout               | The package interaction handler accepts `timeout`. The connector-protocol type declares `error` instead.                                                                                                                                       |
+| State durability                  | The connector-side runtime emits state. The parent runtime owns durable writes and commit decisions.                                                                                                                                           |
+| Recovery-hint vocabulary          | The package types admit arbitrary action strings. They do not enforce the portable closed set.                                                                                                                                                 |
+| Protocol capabilities             | The `STREAM_EVIDENCE` and `BLOB` types and the placement gate exist. The packaged collector capability profile advertises neither, although `anthropic` declares `BLOB`.                                                                       |
+| `OBSERVATION` (profile 0.2.0)     | Implemented in this package only. `@pdpp/connector-protocol` does not list the capability, and no manifest declares it.                                                                                                                        |
+| Recovery-hint gate (Section 5.11) | `connector-dev` and `diagnose` present hints through the gate. This repository applies it nowhere else.                                                                                                                                        |
+| Terminal status                   | Connector-protocol types expose only `succeeded` and `failed`.                                                                                                                                                                                 |
 
 `@pdpp/connector-protocol` is the authority for what this package emits. The parent runtime that spawns connectors lives outside this repository, so the rows that name it describe expected behavior, not code here.
 

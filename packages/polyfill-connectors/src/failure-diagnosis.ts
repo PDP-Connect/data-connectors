@@ -55,9 +55,7 @@ type PortableRecoveryAction = (typeof PORTABLE_RECOVERY_ACTIONS)[number];
 
 /** The categories this version derives, in tie-break order. */
 export type CauseCategory =
-	| "auth_rejected"
-	| "expectation_mismatch"
-	| "unknown";
+	"auth_rejected" | "expectation_mismatch" | "unknown";
 type KnownCategory = Exclude<CauseCategory, "unknown">;
 const CATEGORY_ORDER: readonly KnownCategory[] = [
 	"auth_rejected",
