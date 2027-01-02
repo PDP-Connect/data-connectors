@@ -24,6 +24,7 @@ import {
 	type RecordData,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { evaluateInMainWorld } from "../../packages/polyfill-connectors/src/main-world.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { isOutsideTimeRange } from "../../packages/polyfill-connectors/src/time-range.ts";
 import {
@@ -124,21 +125,6 @@ export type PageFetch =
 			body: string;
 			region: number;
 	  };
-
-/**
- * Run a page function where the app's own variables exist. Patchright runs
- * `evaluate` in an isolated world by default: it shares the document and the
- * cookies, but `window.__INITIAL_STATE__` is undefined there. The phone
- * host ignores the extra arguments.
- */
-function evaluateInMainWorld<R, A>(
-	page: Pick<Page, "evaluate">,
-	fn: (arg: A) => R | Promise<R>,
-	arg: A,
-): Promise<R> {
-	// Patchright's fourth `evaluate` argument is `isolatedContext`.
-	return Reflect.apply(page.evaluate, page, [fn, arg, undefined, false]);
-}
 
 /**
  * Reads an API path on the account's regional host, with the token from the app's cookie, read

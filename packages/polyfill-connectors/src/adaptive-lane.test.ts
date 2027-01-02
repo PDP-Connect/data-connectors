@@ -513,6 +513,47 @@ test("adaptive lane cancellation rejects queued and sleeping retry work", async 
 	);
 });
 
+test("adaptive lane stop settles every waiting caller with its cancellation reason", {
+	timeout: 1000,
+}, async () => {
+	const activeGate = deferred<string>();
+	let waitingStarts = 0;
+	const lane = createAdaptiveLane<string>({
+		name: "test.stop-waiters",
+		initialConcurrency: 1,
+		maxConcurrency: 1,
+		maxDelayMs: 0,
+		maxQueueSize: 10,
+		minConcurrency: 1,
+		minDelayMs: 0,
+		classifyOutcome: () => ({ kind: "ok" }),
+	});
+	const active = lane.run(() => activeGate.promise);
+	const waiting = Array.from({ length: 3 }, () =>
+		lane.run(() => {
+			waitingStarts += 1;
+			return "must-not-start";
+		}),
+	);
+	const settled = Promise.allSettled(waiting);
+	await flush();
+	assert.equal(lane.snapshot().queueSize, 3);
+	lane.cancel("owner stop");
+	const results = await settled;
+	for (const result of results) {
+		assert.equal(result.status, "rejected");
+		if (result.status === "rejected") {
+			assert.ok(result.reason instanceof AdaptiveLaneCancelledError);
+			assert.match(result.reason.message, /owner stop/);
+		}
+	}
+	activeGate.resolve("done");
+	await active;
+	await flush();
+	assert.equal(waitingStarts, 0);
+	assert.equal(lane.snapshot().queueSize, 0);
+});
+
 test("adaptive lane runAll cancels queued work after first rejection", async () => {
 	let attempts = 0;
 	const lane = createAdaptiveLane<string>({

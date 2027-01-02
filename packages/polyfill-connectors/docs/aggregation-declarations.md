@@ -4,13 +4,13 @@ A stream declares the aggregates a client can request in `query.aggregations` of
 
 ## Manifest keys
 
-| Key | Meaning |
-|---|---|
-| `count` | Count of records. |
-| `sum`, `min`, `max` | Numeric or date fields to aggregate. |
-| `count_distinct` | Fields to count distinct values of. |
-| `group_by` | Scalar fields to group counts by. |
-| `group_by_time` | Date or date-time string fields to bucket counts by time. |
+| Key                 | Meaning                                                   |
+| ------------------- | --------------------------------------------------------- |
+| `count`             | Count of records.                                         |
+| `sum`, `min`, `max` | Numeric or date fields to aggregate.                      |
+| `count_distinct`    | Fields to count distinct values of.                       |
+| `group_by`          | Scalar fields to group counts by.                         |
+| `group_by_time`     | Date or date-time string fields to bucket counts by time. |
 
 ## Declaration rules
 

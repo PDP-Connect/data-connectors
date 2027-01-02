@@ -1015,12 +1015,15 @@ test("isContextDisconnected treats throwing bridges as disconnected", () => {
 	);
 });
 
-interface FakeTracingShape {
-	start: (options: { name: string }) => Promise<void>;
-	startChunk?: (options?: { title?: string }) => Promise<void>;
-	stop: (options?: { path?: string }) => Promise<void>;
-	stopChunk?: (options?: { path?: string }) => Promise<void>;
-}
+type FakeTracingShape = Pick<
+	BrowserContext["tracing"],
+	"start" | "startChunk" | "stop" | "stopChunk"
+>;
+
+const fakeTraceDisposable = {
+	dispose: () => Promise.resolve(),
+	[Symbol.asyncDispose]: () => Promise.resolve(),
+};
 
 function makeTracingContext(
 	tracing: FakeTracingShape,
@@ -1030,7 +1033,13 @@ function makeTracingContext(
 	// lifecycle test. Cast through the structurally-sufficient subset.
 	const partial: Pick<BrowserContext, "browser" | "tracing"> = {
 		browser: () => browser as ReturnType<BrowserContext["browser"]>,
-		tracing: tracing as BrowserContext["tracing"],
+		tracing: {
+			...tracing,
+			group: () => Promise.reject(new Error("unexpected tracing.group")),
+			groupEnd: () => Promise.reject(new Error("unexpected tracing.groupEnd")),
+			startHar: () => Promise.reject(new Error("unexpected tracing.startHar")),
+			stopHar: () => Promise.reject(new Error("unexpected tracing.stopHar")),
+		},
 	};
 	return partial as BrowserContext;
 }
@@ -1046,8 +1055,8 @@ test("makeTracer.stop() short-circuits when the browser is already disconnected"
 		let stopCalled = false;
 		let stopChunkCalled = false;
 		const tracing: FakeTracingShape = {
-			start: () => Promise.resolve(),
-			startChunk: () => Promise.resolve(),
+			start: () => Promise.resolve(fakeTraceDisposable),
+			startChunk: () => Promise.resolve(fakeTraceDisposable),
 			stop: () => {
 				stopCalled = true;
 				return Promise.reject(
@@ -1096,8 +1105,8 @@ test("makeTracer.stop() is idempotent — second call does not retry against a d
 	try {
 		let stopCallCount = 0;
 		const tracing: FakeTracingShape = {
-			start: () => Promise.resolve(),
-			startChunk: () => Promise.resolve(),
+			start: () => Promise.resolve(fakeTraceDisposable),
+			startChunk: () => Promise.resolve(fakeTraceDisposable),
 			stop: () => {
 				stopCallCount += 1;
 				return Promise.resolve();

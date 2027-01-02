@@ -818,9 +818,7 @@ function renderObservation(outcome: ObservationIngestOutcome): void {
  *     be last.
  */
 export type ProtocolViolationReason =
-	| "nonzero_exit_after_done"
-	| "multiple_done"
-	| "message_after_done";
+	"nonzero_exit_after_done" | "multiple_done" | "message_after_done";
 
 export interface RunResult {
 	code: number | null;
@@ -1621,8 +1619,7 @@ export function readCheckpointEvidence(
 }
 
 export type FailureEnvironmentClassification =
-	| { kind: "navigation_incomplete" }
-	| { kind: "viewport_zero" };
+	{ kind: "navigation_incomplete" } | { kind: "viewport_zero" };
 
 /**
  * Closed, deterministic classification over the checkpoint evidence this

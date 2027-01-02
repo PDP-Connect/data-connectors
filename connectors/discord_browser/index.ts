@@ -92,6 +92,7 @@ import { openPlace } from "../../packages/polyfill-connectors/src/keep-the-place
 import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { evaluateInMainWorld } from "../../packages/polyfill-connectors/src/main-world.ts";
 import {
 	apiGetExpression,
 	DISCORD_ORIGIN,
@@ -285,23 +286,14 @@ const realDelay = (ms: number): Promise<void> =>
  * Evaluate in the page's own JavaScript world. Patchright isolates
  * evaluate() by default, and the reader has to see the same
  * XMLHttpRequest and fetch the Discord client uses. PageShim has one world
- * and ignores the extra arguments. A failed evaluation reads as null.
+ * and ignores that choice. A failed evaluation reads as null.
  */
 async function evaluateInPage<T>(
 	page: DiscordPage,
 	expression: string,
 ): Promise<T | null> {
 	try {
-		return await (
-			page as unknown as {
-				evaluate(
-					expression: string,
-					arg: undefined,
-					options: undefined,
-					isolatedContext: false,
-				): Promise<T | null>;
-			}
-		).evaluate(expression, undefined, undefined, false);
+		return await evaluateInMainWorld<T | null>(page, expression);
 	} catch {
 		return null;
 	}

@@ -52,9 +52,7 @@ export type ScenarioEvidenceClass =
  * only class this tooling ever produces today.
  */
 export type ScenarioPrivacyClass =
-	| "local-only"
-	| "committable-scrubbed"
-	| "committable-synthetic";
+	"local-only" | "committable-scrubbed" | "committable-synthetic";
 
 export interface ScenarioConnectorRef {
 	/**

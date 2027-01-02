@@ -11,24 +11,14 @@
 const MAX_STRUCTURAL_COUNT = 1_000_000;
 
 export type BrowserSurfaceKind =
-	| "chase_current_activity"
-	| "usaa_transaction_export";
+	"chase_current_activity" | "usaa_transaction_export";
 export type BrowserSurfacePosture =
-	| "recognized"
-	| "verified_empty"
-	| "parser_zero"
-	| "unexpected";
+	"recognized" | "verified_empty" | "parser_zero" | "unexpected";
 export type BrowserSurfaceManagedState =
-	| "isolated"
-	| "legacy_remote"
-	| "managed"
-	| "unknown";
+	"isolated" | "legacy_remote" | "managed" | "unknown";
 export type BrowserSurfaceRoute = "expected" | "interstitial" | "unknown";
 export type BrowserSurfaceWaitOutcome =
-	| "not_needed"
-	| "resolved"
-	| "timed_out"
-	| "unknown";
+	"not_needed" | "resolved" | "timed_out" | "unknown";
 
 /** Exact persisted contract; all members are finite, bounded structural facts. */
 export interface BrowserSurfaceDiagnostic {

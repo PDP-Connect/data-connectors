@@ -89,6 +89,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { evaluateInMainWorld } from "../../packages/polyfill-connectors/src/main-world.ts";
 import type { RunBudget } from "../../packages/polyfill-connectors/src/run-budget.ts";
 import { startRunWallClockBudget } from "../../packages/polyfill-connectors/src/run-wall-clock-budget.ts";
 import {
@@ -843,16 +844,7 @@ export function evaluateShopReaderInMainWorld<T>(
 	page: Page,
 	reader: () => T,
 ): Promise<T> {
-	return (
-		page as unknown as {
-			evaluate<R>(
-				reader: () => R,
-				arg: undefined,
-				options: undefined,
-				isolatedContext: false,
-			): Promise<R>;
-		}
-	).evaluate(reader, undefined, undefined, false);
+	return evaluateInMainWorld<T>(page, reader);
 }
 
 function scrollToBottomInPage(): void {

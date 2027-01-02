@@ -73,11 +73,7 @@ const MIN_PROVIDER_VALUE_LENGTH = 8;
 const MAX_PROVIDER_VALUES = 10_000;
 
 export type MatchKeyComponent =
-	| "body_sha256"
-	| "method"
-	| "origin"
-	| "path"
-	| "query";
+	"body_sha256" | "method" | "origin" | "path" | "query";
 
 /** Sorts [name, value] query pairs by name. */
 function compareQueryPair(

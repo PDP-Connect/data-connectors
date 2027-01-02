@@ -4,10 +4,7 @@
 import PQueue from "p-queue";
 
 export type AdaptiveLaneOutcomeKind =
-	| "ok"
-	| "retryable"
-	| "rate_limited"
-	| "terminal";
+	"ok" | "retryable" | "rate_limited" | "terminal";
 export type AdaptiveLanePressureKind = "rate_limited" | "transient_error";
 
 export interface AdaptiveLanePressure {
@@ -216,10 +213,6 @@ export function createAdaptiveLane<T>(
 	let pendingLaunchCooldownMs = 0;
 	let cancelled: AdaptiveLaneCancelledError | null = null;
 	const laneController = new AbortController();
-	const queued = new Set<{
-		reject: (error: unknown) => void;
-		started: boolean;
-	}>();
 
 	const snapshot = (): AdaptiveLaneSnapshot => ({
 		activeCount: queue.pending,
@@ -387,13 +380,9 @@ export function createAdaptiveLane<T>(
 		}
 		cancelled = new AdaptiveLaneCancelledError(options.name, reason);
 		laneController.abort(cancelled);
+		// p-queue 10 rejects removed tasks. The rejection handler below
+		// translates those into our existing cancellation error.
 		queue.clear();
-		for (const entry of queued) {
-			if (!entry.started) {
-				entry.reject(cancelled);
-			}
-		}
-		queued.clear();
 		emitSafely({ reason, type: "cancelled" });
 	};
 
@@ -520,14 +509,13 @@ export function createAdaptiveLane<T>(
 	};
 
 	const startQueuedTask = async (
-		entry: { reject: (error: unknown) => void; started: boolean },
+		entry: { started: boolean },
 		task: (context: AdaptiveLaneRunContext) => T | Promise<T>,
 		runOptions: AdaptiveLaneRunOptions,
 		signal?: AbortSignal,
 	): Promise<T> => {
 		try {
 			entry.started = true;
-			queued.delete(entry);
 			ensureNotCancelled(signal);
 			runOptions.onBeforeStart?.();
 			if (runOptions.isLocal?.()) {
@@ -573,8 +561,7 @@ export function createAdaptiveLane<T>(
 		}
 
 		return new Promise<T>((resolve, reject) => {
-			const entry = { reject, started: false };
-			queued.add(entry);
+			const entry = { started: false };
 			const onAbort = (): void => {
 				reject(new AdaptiveLaneCancelledError(options.name, "signal aborted"));
 			};
@@ -582,10 +569,11 @@ export function createAdaptiveLane<T>(
 			emitSafely({ type: "queued" });
 			queue
 				.add(() => startQueuedTask(entry, task, runOptions, signal))
-				.then(resolve, reject)
+				.then(resolve, (error: unknown) => {
+					reject(!entry.started && cancelled ? cancelled : error);
+				})
 				.finally(() => {
 					signal?.removeEventListener("abort", onAbort);
-					queued.delete(entry);
 				});
 		});
 	};

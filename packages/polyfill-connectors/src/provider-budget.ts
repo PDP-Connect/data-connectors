@@ -15,9 +15,7 @@ import {
 import type { SendDelayHint } from "./send-governor.ts";
 
 export type ProviderBudgetDeferReason =
-	| RunBudgetTrip
-	| "circuit_open"
-	| "retry_budget";
+	RunBudgetTrip | "circuit_open" | "retry_budget";
 
 /**
  * How the controller's GCRA pacing participates in the request path.
@@ -37,10 +35,7 @@ export type ProviderBudgetDeferReason =
 export type ProviderBudgetPacingMode = "preflight" | "signal";
 export type CircuitBreakerState = "closed" | "half_open" | "open";
 export type ProviderBudgetCircuitTransitionTrigger =
-	| "before_request"
-	| "provider_failure"
-	| "provider_throttle"
-	| "success";
+	"before_request" | "provider_failure" | "provider_throttle" | "success";
 
 export interface ProviderBudgetCircuitTransition {
 	elapsedMs: number;
@@ -65,8 +60,7 @@ export interface ProviderBudgetStop {
 }
 
 export type ProviderBudgetGate =
-	| { ok: true }
-	| ({ ok: false } & ProviderBudgetStop);
+	{ ok: true } | ({ ok: false } & ProviderBudgetStop);
 
 export interface RetryBudgetOptions {
 	/** Maximum retry tokens. Infinity disables retry-budget exhaustion. */

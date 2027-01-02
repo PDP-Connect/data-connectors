@@ -9,7 +9,7 @@
 	},
 	"connector_key": "x-browser",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/x-browser",
-	"version": "0.1.42",
+	"version": "0.1.43",
 	"display_name": "X",
 	"brand": {
 		"icon": "icon.svg",

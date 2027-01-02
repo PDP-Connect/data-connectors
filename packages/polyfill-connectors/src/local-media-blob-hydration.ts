@@ -129,10 +129,7 @@ export function uploadMediaBlob(args: {
 }
 
 export type MediaHydrationStatus =
-	| "failed"
-	| "hydrated"
-	| "skipped_too_large"
-	| "unavailable";
+	"failed" | "hydrated" | "skipped_too_large" | "unavailable";
 
 export interface MediaHydrationResult {
 	blobRef: ReferenceBlobRef | null;

@@ -13,11 +13,7 @@ import {
 } from "./fingerprint-cursor.ts";
 
 export type SourceClassification =
-	| "collect"
-	| "collect_redacted"
-	| "inventory_only"
-	| "exclude"
-	| "defer";
+	"collect" | "collect_redacted" | "inventory_only" | "exclude" | "defer";
 export type CoverageStatus =
 	| "collected"
 	| "inventory_only"

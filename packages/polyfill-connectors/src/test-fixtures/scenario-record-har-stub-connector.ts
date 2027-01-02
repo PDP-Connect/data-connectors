@@ -36,13 +36,20 @@
  *     entirely, simulating a browser context whose close() never completed
  *     (this fixture then hangs, so the CALLER must be the one to SIGKILL it
  *     via the CLI's own inactivity watchdog with a short --timeout).
+ *   - `PDPP_TEST_HAR_STUB_MISSED=1` — the HAR says that a popup request is
+ *     missing from it and that not every window could be checked, as
+ *     `scenario/remote-popup-har.ts` writes it.
+ *   - `PDPP_TEST_HAR_STUB_CLOSE_FAILS=1` — the HAR is written, then closing a
+ *     recording under `checkPopupRecording` fails.
  */
 
 import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
+import type { BrowserContext } from "playwright";
 import { redactHarFileBestEffort } from "../browser-launch.ts";
 import type { RecordData, ValidateRecord } from "../connector-runtime.ts";
 import { runConnector } from "../connector-runtime.ts";
+import { checkPopupRecording } from "../scenario/remote-popup-har.ts";
 
 const validateRecord: ValidateRecord = (stream: string, data: RecordData) => {
 	if (stream === "items" && typeof data.id === "string") {
@@ -60,6 +67,12 @@ const validateRecord: ValidateRecord = (stream: string, data: RecordData) => {
 function syntheticHar(): unknown {
 	return {
 		log: {
+			...(process.env.PDPP_TEST_HAR_STUB_MISSED === "1"
+				? {
+						_pdppMissedRequests: ["https://provider.example.test/sign-in"],
+						_pdppNotChecked: true,
+					}
+				: {}),
 			version: "1.2",
 			creator: { name: "test-fixture", version: "1" },
 			entries: [
@@ -128,6 +141,25 @@ function syntheticStorageState(): unknown {
 	};
 }
 
+/** The real popup check, on a context whose `close()` fails. */
+async function closeFailingRecording(harPath: string): Promise<void> {
+	const context = {
+		close: () => Promise.reject(new Error("close failed")),
+		newCDPSession: () => Promise.reject(new Error("no session")),
+		newPage: () => Promise.reject(new Error("no page")),
+		on: () => undefined,
+		pages: () => [],
+		routeFromHAR: () => Promise.resolve(),
+	} as unknown as BrowserContext;
+	checkPopupRecording(context);
+	await context.routeFromHAR(harPath, {
+		update: true,
+		updateContent: "embed",
+		updateMode: "full",
+	});
+	await context.close().catch(() => undefined);
+}
+
 runConnector({
 	name: "scenario-record-har-stub-connector",
 	validateRecord,
@@ -166,6 +198,10 @@ runConnector({
 				JSON.stringify(syntheticStorageState()),
 				"utf8",
 			);
+		}
+
+		if (harPath && process.env.PDPP_TEST_HAR_STUB_CLOSE_FAILS === "1") {
+			await closeFailingRecording(harPath);
 		}
 
 		const baseUrl = process.env.PDPP_SCENARIO_STUB_BASE_URL;

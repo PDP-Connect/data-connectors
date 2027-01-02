@@ -538,8 +538,7 @@ export interface BrowserConnectorConfig extends BaseRunConnectorConfig {
  * destructuring `{ page }` in a browser connector's collect() is type-safe.
  */
 export type RunConnectorConfig =
-	| NonBrowserConnectorConfig
-	| BrowserConnectorConfig;
+	NonBrowserConnectorConfig | BrowserConnectorConfig;
 
 // ─── Primitive helpers (exported for connector convenience) ─────────────
 
@@ -823,8 +822,7 @@ export interface DetailGapParams {
  * `connector_transform_failed` is for an item this connector cannot read yet.
  */
 export type HostDependentGapReason =
-	| "connector_transform_failed"
-	| "source_unrepresentable";
+	"connector_transform_failed" | "source_unrepresentable";
 
 type HostDependentGapParams = Omit<DetailGapParams, "reason"> & {
 	reason: DetailGapMessage["reason"] | HostDependentGapReason;

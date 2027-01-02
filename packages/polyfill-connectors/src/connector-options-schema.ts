@@ -46,10 +46,7 @@ import { readPolyfillLibraryMetadata } from "./manifest-registry.ts";
 
 /** The control a form renders, and how `readOptions` will coerce the value. */
 export type ConfigOptionType =
-	| "boolean"
-	| "integer"
-	| "string"
-	| "string_array";
+	"boolean" | "integer" | "string" | "string_array";
 
 export class ConnectorOptionsSchemaError extends Error {}
 

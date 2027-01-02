@@ -62,6 +62,7 @@ import {
 	runConnector,
 	type StreamScope,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { evaluateInMainWorld } from "../../packages/polyfill-connectors/src/main-world.ts";
 import {
 	moreToCome,
 	placeMoved,
@@ -212,16 +213,8 @@ export type MainWorldPage = { evaluate: Page["evaluate"] };
  * have, so the WhatsApp Web stores are only reachable from the main world.
  */
 export function mainWorld(page: MainWorldPage): ScriptRunner {
-	const target = page as unknown as {
-		evaluate(
-			expression: string,
-			arg: undefined,
-			options: undefined,
-			isolatedContext: false,
-		): Promise<unknown>;
-	};
 	return {
-		evaluate: (script) => target.evaluate(script, undefined, undefined, false),
+		evaluate: (script) => evaluateInMainWorld<unknown>(page, script),
 	};
 }
 

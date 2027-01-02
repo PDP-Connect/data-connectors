@@ -9,7 +9,7 @@
 	},
 	"connector_key": "netflix-export",
 	"manifest_uri": "https://registry.pdpp.dev/connectors/netflix-export",
-	"version": "0.1.47",
+	"version": "0.1.48",
 	"display_name": "Netflix",
 	"brand": {
 		"icon": "icon.svg",

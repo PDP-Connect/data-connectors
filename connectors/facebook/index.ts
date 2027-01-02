@@ -79,6 +79,7 @@ import {
 	type ProbeSessionArgs,
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { evaluateInMainWorld } from "../../packages/polyfill-connectors/src/main-world.ts";
 import { isConnectorErrorCodeShaped } from "../../packages/polyfill-connectors/src/terminal-error.ts";
 import {
 	type CollectorContext,
@@ -354,28 +355,6 @@ export function graphqlPageCall(
 	call: GraphqlCall,
 ): GraphqlCall & { path: string; timeoutMs: number } {
 	return { ...call, path: GRAPHQL_PATH, timeoutMs: PAGE_FETCH_TIMEOUT_MS };
-}
-
-/**
- * Run a page function in the page's main world. Patchright runs `evaluate` in
- * an isolated world by default, where Facebook's module `require` (the query
- * modules, `DTSGInitialData`, `CurrentUserInitialData`) does not exist; the
- * first live run's sign-in probe failed for exactly that reason. Plain
- * Playwright ignores the extra arguments.
- */
-export function evaluateInMainWorld<R, A>(
-	page: Pick<Page, "evaluate">,
-	fn: (arg: A) => R | Promise<R>,
-	arg: A,
-): Promise<R> {
-	// Patchright's fourth `evaluate` argument is `isolatedContext`.
-	const result: Promise<R> = Reflect.apply(page.evaluate, page, [
-		fn,
-		arg,
-		undefined,
-		false,
-	]);
-	return result;
 }
 
 function asProvided(value: unknown): Record<string, unknown> {

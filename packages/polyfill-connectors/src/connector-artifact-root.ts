@@ -80,9 +80,7 @@ export interface ConnectorArtifactRootEnv {
  * callers disclose it rather than let it pass unnoticed.
  */
 export type ConnectorArtifactRootSource =
-	| "explicit-override"
-	| "database-directory"
-	| "local-development-fallback";
+	"explicit-override" | "database-directory" | "local-development-fallback";
 
 export interface ConnectorArtifactRoot {
 	/** True when the root is deployment-owned (rules 1 and 2). */

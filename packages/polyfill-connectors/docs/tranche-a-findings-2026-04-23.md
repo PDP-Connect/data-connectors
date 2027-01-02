@@ -8,14 +8,14 @@ The owner asked for one short artifact summarizing the outputs. This is it.
 
 ## Summary table
 
-| Item | What we set out to answer | Finding |
-|---|---|---|
-| #2 | Is the decomposed `collect()` behavior-preserving vs. pre-decomposition? Did subagents introduce emit-order drift? | **No drift.** All 7 decompositions preserved emit order, scope gating, STATE timing, SKIP_RESULT shape, timestamps, and error handling. See `pre-decomposition-audit-2026-04-23.md`. |
-| — | Was gmail's `messages before threads` introduced by decomposition? | **No — pre-existing.** |
-| — | Was chatgpt's `messages before conversation record` introduced by decomposition? | **No — pre-existing.** |
-| #5 | Do integration tests actually validate record shape, or do hand-rolled mocks let shape drift through? | **Mocks were letting drift through.** 2 connectors had fixture mismatches. See below. |
-| #7 | Were the `@ts-expect-error` directives inside chatgpt's `page.evaluate` stale after we added DOM lib? | **Not stale, but replaceable with proper types.** All three removed via structural types + conditional RequestInit. |
-| #6 | Was apple_health's 1.5s in the full suite pathological or warmup? | **Warmup.** Suite runs in ~700ms end-to-end once tsx is warm. |
+| Item | What we set out to answer                                                                                          | Finding                                                                                                                                                                              |
+| ---- | ------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| #2   | Is the decomposed `collect()` behavior-preserving vs. pre-decomposition? Did subagents introduce emit-order drift? | **No drift.** All 7 decompositions preserved emit order, scope gating, STATE timing, SKIP_RESULT shape, timestamps, and error handling. See `pre-decomposition-audit-2026-04-23.md`. |
+| —    | Was gmail's `messages before threads` introduced by decomposition?                                                 | **No — pre-existing.**                                                                                                                                                               |
+| —    | Was chatgpt's `messages before conversation record` introduced by decomposition?                                   | **No — pre-existing.**                                                                                                                                                               |
+| #5   | Do integration tests actually validate record shape, or do hand-rolled mocks let shape drift through?              | **Mocks were letting drift through.** 2 connectors had fixture mismatches. See below.                                                                                                |
+| #7   | Were the `@ts-expect-error` directives inside chatgpt's `page.evaluate` stale after we added DOM lib?              | **Not stale, but replaceable with proper types.** All three removed via structural types + conditional RequestInit.                                                                  |
+| #6   | Was apple_health's 1.5s in the full suite pathological or warmup?                                                  | **Warmup.** Suite runs in ~700ms end-to-end once tsx is warm.                                                                                                                        |
 
 ## #2 — pre-decomposition behavior audit
 
@@ -29,7 +29,7 @@ The three child-before-parent emit orderings flagged by the integration tests (`
 
 **amazon (commit `bccc65c`)** — five test ASINs were 11 characters (schema requires exactly 10) and two unit prices were missing cents (`"$10"` → schema requires `$N.NN`). Seven records that would have emitted `SKIP_RESULT(shape_check_failed)` in production were passing the test. Fixed.
 
-**chatgpt (commit `5e6c4c2`)** — the test's `makeEmitConversation` was emitting a synthetic 3-field shape (`{id, title, detail_present}`). The real `conversationSchema` requires 10 fields. *Every* conversation record in these integration tests would have been a `SKIP_RESULT` in prod. Fixed by threading the real `buildConversationRecord` through the test callback.
+**chatgpt (commit `5e6c4c2`)** — the test's `makeEmitConversation` was emitting a synthetic 3-field shape (`{id, title, detail_present}`). The real `conversationSchema` requires 10 fields. _Every_ conversation record in these integration tests would have been a `SKIP_RESULT` in prod. Fixed by threading the real `buildConversationRecord` through the test callback.
 
 **4 of 8 connectors (claude_code, codex, gmail, slack) have no `schemas.ts` / `validateRecord`.** For those, `makeRecordingEmit` runs in pass-through mode — matches runtime semantics exactly. A note in each commit message calls out that flipping to validating mode is a one-line change once those connectors ship schemas.
 
@@ -48,6 +48,7 @@ Net: 3 → 0 `@ts-expect-error` directives in chatgpt. The only remaining active
 ## #6 — apple_health timeout
 
 **Warmup, not pathology.** Timings:
+
 - apple_health in isolation: `duration_ms 100`, `0.20s wall-clock` (including tsx cold start).
 - Full suite of 548 tests: `duration_ms 367`, `0.70s wall-clock`.
 - The original 1.5s observation was the first cold run of the full suite with tsx compiling every file for the first time. Subsequent runs are sub-second.
