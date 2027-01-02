@@ -9457,7 +9457,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/connector-runtime-remote-ownership.test.ts",
-			line: 215,
+			line: 226,
 			column: 18,
 			category: "test_assertion_sequencing",
 			note: "runFixture(): connector runs share one attached browser; each run asserts on the tabs the previous runs left behind",
@@ -9646,7 +9646,7 @@ export const NO_AWAIT_IN_LOOPS_ALLOWLIST: readonly NoAwaitInLoopsAllowlistEntry[
 		},
 		{
 			path: "src/test-fixtures/scenario-record-har-stub-connector.ts",
-			line: 181,
+			line: 217,
 			column: 5,
 			category: "ordered_protocol_emission",
 			note: "collect(): stub items are emitted as RECORDs in fetched-response order, mirroring scenario-cli-stub-connector.ts's identical loop",

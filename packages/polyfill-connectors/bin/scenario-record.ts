@@ -289,6 +289,10 @@ import {
 	readExcludedComparisonFields,
 } from "../src/scenario/record-comparison-fields.ts";
 import {
+	POPUP_HAR_PRELOAD,
+	popupCheckInHar,
+} from "../src/scenario/remote-popup-har.ts";
+import {
 	cleanupScenarioEvidenceWorkspace,
 	createScenarioEvidenceWorkspace,
 	messagesToRecordsAndState,
@@ -1935,7 +1939,9 @@ function runRecordSubprocess(args: {
 				cwd: PACKAGE_ROOT,
 				env: {
 					...subprocessEnv(),
-					NODE_OPTIONS: `--import ${preloadPath}`,
+					NODE_OPTIONS: args.harRecordPaths
+						? `--import ${preloadPath} --import ${POPUP_HAR_PRELOAD}`
+						: `--import ${preloadPath}`,
 					// See the identical setting (and its full rationale) in
 					// bin/scenario-verify.ts's runReplaySubprocess: tsx's
 					// persistent disk cache made its loader call Date.now()/
@@ -3217,6 +3223,36 @@ function printRawObservationSummary(summary: RawObservationSummary): void {
 	}
 }
 
+/** Says when a recording lacks, or may lack, requests of a popup window. */
+export function printMissedRequests(harPath: string): void {
+	let text = "";
+	try {
+		text = readFileSync(harPath, "utf8");
+	} catch {
+		// No text to parse: reads as not checked.
+	}
+	const { missed, notChecked } = popupCheckInHar(text);
+	if (missed.length === 0 && !notChecked) {
+		return;
+	}
+	if (missed.length > 0) {
+		process.stdout.write(
+			"  THIS RECORDING IS INCOMPLETE. A window that the site opened asked for these, and the recording does not hold them. " +
+				"A replay that needs them will fail. The window can have asked for more than these.\n" +
+				missed.map((url) => `    ${url}\n`).join(""),
+		);
+	}
+	if (notChecked) {
+		process.stdout.write(
+			"  THIS RECORDING COULD NOT BE CHECKED for all requests of windows that the site opened. It may be incomplete.\n",
+		);
+	}
+	process.stdout.write(
+		"  Why: another program is attached to the same browser and can let a window go on before the recorder is ready. " +
+			"Recording again can miss it again.\n",
+	);
+}
+
 /**
  * Prints where each run's HAR/storageState landed (or, honestly, that
  * `--record-har` produced nothing usable for that run) and exactly what
@@ -3248,6 +3284,7 @@ function printBrowserCaptureSummary(
 			`  run ${String(index + 1)}: HAR=${join(scenarioDir, network.har_path)} ` +
 				`(${String(network.har_entry_count)} entries) storageState=${join(scenarioDir, network.storage_state_path)}\n`,
 		);
+		printMissedRequests(join(scenarioDir, network.har_path));
 	}
 	process.stdout.write(
 		"  redacted from the HAR: Cookie/Set-Cookie headers, Authorization headers, x-csrf-token/x-xsrf-token headers, " +
