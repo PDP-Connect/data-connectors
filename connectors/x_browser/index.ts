@@ -70,6 +70,7 @@ import type {
 	EnsureSessionArgs,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { runConnector } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
+import { evaluateInMainWorld } from "../../packages/polyfill-connectors/src/main-world.ts";
 import { moreToCome, placeMoved } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import {
 	DRAWER_OPEN_SELECTORS,
@@ -761,29 +762,15 @@ const delay = (ms: number): Promise<void> =>
 /**
  * Run a page script in the page's main world. A throw (a navigation in
  * flight, a dead page) reads as null.
- *
- * Patchright, the desktop runtime's browser driver, runs evaluate() in an
- * isolated world by default. An isolated world shares the DOM with the page
- * but not its JavaScript objects, so an observer installed there would wrap
- * an XMLHttpRequest the web app never uses. The fourth argument opts into
- * the main world. Playwright and the PageShim page take no such argument and
- * ignore it; both already run page scripts in the main world.
+ * An observer installed in an isolated world would wrap an XMLHttpRequest the
+ * web app never uses.
  */
 async function evaluateInPage(
 	page: Pick<Page, "evaluate">,
 	script: string,
 ): Promise<unknown> {
 	try {
-		return await (
-			page as unknown as {
-				evaluate(
-					script: string,
-					arg: undefined,
-					options: undefined,
-					isolatedContext: false,
-				): Promise<unknown>;
-			}
-		).evaluate(script, undefined, undefined, false);
+		return await evaluateInMainWorld<unknown>(page, script);
 	} catch {
 		return null;
 	}

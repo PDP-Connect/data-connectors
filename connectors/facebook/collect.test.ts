@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { watchConnectorRun } from "../../packages/polyfill-connectors/src/held-position.ts";
+import { evaluateInMainWorld } from "../../packages/polyfill-connectors/src/main-world.ts";
 import {
 	activityUrl,
 	type CollectorContext,
@@ -17,7 +18,6 @@ import {
 	streamFailureHint,
 } from "./collect.ts";
 import {
-	evaluateInMainWorld,
 	graphqlPageCall,
 	PAGE_FUNCTIONS,
 	probeFacebookSession,

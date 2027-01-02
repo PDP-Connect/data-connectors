@@ -555,7 +555,7 @@ async function delayingCdpProxy(
 	};
 }
 
-test("a popup's first page that the recorder missed is listed, not added", async (t) => {
+test("a slow connection to the browser does not lose a popup's first page", async (t) => {
 	const dir = await mkdtemp(join(tmpdir(), "pdpp-remote-popup-miss-"));
 	let slowDown = (): void => undefined;
 	const served: string[] = [];
@@ -626,16 +626,18 @@ test("a popup's first page that the recorder missed is listed, not added", async
 			entries: { request: { url: string } }[];
 		};
 	};
-	assert.ok(
-		!har.log.entries.some((e) => e.request.url === `${baseUrl}/provider`),
-		"the delay makes the recorder miss the popup's first page, and it is not added",
-	);
 	const paths = ["/start", "/provider", "/provider.css", "/provider.js"];
 	assert.deepEqual(
-		har.log._pdppMissedRequests?.toSorted(),
-		paths.map((path) => `${baseUrl}${path}`).toSorted(),
-		result.output,
+		paths.map(
+			(path) =>
+				har.log.entries.filter(
+					(e) => e.request.url.split("?")[0] === `${baseUrl}${path}`,
+				).length,
+		),
+		[1, 1, 1, 1],
+		"Patchright before 1.66 missed the popup's first page here",
 	);
+	assert.equal(har.log._pdppMissedRequests, undefined, result.output);
 	assert.deepEqual(
 		paths.map((path) => served.filter((hit) => hit === path).length),
 		[1, 1, 1, 1],

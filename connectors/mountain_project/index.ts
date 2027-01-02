@@ -73,6 +73,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openFingerprintCursor } from "../../packages/polyfill-connectors/src/fingerprint-cursor.ts";
+import { evaluateInMainWorld } from "../../packages/polyfill-connectors/src/main-world.ts";
 import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import {
 	buildSavedRouteRecords,
@@ -144,20 +145,6 @@ type SessionState =
 	| { kind: "signed_out" }
 	| { kind: "off_origin" }
 	| { kind: "unknown" };
-
-/**
- * Run a page function where the site's own variables exist. Patchright runs
- * `evaluate` in an isolated world by default: it shares the document, but
- * `window.ap` is undefined there. The phone host ignores the extra arguments.
- */
-function evaluateInMainWorld<R, A>(
-	page: Pick<Page, "evaluate">,
-	fn: (arg: A) => R | Promise<R>,
-	arg: A,
-): Promise<R> {
-	// Patchright's fourth `evaluate` argument is `isolatedContext`.
-	return Reflect.apply(page.evaluate, page, [fn, arg, undefined, false]);
-}
 
 /** Read `window.ap.config` from the current page without navigating. */
 export async function readSessionState(

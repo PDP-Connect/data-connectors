@@ -148,6 +148,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { openPlace } from "../../packages/polyfill-connectors/src/keep-the-place.ts";
+import { evaluateInMainWorld } from "../../packages/polyfill-connectors/src/main-world.ts";
 import { moreToCome, placeMoved } from "../../packages/polyfill-connectors/src/more-to-come.ts";
 import { notedMissing } from "../../packages/polyfill-connectors/src/noted-missing.ts";
 import {
@@ -420,18 +421,11 @@ const realDelay = (ms: number): Promise<void> =>
 	new Promise((resolve) => setTimeout(resolve, ms));
 
 /**
- * The page surface this connector uses. Patchright runs evaluate() in an
- * isolated world by default; the fourth argument opts into the page's main
- * world, where TikTok's own fetch (and its signing) lives. Playwright and the
- * PageShim page take no such argument and already run in the main world.
+ * The page surface this connector uses. Scripts run in the page's main world,
+ * where TikTok's own fetch (and its signing) lives.
  */
 export interface TikTokPage {
-	evaluate(
-		script: string,
-		arg: undefined,
-		options: undefined,
-		isolatedContext: false,
-	): Promise<unknown>;
+	evaluate(script: string, ...rest: unknown[]): Promise<unknown>;
 	goto(
 		url: string,
 		options?: { waitUntil?: "domcontentloaded" },
@@ -477,7 +471,7 @@ async function evaluateInPage(
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	try {
 		return await Promise.race([
-			page.evaluate(script, undefined, undefined, false),
+			evaluateInMainWorld<unknown>(page, script),
 			new Promise((resolve) => {
 				timer = setTimeout(resolve, REQUEST_TIMEOUT_MS + 10_000, silent);
 			}),

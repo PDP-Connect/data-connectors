@@ -16,6 +16,7 @@ import {
 	runConnector,
 } from "../../packages/polyfill-connectors/src/connector-runtime.ts";
 import { moreToCome } from "../../packages/polyfill-connectors/src/more-to-come.ts";
+import { IN_MAIN_WORLD } from "../../packages/polyfill-connectors/src/main-world.ts";
 import { pausePage } from "../../packages/polyfill-connectors/src/page-wait.ts";
 import {
 	type BrowserVideo,
@@ -656,7 +657,7 @@ async function waitForContent(
 				empty: EMPTY_STATE,
 				playlistIndex: options.playlistIndex ?? false,
 			},
-			{ timeout: options.timeoutMs ?? 10_000 },
+			{ ...IN_MAIN_WORLD, timeout: options.timeoutMs ?? 10_000 },
 		);
 		const state = (await handle.jsonValue()) as "content" | "empty";
 		await handle.dispose();
